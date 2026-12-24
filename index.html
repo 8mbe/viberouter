@@ -459,12 +459,6 @@
         transform: translateY(0.5px);
       }
 
-      .btn.active-toggle {
-        background: var(--brand-soft);
-        border-color: var(--brand-border);
-        color: var(--brand);
-      }
-
       .btn-primary {
         background: var(--ink-btn);
         color: var(--ink-btn-text);
@@ -480,16 +474,6 @@
         width: 14px;
         height: 14px;
         flex-shrink: 0;
-      }
-
-      .spin svg {
-        animation: spin 600ms linear infinite;
-      }
-
-      @keyframes spin {
-        to {
-          transform: rotate(360deg);
-        }
       }
 
       /* Filter pills row */
@@ -579,13 +563,6 @@
         flex-wrap: wrap;
       }
 
-      .toolbar-left {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        flex-wrap: wrap;
-      }
-
       .seg-group {
         display: inline-flex;
         align-items: center;
@@ -617,14 +594,6 @@
         box-shadow: var(--shadow-sm);
       }
 
-      .control-inline {
-        display: inline-flex;
-        align-items: center;
-        gap: 7px;
-        font-size: 12.5px;
-        color: var(--text-muted);
-      }
-
       .select-pill {
         height: 32px;
         padding: 0 28px 0 10px;
@@ -643,15 +612,6 @@
 
       .select-pill:hover {
         border-color: var(--border-strong);
-      }
-
-      .date-span {
-        font-family: var(--font-mono);
-        font-size: 12px;
-        color: var(--text-muted);
-        display: flex;
-        align-items: center;
-        gap: 10px;
       }
 
       /* Provider quota cards */
@@ -683,7 +643,7 @@
         align-items: center;
         justify-content: space-between;
         gap: 12px;
-        margin-bottom: 10px;
+        margin-bottom: 17px;
         flex-wrap: wrap;
       }
 
@@ -738,134 +698,196 @@
         border: 1px solid var(--border);
       }
 
-      .card-subcount {
-        font-size: 12.5px;
-        color: var(--text-muted);
-      }
-
-      .card-top-right {
+      .legend,
+      .legend span,
+      .viewing,
+      .sync-time,
+      .window-readings {
         display: flex;
         align-items: center;
-        gap: 8px;
       }
-
-      .card-metrics {
-        display: flex;
-        align-items: flex-end;
-        justify-content: space-between;
-        gap: 16px;
-        margin-bottom: 10px;
-        flex-wrap: wrap;
-      }
-
-      .hero-stat {
-        display: flex;
-        align-items: baseline;
-        gap: 8px;
-        flex-wrap: wrap;
-      }
-
-      .hero-value {
-        font-size: 32px;
-        font-weight: 650;
-        letter-spacing: -0.035em;
-        line-height: 1.05;
-        color: var(--text);
-      }
-
-      .hero-denom {
-        font-size: 13.5px;
-        color: var(--text-muted);
-      }
-
-      .hero-note {
+      .legend,
+      .sync-time,
+      .viewing {
         font-size: 12px;
         color: var(--text-secondary);
-        background: var(--bg-subtle);
-        padding: 2px 8px;
-        border-radius: 99px;
-        margin-left: 2px;
       }
-
-      .burn-block {
-        text-align: right;
+      .legend {
+        gap: 18px;
       }
-
-      .burn-label {
-        font-size: 11.5px;
-        color: var(--text-muted);
+      .legend span,
+      .viewing {
+        gap: 8px;
+      }
+      .legend span::before {
+        content: "";
+        width: 20px;
+        border-top: 2px solid currentColor;
+      }
+      .legend span:last-child::before {
+        border-top-style: dashed;
+      }
+      .sync-time {
+        gap: 6px;
+        font-variant-numeric: tabular-nums;
+      }
+      .sync-time svg {
+        flex-shrink: 0;
+      }
+      .viewing select {
+        max-width: 180px;
+      }
+      .windows {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+        gap: 0;
+        color: var(--text-secondary);
+        font-size: 13px;
+      }
+      .limit {
+        min-width: 0;
+        container-type: inline-size;
+      }
+      .limit:has(+ .limit) {
+        padding-right: 21px;
+      }
+      .limit + .limit {
+        padding-left: 21px;
+        border-left: 1px solid var(--border);
+      }
+      .limit-heading {
+        display: flex;
+        gap: 7px;
+        align-items: baseline;
+        justify-content: space-between;
+        font-size: 12px;
+        flex-wrap: wrap;
+        font-variant-numeric: tabular-nums;
+      }
+      .limit-heading h3 {
+        color: var(--text);
+        font-size: 13px;
+        font-weight: 600;
+      }
+      .balance {
+        display: flex;
+        align-items: baseline;
+        gap: 5px;
+        margin: 5px 0 6px;
+        flex-wrap: wrap;
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+      }
+      .balance strong {
+        font-size: 30px;
+        font-weight: 650;
+        letter-spacing: -0.04em;
+        color: var(--text);
         line-height: 1.2;
       }
-
-      .burn-value {
-        font-family: var(--font-mono);
-        font-size: 14px;
-        font-weight: 600;
-        color: var(--text);
-        margin-top: 2px;
+      .forecast-note {
+        margin-left: auto;
+        font-size: 12px;
+        color: var(--text-secondary);
       }
-
-      /* Chart area */
+      .forecast-note.warning {
+        color: var(--status-warn);
+        font-weight: 550;
+      }
       .chart-wrap {
         position: relative;
         width: 100%;
-        height: 174px;
+        height: 145px;
         user-select: none;
         touch-action: pan-y;
+        cursor: crosshair;
       }
-
+      .chart-wrap:focus-visible {
+        outline: 1px solid var(--brand);
+        outline-offset: 3px;
+      }
       .chart-svg {
         width: 100%;
         height: 100%;
         display: block;
         overflow: visible;
       }
-
+      .chart-svg text {
+        fill: var(--text-secondary);
+        font: 11px var(--font-sans);
+        font-variant-numeric: tabular-nums;
+      }
       .chart-tooltip {
         position: absolute;
-        top: 8px;
-        left: 0;
+        top: 3px;
         pointer-events: none;
         background: var(--tooltip-bg);
         color: var(--tooltip-text);
         padding: 7px 10px;
         border-radius: 8px;
         font-size: 12px;
-        line-height: 1.35;
         box-shadow: var(--shadow-md);
         opacity: 0;
-        transform: translateY(2px);
-        transition: opacity 90ms ease;
         z-index: 5;
-        white-space: nowrap;
+        max-width: 100%;
       }
-
       .chart-tooltip.visible {
         opacity: 1;
-        transform: translateY(0);
       }
-
-      .tooltip-head {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        font-size: 11px;
-        color: var(--tooltip-muted);
-        margin-bottom: 2px;
+      .window-readings {
+        gap: 18px;
+        color: var(--text-secondary);
+        font-variant-numeric: tabular-nums;
       }
-
-      .tooltip-val {
-        font-family: var(--font-mono);
-        font-size: 13px;
-        font-weight: 600;
+      .window-readings strong {
+        color: var(--text);
+        font-weight: 550;
       }
-
-      .tooltip-event {
-        font-size: 11px;
-        color: #6ee7b7;
-        margin-top: 2px;
+      @container (max-width: 315px) {
+        .forecast-note {
+          width: 100%;
+          margin-left: 0;
+        }
       }
-
+      @media (max-width: 940px) and (min-width: 821px), (max-width: 680px) {
+        .windows {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .limit:has(+ .limit) {
+          padding-right: 0;
+        }
+        .limit + .limit {
+          padding: 16px 0 0;
+          margin-top: 16px;
+          border-top: 1px solid var(--border);
+          border-left: none;
+        }
+      }
+      @media (max-width: 660px) {
+        .window-readings {
+          gap: 10px;
+          font-size: 12px;
+        }
+        .toolbar {
+          gap: 8px;
+        }
+        .page-title-group {
+          gap: 5px 12px;
+        }
+        .legend {
+          gap: 12px;
+        }
+        .viewing {
+          width: 100%;
+          justify-content: space-between;
+        }
+        .viewing select {
+          flex: 1;
+        }
+        .footer-transport {
+          display: none;
+        }
+      }
       /* Card footer strip & expandable accounts */
       .card-footer {
         border-top: 1px solid var(--border);
@@ -936,7 +958,7 @@
 
       .account-row {
         display: grid;
-        grid-template-columns: minmax(170px, 1.3fr) minmax(120px, 1fr) minmax(120px, 0.9fr) auto;
+        grid-template-columns: minmax(0, 1fr) auto auto;
         align-items: center;
         gap: 14px;
         padding: 10px 20px;
@@ -974,12 +996,6 @@
         margin-top: 1px;
       }
 
-      .meter-wrap {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-      }
-
       .meter-track {
         flex: 1;
         height: 6px;
@@ -993,21 +1009,6 @@
         height: 100%;
         border-radius: 99px;
         transition: width 200ms ease;
-      }
-
-      .meter-num {
-        font-family: var(--font-mono);
-        font-size: 12px;
-        font-weight: 600;
-        color: var(--text);
-        min-width: 52px;
-        text-align: right;
-      }
-
-      .account-reset {
-        font-size: 12px;
-        color: var(--text-muted);
-        white-space: nowrap;
       }
 
       /* Toggle switch */
@@ -1428,9 +1429,6 @@
       }
 
       @media (max-width: 820px) {
-        #refreshBtn {
-          display: none;
-        }
         .shell {
           grid-template-columns: 1fr;
         }
@@ -1464,30 +1462,17 @@
         .card-footer {
           padding: 8px 14px;
         }
-        .hero-value {
-          font-size: 28px;
-        }
-        .chart-wrap {
-          height: 156px;
-        }
         .account-row {
           grid-template-columns: minmax(0, 1fr) auto;
           gap: 8px 12px;
           padding: 10px 14px;
         }
-        .meter-wrap {
+        .window-readings {
           grid-column: 1 / -1;
         }
-        .account-reset {
-          grid-column: 1;
-        }
-        .account-toggle-cell {
+        .account-row .switch {
           grid-row: 1;
           grid-column: 2;
-        }
-        .date-span {
-          width: 100%;
-          justify-content: space-between;
         }
       }
 
@@ -1532,20 +1517,6 @@
         </svg>
         <span class="brand-name">VibeRouter</span>
       </div>
-      <button class="btn" id="mobileRefreshBtn" aria-label="Refresh quotas">
-        <svg
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-          <path d="M21 3v6h-6" />
-        </svg>
-        <span>Refresh</span>
-      </button>
     </div>
 
     <div class="shell" id="appShell">
@@ -1668,21 +1639,7 @@
               <span class="page-meta" id="headerSummary"></span>
             </div>
             <div class="header-actions">
-              <button class="btn" id="toggleEmailsBtn" aria-pressed="false">
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                >
-                  <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
-                  <circle cx="12" cy="12" r="3" />
-                </svg>
-                <span id="toggleEmailsLabel">Show emails</span>
-              </button>
-              <button class="btn" id="openAddModalBtn">
+              <button class="btn btn-primary" id="openAddModalBtn">
                 <svg
                   viewBox="0 0 24 24"
                   fill="none"
@@ -1693,20 +1650,6 @@
                   <path d="M12 5v14M5 12h14" />
                 </svg>
                 <span>Add connection</span>
-              </button>
-              <button class="btn btn-primary" id="refreshBtn">
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                >
-                  <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-                  <path d="M21 3v6h-6" />
-                </svg>
-                <span>Refresh</span>
               </button>
             </div>
           </header>
@@ -1719,35 +1662,23 @@
           ></div>
 
           <div class="toolbar">
-            <div class="toolbar-left">
-              <div class="seg-group" role="group" aria-label="Metric view">
-                <button class="seg-btn active" data-metric="remaining">Remaining</button>
-                <button class="seg-btn" data-metric="drain">Drain rate</button>
-              </div>
-              <div class="control-inline">
-                <span>Burn window</span>
-                <div class="seg-group" role="group" aria-label="Burn rate window">
-                  <button class="seg-btn" data-window="1h">1h</button>
-                  <button class="seg-btn active" data-window="3h">3h</button>
-                  <button class="seg-btn" data-window="6h">6h</button>
-                </div>
-              </div>
-              <div class="control-inline">
-                <label for="usageSelect">Future usage</label>
-                <select class="select-pill" id="usageSelect">
-                  <option value="1">Same as now</option>
-                  <option value="2">Heavy 2x</option>
-                  <option value="0.5">Light 0.5x</option>
-                  <option value="0">Idle</option>
-                </select>
-              </div>
-            </div>
-            <div class="date-span">
-              <span>Dec 20 to Jan 2</span>
-              <span id="updatedStamp">Synced 06:35</span>
+            <div class="legend"><span>Usage</span><span>Forecast</span></div>
+            <div class="sync-time" title="Sample readings update every minute">
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 6v6l4 2" />
+              </svg>
+              <span id="updatedStamp"></span>
             </div>
           </div>
-
           <div class="cards-stack" id="cardsStack"></div>
         </section>
 
@@ -1759,13 +1690,6 @@
               <span class="page-meta" id="providerSummary"></span>
             </div>
             <div class="header-actions">
-              <button class="btn" id="directoryEmails" aria-pressed="false">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
-                  <circle cx="12" cy="12" r="3" />
-                </svg>
-                <span>Show emails</span>
-              </button>
               <button class="btn btn-primary" id="providersAddBtn">
                 <svg
                   viewBox="0 0 24 24"
@@ -1970,28 +1894,6 @@
       ;(function () {
         "use strict"
 
-        const DATES = [
-          "Sun 20",
-          "Mon 21",
-          "Tue 22",
-          "Wed 23",
-          "Thu 24",
-          "Fri 25",
-          "Sat 26",
-          "Sun 27",
-          "Mon 28",
-          "Tue 29",
-          "Wed 30",
-          "Thu 31",
-          "Fri 1",
-          "Sat 2",
-        ]
-        const NOW_IDX = 5 // Fri 25
-        const POINTS_PER_DAY = 4 // 6-hour increments
-        const TOTAL_DAYS = DATES.length - 1 // 13 spans across 14 ticks
-        const NOW_STEP = NOW_IDX * POINTS_PER_DAY // step 20
-        const MAX_STEP = TOTAL_DAYS * POINTS_PER_DAY // step 52
-
         const PROVIDER_ICONS = {
           claude:
             '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--c-claude)" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4"/></svg>',
@@ -2008,13 +1910,9 @@
         const state = {
           view: "quotas",
           filterProvider: "all",
-          metric: "remaining",
-          window: "3h",
-          usageMult: 1,
-          showEmails: false,
           theme: "light",
           expandedCards: {},
-          selectedModel: {},
+          viewedAccount: {},
           selectedAccount: {},
           addKind: "cli",
           expandedLogId: null,
@@ -2027,20 +1925,6 @@
               binary: "claude",
               transportLabel: "Official claude CLI session",
               unit: "%",
-              resetEverySteps: 14,
-              nextResetText: "Resets in 3h 14m",
-              burnByWindow: { "1h": 1.8, "3h": 1.2, "6h": 0.9 },
-              models: [
-                { id: "all", label: "All models", scale: 1.0, burnScale: 1.0 },
-                { id: "claude-opus-4-6", label: "claude-opus-4-6", scale: 0.94, burnScale: 1.35 },
-                { id: "claude-sonnet-4-6", label: "claude-sonnet-4-6", scale: 0.98, burnScale: 0.85 },
-                { id: "claude-haiku-4-5", label: "claude-haiku-4-5", scale: 1.0, burnScale: 0.4 },
-              ],
-              historyBase: [
-                0.99, 0.98, 0.98, 0.96, 0.92, 0.87, 0.81, 0.76, 0.98, 0.97, 0.94, 0.91, 0.86, 0.83, 0.99,
-                0.98, 0.96, 0.95, 0.94, 0.93, 0.93,
-              ],
-              historyResets: { 8: "Rolling window reset", 14: "Account pool topped up" },
               accounts: [
                 {
                   id: "cl-1",
@@ -2048,8 +1932,6 @@
                   email: "alex@fieldwork.dev",
                   tier: "Max 20x",
                   cap: 100,
-                  remaining: 96,
-                  reset: "Resets in 3h 14m",
                   enabled: true,
                 },
                 {
@@ -2058,8 +1940,6 @@
                   email: "builds@fieldwork.dev",
                   tier: "Max 5x",
                   cap: 100,
-                  remaining: 92,
-                  reset: "Resets in 4h 40m",
                   enabled: true,
                 },
                 {
@@ -2068,8 +1948,6 @@
                   email: "mina@fieldwork.dev",
                   tier: "Pro",
                   cap: 100,
-                  remaining: 89,
-                  reset: "Resets in 1h 52m",
                   enabled: true,
                 },
                 {
@@ -2078,8 +1956,6 @@
                   email: "ops@fieldwork.dev",
                   tier: "Pro",
                   cap: 100,
-                  remaining: 95,
-                  reset: "Resets in 5h 05m",
                   enabled: true,
                 },
               ],
@@ -2092,19 +1968,6 @@
               binary: "codex",
               transportLabel: "Official codex CLI session",
               unit: "%",
-              resetEverySteps: 16,
-              nextResetText: "Resets in 6h 20m",
-              burnByWindow: { "1h": 2.6, "3h": 2.1, "6h": 1.7 },
-              models: [
-                { id: "all", label: "All models", scale: 1.0, burnScale: 1.0 },
-                { id: "gpt-5.4", label: "gpt-5.4", scale: 0.91, burnScale: 1.2 },
-                { id: "gpt-5.3-codex", label: "gpt-5.3-codex", scale: 0.97, burnScale: 0.9 },
-              ],
-              historyBase: [
-                0.97, 0.95, 0.91, 0.85, 0.79, 0.74, 0.71, 0.96, 0.95, 0.92, 0.89, 0.84, 0.78, 0.75, 0.94,
-                0.93, 0.91, 0.9, 0.89, 0.88, 0.88,
-              ],
-              historyResets: { 7: "Weekly cycle refreshed", 14: "CLI window reset" },
               accounts: [
                 {
                   id: "cx-1",
@@ -2112,8 +1975,6 @@
                   email: "alex@fieldwork.dev",
                   tier: "Pro",
                   cap: 100,
-                  remaining: 91,
-                  reset: "Resets in 6h 20m",
                   enabled: true,
                 },
                 {
@@ -2122,8 +1983,6 @@
                   email: "triage@fieldwork.dev",
                   tier: "Plus",
                   cap: 100,
-                  remaining: 84,
-                  reset: "Resets in 2h 10m",
                   enabled: true,
                 },
                 {
@@ -2132,8 +1991,6 @@
                   email: "devon@fieldwork.dev",
                   tier: "Plus",
                   cap: 100,
-                  remaining: 89,
-                  reset: "Resets in 7h 45m",
                   enabled: true,
                 },
               ],
@@ -2146,19 +2003,6 @@
               binary: "agy",
               transportLabel: "Official agy CLI session",
               unit: "%",
-              resetEverySteps: 12,
-              nextResetText: "Resets in 4h 05m",
-              burnByWindow: { "1h": 1.4, "3h": 1.1, "6h": 0.8 },
-              models: [
-                { id: "all", label: "All models", scale: 1.0, burnScale: 1.0 },
-                { id: "gemini-3.1-pro", label: "gemini-3.1-pro", scale: 0.92, burnScale: 1.25 },
-                { id: "gemini-3-flash", label: "gemini-3-flash", scale: 0.99, burnScale: 0.55 },
-              ],
-              historyBase: [
-                0.95, 0.94, 0.93, 0.9, 0.88, 0.84, 0.97, 0.96, 0.94, 0.91, 0.88, 0.86, 0.98, 0.97, 0.95, 0.94,
-                0.93, 0.92, 0.92, 0.92, 0.92,
-              ],
-              historyResets: { 6: "Daily quota reset", 12: "Daily quota reset" },
               accounts: [
                 {
                   id: "ag-1",
@@ -2166,8 +2010,6 @@
                   email: "alex@fieldwork.dev",
                   tier: "Workspace",
                   cap: 100,
-                  remaining: 94,
-                  reset: "Resets in 4h 05m",
                   enabled: true,
                 },
                 {
@@ -2176,8 +2018,6 @@
                   email: "design@fieldwork.dev",
                   tier: "Workspace",
                   cap: 100,
-                  remaining: 90,
-                  reset: "Resets in 4h 05m",
                   enabled: true,
                 },
               ],
@@ -2190,20 +2030,6 @@
               binary: "HTTPS",
               transportLabel: "OpenAI wire protocol, 2 endpoints",
               unit: "$",
-              resetEverySteps: 24,
-              nextResetText: "Budget resets Jan 1",
-              burnByWindow: { "1h": 0.72, "3h": 0.56, "6h": 0.44 },
-              models: [
-                { id: "all", label: "All models", scale: 1.0, burnScale: 1.0 },
-                { id: "gpt-5.4", label: "gpt-5.4", scale: 0.72, burnScale: 1.3 },
-                { id: "gpt-5-mini", label: "gpt-5-mini", scale: 0.88, burnScale: 0.42 },
-                { id: "deepseek-r1", label: "deepseek-r1 via OpenRouter", scale: 0.81, burnScale: 0.65 },
-              ],
-              historyBase: [
-                0.92, 0.9, 0.88, 0.87, 0.85, 0.84, 0.82, 0.81, 0.8, 0.79, 0.78, 0.77, 0.76, 0.75, 0.74, 0.73,
-                0.73, 0.72, 0.72, 0.71, 0.71,
-              ],
-              historyResets: {},
               accounts: [
                 {
                   id: "oa-1",
@@ -2212,8 +2038,6 @@
                   keyHint: "sk-proj-...9f2a",
                   tier: "Tier 4",
                   cap: 120,
-                  remaining: 88.4,
-                  reset: "Monthly cap Jan 1",
                   enabled: true,
                 },
                 {
@@ -2223,8 +2047,6 @@
                   keyHint: "sk-or-v1-...4b1c",
                   tier: "Credits",
                   cap: 80,
-                  remaining: 54.2,
-                  reset: "Auto top-up off",
                   enabled: true,
                 },
               ],
@@ -2237,19 +2059,6 @@
               binary: "HTTPS",
               transportLabel: "Anthropic wire protocol, 1 endpoint",
               unit: "$",
-              resetEverySteps: 24,
-              nextResetText: "Budget resets Jan 1",
-              burnByWindow: { "1h": 0.44, "3h": 0.34, "6h": 0.28 },
-              models: [
-                { id: "all", label: "All models", scale: 1.0, burnScale: 1.0 },
-                { id: "claude-sonnet-4-6", label: "claude-sonnet-4-6", scale: 0.76, burnScale: 0.95 },
-                { id: "claude-opus-4-6", label: "claude-opus-4-6", scale: 0.68, burnScale: 1.45 },
-              ],
-              historyBase: [
-                0.95, 0.94, 0.93, 0.91, 0.9, 0.89, 0.87, 0.86, 0.85, 0.84, 0.83, 0.82, 0.81, 0.8, 0.79, 0.78,
-                0.77, 0.76, 0.75, 0.74, 0.74,
-              ],
-              historyResets: {},
               accounts: [
                 {
                   id: "an-1",
@@ -2258,8 +2067,6 @@
                   keyHint: "sk-ant-...4c8e",
                   tier: "Tier 3",
                   cap: 120,
-                  remaining: 88.8,
-                  reset: "Monthly cap Jan 1",
                   enabled: true,
                 },
               ],
@@ -2397,7 +2204,6 @@
               return val
             }
           }
-          if (state.showEmails) return val
           const parts = val.split("@")
           if (parts.length !== 2) return val
           const user = parts[0]
@@ -2409,126 +2215,139 @@
           return state.providers.find((p) => p.id === id)
         }
 
-        function getModelObj(provider) {
-          const mid = state.selectedModel[provider.id] || "all"
-          return provider.models.find((m) => m.id === mid) || provider.models[0]
+        const MINUTE = 60000
+        const HOUR = 60 * MINUTE
+        const DAY = 24 * HOUR
+        const clockLabel = new Intl.DateTimeFormat(undefined, {
+          hour: "2-digit",
+          minute: "2-digit",
+          hourCycle: "h23",
+        })
+        const dateLabel = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" })
+        let snapshotTime = Date.now()
+        const demoStart = Math.floor(snapshotTime / MINUTE) * MINUTE
+
+        // Sample usage per interval. Only the demo meter knows the full sample traces.
+        const traces = {
+          short: [1, 3, 2, 0, 1, 6, 3, 1, 0, 0, 5, 4, 0, 1, 3, 2, 4, 1, 2, 0, 0, 4, 2, 5, 2, 1, 2, 0, 3, 4],
+          week: [0, 4, 7, 2, 0, 3, 5, 4, 0, 6, 4, 2, 0, 2, 6, 2, 0, 3, 5, 1, 0, 1, 2, 0, 0, 1, 0, 1],
+          budget: [1, 2, 4, 2, 0, 0, 3, 1, 4, 2, 5, 1, 1, 3, 4, 2, 2, 3, 1, 0, 1, 5, 3, 2, 4, 1, 0, 1, 2, 2],
         }
 
-        function computeProviderStats(provider) {
-          const activeAccounts = provider.accounts.filter((a) => a.enabled)
-          const totalCap = activeAccounts.reduce((s, a) => s + a.cap, 0)
-          const rawRemaining = activeAccounts.reduce((s, a) => s + a.remaining, 0)
-          const model = getModelObj(provider)
+        // Each profile starts at a different point in its two independent windows.
+        const sampleProfiles = {
+          "cl-1": [136, 94, 1.12, 1.08],
+          "cl-2": [213, 54, 1.08, 0.74],
+          "cl-3": [87, 133, 0.84, 1.16],
+          "cl-4": [159, 87, 0.62, 0.68],
+          "cx-1": [172, 65, 1.78, 1.12],
+          "cx-2": [108, 121, 0.76, 1.08],
+          "cx-3": [194, 75, 1.15, 0.81],
+          "ag-1": [116, 113, 0.86, 1.5],
+          "ag-2": [145, 66, 1.21, 1.01],
+          "oa-1": [0, 0, 0.86],
+          "oa-2": [0, 0, 1.18],
+          "an-1": [0, 0, 0.72],
+        }
 
-          const remaining = totalCap === 0 ? 0 : Math.min(totalCap, rawRemaining * model.scale)
-          const ratio = totalCap === 0 ? 0 : remaining / totalCap
-          const baseBurn = provider.burnByWindow[state.window] * model.burnScale
-          const activeFactor = provider.accounts.length ? activeAccounts.length / provider.accounts.length : 0
-          const burnRate = Number((baseBurn * Math.max(0.25, activeFactor)).toFixed(2))
-
+        function sampleWindow(account, kind, now) {
+          const spec = sampleProfiles[account.id]
+          if (!spec) return null
+          const short = kind === "short"
+          const trace = traces[kind]
+          const length = short ? 5 * HOUR : 7 * DAY
+          const anchor = demoStart - (short ? spec[0] * MINUTE : spec[1] * HOUR)
+          let cycle = Math.floor((now - anchor) / length)
+          let start = anchor + cycle * length,
+            reset = start + length
+          if (kind === "budget") {
+            const date = new Date(now)
+            start = +new Date(date.getFullYear(), date.getMonth(), 1)
+            reset = +new Date(date.getFullYear(), date.getMonth() + 1, 1)
+            cycle = date.getMonth()
+          }
+          const cap = account.cap
+          const step = (reset - start) / trace.length
+          const phase = (+account.id.at(-1) - 1) * 5 + (account.id.startsWith("cx") ? 3 : 0)
+          const strength = spec[kind === "week" ? 3 : 2]
+          function readings(index, until) {
+            let left = cap
+            const samples = [{ time: start, left }]
+            for (let i = 0; i < trace.length && start + i * step < until; i++) {
+              const time = Math.min(until, start + (i + 1) * step)
+              const fraction = Math.min(1, (time - start - i * step) / step)
+              const rate =
+                trace[(i + phase) % trace.length] * (0.76 + ((index * 7 + i * 13 + phase + 100) % 11) * 0.05)
+              left = Math.max(0, left - (cap * strength * rate * fraction) / 100)
+              samples.push({ time, left })
+            }
+            return samples
+          }
+          // Prior cycles use the current time axis so that matching slots line up.
           return {
-            activeCount: activeAccounts.length,
-            totalCount: provider.accounts.length,
-            totalCap,
-            remaining,
-            ratio,
-            burnRate,
+            kind,
+            start,
+            reset,
+            cap,
+            observed: readings(cycle, now),
+            previous: [1, 2, 3].map((offset) => readings(cycle - offset, reset)),
           }
         }
 
-        function buildSeries(provider, stats) {
-          const cap = stats.totalCap || (provider.kind === "cli" ? 100 : 100)
-          const history = []
-          const projected = []
-          const events = {}
-
-          // Build historical points 0..NOW_STEP
-          const baseLen = provider.historyBase.length - 1
-          for (let s = 0; s <= NOW_STEP; s++) {
-            const baseRatio = provider.historyBase[Math.min(s, baseLen)]
-            const ratioNowDelta = stats.ratio - provider.historyBase[baseLen]
-            const blended = Math.max(0.05, Math.min(1, baseRatio + ratioNowDelta * (s / NOW_STEP)))
-            const remVal = stats.totalCap === 0 ? 0 : blended * cap
-
-            // Burn rate history derived from local slope + baseline
-            const prevRatio = s > 0 ? provider.historyBase[s - 1] : baseRatio
-            const drop = Math.max(0, prevRatio - baseRatio)
-            const drainVal = Number((stats.burnRate * (0.65 + drop * 6.5)).toFixed(2))
-
-            history.push({ step: s, remaining: remVal, drain: drainVal })
-            if (provider.historyResets[s]) {
-              events[s] = provider.historyResets[s]
-            }
+        // Compare equal time slots within one account and one quota window.
+        function forecast(window) {
+          const { observed, previous, reset, kind } = window
+          const last = observed.at(-1)
+          if (!last || !previous.length || last.time >= reset) return []
+          const lookback = kind === "short" ? HOUR : kind === "week" ? DAY : 7 * DAY
+          const recent = observed.find((p) => p.time >= last.time - lookback)
+          const span = last.time - recent.time
+          const rate = span ? Math.max(0, recent.left - last.left) / span : 0
+          const weight = 0.4 * Math.min(1, span / lookback)
+          const points = [last]
+          for (let i = 1; i < previous[0].length; i++) {
+            const end = previous[0][i].time
+            const prev = points.at(-1)
+            if (end <= prev.time) continue
+            const rates = previous
+              .map((cycle) => {
+                const a = cycle[i - 1],
+                  b = cycle[i]
+                return Math.max(0, a.left - b.left) / (b.time - a.time)
+              })
+              .sort((a, b) => a - b)
+            const usual = rates[Math.floor(rates.length / 2)]
+            const pace = weight * rate + (1 - weight) * usual
+            const left = prev.left - pace * (end - prev.time)
+            if (prev.left > 0 && left < 0) points.push({ time: prev.time + prev.left / pace, left: 0 })
+            points.push({ time: end, left: Math.max(0, left) })
           }
+          return points
+        }
 
-          // Anchor projected series at NOW_STEP
-          let curRem = history[NOW_STEP].remaining
-          const stepHours = 6
-          const effectiveBurnPerHour = stats.burnRate * state.usageMult
-          projected.push({
-            step: NOW_STEP,
-            remaining: curRem,
-            drain: Number(effectiveBurnPerHour.toFixed(2)),
-          })
-
-          for (let s = NOW_STEP + 1; s <= MAX_STEP; s++) {
-            let resetHappened = false
-            if (provider.kind === "cli") {
-              if ((s - NOW_STEP) % provider.resetEverySteps === 4) {
-                curRem = cap * 0.99
-                resetHappened = true
-                events[s] = "Scheduled CLI quota reset"
-              }
-            } else {
-              // API monthly reset on Fri 1 (day index 12 -> step 48)
-              if (s === 48) {
-                curRem = cap
-                resetHappened = true
-                events[s] = "Monthly budget reset"
-              }
-            }
-
-            if (!resetHappened) {
-              const dropAmount = effectiveBurnPerHour * stepHours
-              curRem = Math.max(0, curRem - dropAmount)
-            }
-
-            const wave = 1 + Math.sin(s * 0.7) * 0.08
-            const projDrain = state.usageMult === 0 ? 0 : Number((effectiveBurnPerHour * wave).toFixed(2))
-            projected.push({ step: s, remaining: curRem, drain: projDrain })
-          }
-
-          return { history, projected, events, cap }
+        function duration(ms) {
+          const minutes = Math.max(1, Math.ceil(ms / MINUTE))
+          if (minutes >= 1440)
+            return Math.floor(minutes / 1440) + "d " + Math.floor((minutes % 1440) / 60) + "h"
+          return minutes >= 60 ? Math.floor(minutes / 60) + "h " + (minutes % 60) + "m" : minutes + "m"
         }
 
         function formatMetricValue(provider, value) {
-          if (provider.unit === "$") {
-            return "$" + value.toFixed(2)
+          return provider.kind === "api" ? "$" + value.toFixed(2) : Math.round(value) + "%"
+        }
+
+        function sampleQuotas(now) {
+          snapshotTime = now
+          document.getElementById("updatedStamp").textContent =
+            "Sample data · Updated " + clockLabel.format(snapshotTime)
+          for (const p of state.providers) {
+            for (const a of p.accounts) {
+              const kinds = p.kind === "cli" ? ["short", "week"] : ["budget"]
+              a.windows = kinds.map((k) => sampleWindow(a, k, now)).filter(Boolean)
+              a.remaining = a.windows[0]?.observed.at(-1).left
+            }
           }
-          return Math.round(value) + "%"
         }
-
-        function formatCap(provider, cap) {
-          if (provider.unit === "$") {
-            return "of $" + cap.toFixed(0) + " budget"
-          }
-          return "of " + Math.round(cap) + "%"
-        }
-
-        function formatBurn(provider, burn) {
-          if (provider.unit === "$") {
-            return "$" + burn.toFixed(2) + "/h"
-          }
-          return burn.toFixed(1) + "%/h"
-        }
-
-        function stepToDateText(step) {
-          const dayIdx = Math.min(DATES.length - 1, Math.floor(step / POINTS_PER_DAY))
-          const hour = (step % POINTS_PER_DAY) * 6
-          const hh = String(hour).padStart(2, "0") + ":00"
-          return DATES[dayIdx] + ", " + hh
-        }
-
         function showToast(msg) {
           const el = document.getElementById("toast")
           el.textContent = msg
@@ -2622,531 +2441,231 @@
           })
         }
 
-        function getChartWidth() {
-          const stack = document.getElementById("cardsStack")
-          const pad = window.innerWidth <= 820 ? 30 : 42
-          const raw = stack && stack.clientWidth ? stack.clientWidth - pad : 880
-          return Math.max(290, Math.round(raw))
-        }
-
-        function buildChartSVG(provider, series, widthPx) {
-          const W = widthPx || getChartWidth()
-          const H = window.innerWidth <= 820 ? 156 : 174
-          const padL = W < 440 ? 42 : 52
-          const padR = 19
-          const padT = 22
-          const padB = 26
-          const plotW = W - padL - padR
-          const plotH = H - padT - padB
-
-          const isDrain = state.metric === "drain"
-          const allPts = series.history.concat(series.projected)
-          let maxY
-          if (isDrain) {
-            const peak = Math.max(...allPts.map((d) => d.drain), 0.5)
-            maxY = Math.ceil(peak * 1.35 * 2) / 2
-          } else {
-            maxY = Math.max(series.cap, provider.kind === "cli" ? 100 : 50)
+        function drawWindow(section, provider, data, paused) {
+          const { kind, start, reset, observed, cap } = data
+          const title = { short: "5-hour limit", week: "Weekly limit", budget: "Monthly budget" }[kind]
+          const current = observed.at(-1)
+          const estimate = paused ? [] : forecast(data)
+          const empty = estimate.find((p) => p.left <= 0)
+          const metric = (v) => formatMetricValue(provider, v)
+          const ends = estimate.at(-1)
+          const warn = empty && empty.time < reset
+          const summary = paused
+            ? "Paused"
+            : !ends
+              ? "Waiting for usage history"
+              : warn
+                ? current.left <= 0
+                  ? "Limit reached"
+                  : "Estimated to run out in " + duration(empty.time - current.time)
+                : "Estimated " + metric(ends.left) + " before reset"
+          section.innerHTML = `
+            <div class="limit-heading"><h3>${title}</h3><span title="${new Date(reset).toLocaleString()}">Resets in ${duration(reset - current.time)}</span></div>
+            <div class="balance"><strong>${metric(current.left)}</strong> left <span class="forecast-note ${warn ? "warning" : ""}">${summary}</span></div>
+            <div class="chart-wrap" tabindex="0" role="img" aria-label="${title}, ${metric(current.left)} remaining. ${summary}.">
+              <svg class="chart-svg" aria-hidden="true"></svg>
+              <div class="chart-tooltip"></div>
+            </div>`
+          const wrap = section.querySelector(".chart-wrap")
+          const svg = wrap.querySelector("svg")
+          const tip = wrap.querySelector(".chart-tooltip")
+          const w = wrap.clientWidth,
+            h = wrap.clientHeight
+          if (!w) return
+          const l = kind === "budget" ? 48 : 36,
+            r = w - 8,
+            t = 22,
+            b = h - 24
+          const x = (time) => l + ((r - l) * (time - start)) / (reset - start)
+          const y = (value) => b - ((b - t) * value) / cap
+          const line = (pts) =>
+            pts
+              .map(({ time, left }, i) => (i ? "L" : "M") + x(time).toFixed(2) + " " + y(left).toFixed(2))
+              .join("")
+          const gradient = "area-" + provider.id + "-" + kind
+          const color = provider.colorVar
+          const nowX = x(current.time)
+          const axisTime = (time) => (kind === "short" ? clockLabel.format(time) : dateLabel.format(time))
+          const tickCount = w < 345 ? 3 : kind === "short" ? 5 : kind === "week" && w > 465 ? 7 : 4
+          let grid = ""
+          for (const f of [0, 0.5, 1]) {
+            const pos = y(cap * f)
+            const label = kind === "budget" ? "$" + Math.round(cap * f) : f * 100 + "%"
+            grid += `<text x="${l - 7}" y="${pos + 3.5}" text-anchor="end">${label}</text><path d="M${l} ${pos}H${r}" stroke="var(--grid-line)"/>`
           }
-
-          const xOf = (step) => padL + (step / MAX_STEP) * plotW
-          const yOf = (val) => padT + plotH - (Math.max(0, Math.min(maxY, val)) / maxY) * plotH
-
-          const histPath = series.history
-            .map((pt, i) => {
-              const val = isDrain ? pt.drain : pt.remaining
-              return (i === 0 ? "M" : "L") + xOf(pt.step).toFixed(1) + " " + yOf(val).toFixed(1)
-            })
-            .join(" ")
-
-          const lastHist = series.history[series.history.length - 1]
-          const areaPath =
-            histPath +
-            " L" +
-            xOf(lastHist.step).toFixed(1) +
-            " " +
-            (padT + plotH).toFixed(1) +
-            " L" +
-            xOf(0).toFixed(1) +
-            " " +
-            (padT + plotH).toFixed(1) +
-            " Z"
-
-          const projPath = series.projected
-            .map((pt, i) => {
-              const val = isDrain ? pt.drain : pt.remaining
-              return (i === 0 ? "M" : "L") + xOf(pt.step).toFixed(1) + " " + yOf(val).toFixed(1)
-            })
-            .join(" ")
-
-          const nowX = xOf(NOW_STEP).toFixed(1)
-          const nowVal = isDrain ? lastHist.drain : lastHist.remaining
-          const nowY = yOf(nowVal).toFixed(1)
-
-          const fmtAxisY = (val) => {
-            if (isDrain) {
-              return provider.unit === "$" ? "$" + val.toFixed(1) : val.toFixed(1) + "%"
-            }
-            return provider.unit === "$" ? "$" + Math.round(val) : Math.round(val) + "%"
+          for (let i = 0; i <= tickCount; i++) {
+            const time = start + ((reset - start) * i) / tickCount
+            grid += `<text x="${x(time)}" y="${h - 4}" text-anchor="${i === 0 ? "start" : i === tickCount ? "end" : "middle"}">${axisTime(time)}</text>`
           }
-
-          const yTicks = [0, maxY / 2, maxY]
-          let gridHtml = ""
-          yTicks.forEach((v) => {
-            const y = yOf(v).toFixed(1)
-            gridHtml +=
-              '<line x1="' +
-              padL +
-              '" y1="' +
-              y +
-              '" x2="' +
-              (W - padR) +
-              '" y2="' +
-              y +
-              '" stroke="var(--grid-line)" stroke-width="1"/>'
-            gridHtml +=
-              '<text x="' +
-              (padL - 8) +
-              '" y="' +
-              (Number(y) + 4) +
-              '" text-anchor="end" fill="var(--text-muted)" font-family="var(--font-mono)" font-size="10.5">' +
-              fmtAxisY(v) +
-              "</text>"
-          })
-
-          const tickStride = W < 440 ? 3 : W < 660 ? 2 : 1
-          let xTicksHtml = ""
-          DATES.forEach((label, idx) => {
-            const show =
-              W < 440
-                ? [0, NOW_IDX, 9, DATES.length - 1].includes(idx)
-                : idx === 0 ||
-                  idx === DATES.length - 1 ||
-                  idx === NOW_IDX ||
-                  (idx % tickStride === 0 && Math.abs(idx - NOW_IDX) >= tickStride)
-            if (!show) return
-            const x = xOf(idx * POINTS_PER_DAY).toFixed(1)
-            const isNowDay = idx === NOW_IDX
-            xTicksHtml +=
-              '<text x="' +
-              x +
-              '" y="' +
-              (H - 6) +
-              '" text-anchor="middle" fill="' +
-              (isNowDay ? "var(--text)" : "var(--text-muted)") +
-              '" font-family="var(--font-sans)" font-size="10.5" font-weight="' +
-              (isNowDay ? "600" : "400") +
-              '">' +
-              label +
-              "</text>"
-          })
-
-          const gradId = "grad-" + provider.id
-
-          return (
-            '<svg class="chart-svg" viewBox="0 0 ' +
-            W +
-            " " +
-            H +
-            '" data-w="' +
-            W +
-            '" data-h="' +
-            H +
-            '" data-padl="' +
-            padL +
-            '" data-provider="' +
-            provider.id +
-            '">' +
-            "<defs>" +
-            '<linearGradient id="' +
-            gradId +
-            '" x1="0" y1="0" x2="0" y2="1">' +
-            '<stop offset="0%" stop-color="' +
-            provider.colorVar +
-            '" stop-opacity="0.18"/>' +
-            '<stop offset="100%" stop-color="' +
-            provider.colorVar +
-            '" stop-opacity="0.01"/>' +
-            "</linearGradient>" +
-            "</defs>" +
-            gridHtml +
-            xTicksHtml +
-            '<path d="' +
-            areaPath +
-            '" fill="url(#' +
-            gradId +
-            ')"/>' +
-            '<path d="' +
-            histPath +
-            '" fill="none" stroke="' +
-            provider.colorVar +
-            '" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>' +
-            '<path d="' +
-            projPath +
-            '" fill="none" stroke="' +
-            provider.colorVar +
-            '" stroke-width="1.9" stroke-dasharray="5 4" stroke-opacity="0.82" stroke-linejoin="round" stroke-linecap="round"/>' +
-            '<line x1="' +
-            nowX +
-            '" y1="' +
-            (padT - 4) +
-            '" x2="' +
-            nowX +
-            '" y2="' +
-            (padT + plotH) +
-            '" stroke="var(--now-line)" stroke-width="1" stroke-dasharray="2 2"/>' +
-            '<text x="' +
-            nowX +
-            '" y="12" text-anchor="middle" fill="var(--text-secondary)" font-family="var(--font-sans)" font-size="10.5" font-weight="600">Now</text>' +
-            '<circle cx="' +
-            nowX +
-            '" cy="' +
-            nowY +
-            '" r="3.6" fill="var(--bg-card)" stroke="' +
-            provider.colorVar +
-            '" stroke-width="2.2"/>' +
-            '<line class="hover-line" x1="0" y1="' +
-            padT +
-            '" x2="0" y2="' +
-            (padT + plotH) +
-            '" stroke="var(--text-muted)" stroke-width="1" opacity="0"/>' +
-            '<circle class="hover-dot" cx="0" cy="0" r="4.2" fill="' +
-            provider.colorVar +
-            '" stroke="var(--bg-card)" stroke-width="2" opacity="0"/>' +
-            '<rect class="hover-capture" x="' +
-            padL +
-            '" y="' +
-            padT +
-            '" width="' +
-            plotW +
-            '" height="' +
-            plotH +
-            '" fill="transparent" style="cursor:crosshair;"/>' +
-            "</svg>"
-          )
-        }
-
-        function attachChartInteraction(cardEl, provider, series) {
-          const wrap = cardEl.querySelector(".chart-wrap")
-          const svg = wrap.querySelector(".chart-svg")
-          const capture = svg.querySelector(".hover-capture")
-          const hoverLine = svg.querySelector(".hover-line")
-          const hoverDot = svg.querySelector(".hover-dot")
-          const tooltip = wrap.querySelector(".chart-tooltip")
-
-          const W = Number(svg.dataset.w) || 880
-          const H = Number(svg.dataset.h) || 174
-          const padL = Number(svg.dataset.padl) || 52
-          const padR = 19
-          const padT = 22
-          const padB = 26
-          const plotW = W - padL - padR
-          const plotH = H - padT - padB
-          const isDrain = state.metric === "drain"
-          const allPts = series.history.concat(series.projected.slice(1))
-          const maxY = isDrain
-            ? Math.ceil(Math.max(...allPts.map((d) => d.drain), 0.5) * 1.35 * 2) / 2
-            : Math.max(series.cap, provider.kind === "cli" ? 100 : 50)
-
-          function updateAtClientX(clientX) {
-            const rect = svg.getBoundingClientRect()
-            const relX = ((clientX - rect.left) / rect.width) * W
-            const clamped = Math.max(padL, Math.min(W - padR, relX))
-            const frac = (clamped - padL) / plotW
-            const step = Math.round(frac * MAX_STEP)
-            const pt = allPts[Math.min(allPts.length - 1, Math.max(0, step))]
-            const val = isDrain ? pt.drain : pt.remaining
-            const cx = padL + (pt.step / MAX_STEP) * plotW
-            const cy = padT + plotH - (Math.max(0, Math.min(maxY, val)) / maxY) * plotH
-
-            hoverLine.setAttribute("x1", cx.toFixed(1))
-            hoverLine.setAttribute("x2", cx.toFixed(1))
-            hoverLine.setAttribute("opacity", "0.7")
-            hoverDot.setAttribute("cx", cx.toFixed(1))
-            hoverDot.setAttribute("cy", cy.toFixed(1))
-            hoverDot.setAttribute("opacity", "1")
-
-            const phase = pt.step <= NOW_STEP ? "Recorded" : "Projected"
-            const valText = isDrain ? formatBurn(provider, val) : formatMetricValue(provider, val)
-            const eventText = series.events[pt.step] || ""
-
-            tooltip.innerHTML =
-              '<div class="tooltip-head"><span>' +
-              stepToDateText(pt.step) +
-              "</span><span>" +
-              phase +
-              "</span></div>" +
-              '<div class="tooltip-val">' +
-              valText +
-              (isDrain ? " burn" : " remaining") +
-              "</div>" +
-              (eventText ? '<div class="tooltip-event">' + eventText + "</div>" : "")
-
-            tooltip.classList.add("visible")
-            const pxX = (cx / W) * rect.width
-            const tipW = tooltip.offsetWidth || 150
-            const left = Math.max(8, Math.min(rect.width - tipW - 8, pxX - tipW / 2))
-            tooltip.style.left = left + "px"
+          svg.setAttribute("viewBox", `0 0 ${w} ${h}`)
+          svg.innerHTML = `
+            <defs><linearGradient id="${gradient}" x1="0" x2="0" y1="0" y2="1">
+              <stop stop-color="${color}" stop-opacity=".18"/><stop offset="1" stop-color="${color}" stop-opacity=".015"/>
+            </linearGradient></defs>
+            ${grid}
+            <path d="${line(observed)}V${b}H${l}Z" fill="url(#${gradient})"/>
+            <path d="${line(observed)}" stroke="${color}" fill="none" stroke-width="2" stroke-linejoin="round"/>
+            ${estimate.length ? `<path d="${line(estimate)}" stroke="${color}" stroke-width="1.8" fill="none" stroke-dasharray="5 4" stroke-linejoin="round"/>` : ""}
+            <path d="M${nowX} ${t - 4}V${b}" stroke="var(--now-line)" stroke-dasharray="2 3"/>
+            <text x="${Math.min(r - 10, nowX)}" y="12" text-anchor="middle" style="fill:var(--text-secondary);font-weight:600">Now</text>
+            <circle cx="${nowX}" cy="${y(current.left)}" r="3.6" fill="var(--bg-card)" stroke="${color}" stroke-width="2"/>
+            <g class="cursor" visibility="hidden"><path d="M0 ${t}V${b}" stroke="var(--now-line)"/><circle r="3.5" fill="${color}"/></g>`
+          const cursor = svg.querySelector(".cursor")
+          const points = observed.concat(estimate.slice(1))
+          let index = observed.length - 1
+          function show(i) {
+            index = Math.max(0, Math.min(points.length - 1, i))
+            const p = points[index],
+              pos = x(p.time)
+            cursor.setAttribute("visibility", "visible")
+            cursor.setAttribute("transform", "translate(" + pos + " 0)")
+            cursor.querySelector("circle").setAttribute("cy", y(p.left))
+            tip.textContent =
+              (p.time > current.time ? "Forecast" : "Usage") +
+              " · " +
+              dateLabel.format(p.time) +
+              " " +
+              clockLabel.format(p.time) +
+              " · " +
+              metric(p.left) +
+              " left"
+            tip.classList.add("visible")
+            tip.style.left = Math.max(0, Math.min(w - tip.offsetWidth, pos - tip.offsetWidth / 2)) + "px"
           }
-
           function hide() {
-            hoverLine.setAttribute("opacity", "0")
-            hoverDot.setAttribute("opacity", "0")
-            tooltip.classList.remove("visible")
+            tip.classList.remove("visible")
+            cursor.setAttribute("visibility", "hidden")
           }
-
-          capture.addEventListener("pointermove", (e) => updateAtClientX(e.clientX))
-          capture.addEventListener("pointerdown", (e) => updateAtClientX(e.clientX))
-          capture.addEventListener("pointerleave", hide)
+          wrap.onpointerdown = wrap.onpointermove = (e) => {
+            const rect = wrap.getBoundingClientRect()
+            const px = ((e.clientX - rect.left) * w) / rect.width
+            show(
+              points.reduce(
+                (best, p, i) => (Math.abs(x(p.time) - px) < Math.abs(x(points[best].time) - px) ? i : best),
+                0,
+              ),
+            )
+          }
+          wrap.onkeydown = (e) => {
+            if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+              e.preventDefault()
+              show(index + (e.key === "ArrowLeft" ? -1 : 1))
+            } else if (e.key === "Escape") hide()
+          }
+          wrap.onpointerleave = wrap.onblur = hide
         }
 
+        // Keep the account selectors mounted while the clock updates.
+        const quotaUpdates = []
+        const directoryUpdates = []
         function renderCards() {
+          quotaUpdates.length = 0
           const stack = document.getElementById("cardsStack")
-          const visible =
-            state.filterProvider === "all"
-              ? state.providers
-              : state.providers.filter((p) => p.id === state.filterProvider)
-
-          stack.innerHTML = ""
-
-          visible.forEach((provider) => {
-            const stats = computeProviderStats(provider)
-            const series = buildSeries(provider, stats)
-            const model = getModelObj(provider)
-            const expanded = Boolean(state.expandedCards[provider.id])
-            const isDrain = state.metric === "drain"
-
+          const visible = state.providers.filter(
+            (p) => state.filterProvider === "all" || p.id === state.filterProvider,
+          )
+          stack.replaceChildren()
+          for (const provider of visible) {
+            const { id, accounts, kind } = provider
+            const isCli = kind === "cli"
+            const shown = accounts.find(
+              (a) => a.id === (state.viewedAccount[id] ?? state.selectedAccount[id]),
+            )
+            const expanded = !!state.expandedCards[id]
             const card = document.createElement("article")
             card.className = "provider-card" + (expanded ? " expanded" : "")
-
-            const modeBadge =
-              provider.kind === "cli"
-                ? '<span class="mode-tag cli"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 4 3-4 3M13 15h5"/></svg>Official CLI</span>'
-                : '<span class="mode-tag api"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5M9 8V2M15 8V2M18 8v5a6 6 0 0 1-12 0V8Z"/></svg>API</span>'
-
-            const countNoun =
-              provider.kind === "cli"
-                ? provider.accounts.length === 1
-                  ? "CLI profile"
-                  : "CLI profiles"
-                : provider.accounts.length === 1
-                  ? "endpoint"
-                  : "endpoints"
-
-            const heroMain = isDrain
-              ? formatBurn(provider, stats.burnRate)
-              : formatMetricValue(provider, stats.remaining)
-
-            const heroDenom = isDrain
-              ? "last " + state.window + ", " + stats.activeCount + " active"
-              : formatCap(provider, stats.totalCap)
-
-            const rightLabel = isDrain ? "Pool remaining" : "Burn, last " + state.window
-            const rightVal = isDrain
-              ? formatMetricValue(provider, stats.remaining)
-              : formatBurn(provider, stats.burnRate)
-
-            const projectedMin = Math.min(...series.projected.map((pt) => pt.remaining))
-            const depletesEarly =
-              stats.activeCount > 0 && projectedMin <= stats.totalCap * 0.05 && state.usageMult > 0
-            const statusPillText =
-              stats.activeCount === 0
-                ? "All connections paused"
-                : depletesEarly
-                  ? "Depletes before reset"
-                  : provider.nextResetText
-            const statusPillStyle = depletesEarly
-              ? ' style="background:var(--status-warn-bg); color:var(--status-warn); font-weight:600;"'
-              : ""
-
-            const modelOptions = provider.models
-              .map((m) => {
-                const sel = m.id === model.id ? " selected" : ""
-                return '<option value="' + m.id + '"' + sel + ">" + m.label + "</option>"
-              })
-              .join("")
-
-            const miniDots = provider.accounts
-              .map((a) => {
-                const pct = a.cap ? a.remaining / a.cap : 0
-                const col = !a.enabled
-                  ? "var(--status-off)"
-                  : pct < 0.25
-                    ? "var(--status-warn)"
-                    : "var(--status-ok)"
-                return (
-                  '<span class="mini-dot" style="background:' +
-                  col +
-                  '" title="' +
-                  escaped(a.label) +
-                  '"></span>'
-                )
-              })
-              .join("")
-
-            const accountRowsHtml = provider.accounts
-              .map((a) => {
-                const pct = a.cap ? Math.round((a.remaining / a.cap) * 100) : 0
-                const valDisplay = provider.unit === "$" ? "$" + a.remaining.toFixed(2) : a.remaining + "%"
-                const subText =
-                  provider.kind === "cli"
-                    ? maskEmail(a.email, "cli") + "  " + a.tier
-                    : maskEmail(a.email, "api") + (a.keyHint ? "  " + a.keyHint : "")
-
-                return (
-                  '<div class="account-row' +
-                  (a.enabled ? "" : " paused") +
-                  '">' +
-                  '<div class="account-main">' +
-                  '<div class="account-label">' +
-                  escaped(a.label) +
-                  "</div>" +
-                  '<div class="account-sub">' +
-                  escaped(subText) +
-                  "</div>" +
-                  "</div>" +
-                  '<div class="meter-wrap">' +
-                  '<div class="meter-track"><div class="meter-fill" style="width:' +
-                  pct +
-                  "%; background:" +
-                  provider.colorVar +
-                  '"></div></div>' +
-                  '<span class="meter-num tabular">' +
-                  valDisplay +
-                  "</span>" +
-                  "</div>" +
-                  '<div class="account-reset">' +
-                  a.reset +
-                  "</div>" +
-                  '<div class="account-toggle-cell">' +
-                  '<button class="switch' +
-                  (a.enabled ? " on" : "") +
-                  '" data-toggle-provider="' +
-                  provider.id +
-                  '" data-toggle-account="' +
-                  a.id +
-                  '" role="switch" aria-checked="' +
-                  a.enabled +
-                  '" aria-label="Toggle ' +
-                  escaped(a.label) +
-                  '"></button>' +
-                  "</div>" +
-                  "</div>"
-                )
-              })
-              .join("")
-
-            card.innerHTML =
-              '<div class="card-body">' +
-              '<div class="card-top">' +
-              '<div class="card-id">' +
-              '<span class="provider-badge-icon">' +
-              PROVIDER_ICONS[provider.id] +
-              "</span>" +
-              '<span class="provider-name">' +
-              provider.name +
-              "</span>" +
-              modeBadge +
-              '<span class="card-subcount tabular">' +
-              stats.activeCount +
-              " of " +
-              stats.totalCount +
-              " " +
-              countNoun +
-              "</span>" +
-              "</div>" +
-              '<div class="card-top-right">' +
-              '<select class="select-pill model-select" data-provider="' +
-              provider.id +
-              '" aria-label="Filter model for ' +
-              provider.name +
-              '">' +
-              modelOptions +
-              "</select>" +
-              "</div>" +
-              "</div>" +
-              '<div class="card-metrics">' +
-              '<div class="hero-stat">' +
-              '<span class="hero-value tabular">' +
-              heroMain +
-              "</span>" +
-              '<span class="hero-denom tabular">' +
-              heroDenom +
-              "</span>" +
-              '<span class="hero-note"' +
-              statusPillStyle +
-              ">" +
-              statusPillText +
-              "</span>" +
-              "</div>" +
-              '<div class="burn-block">' +
-              '<div class="burn-label">' +
-              rightLabel +
-              "</div>" +
-              '<div class="burn-value tabular">' +
-              rightVal +
-              "</div>" +
-              "</div>" +
-              "</div>" +
-              '<div class="chart-wrap">' +
-              buildChartSVG(provider, series) +
-              '<div class="chart-tooltip"></div>' +
-              "</div>" +
-              "</div>" +
-              '<div class="card-footer">' +
-              '<button class="expand-trigger" data-expand="' +
-              provider.id +
-              '" aria-expanded="' +
-              expanded +
-              '">' +
-              '<svg class="expand-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>' +
-              "<span>" +
-              (expanded ? "Hide " : "Inspect ") +
-              provider.accounts.length +
-              " " +
-              countNoun +
-              "</span>" +
-              '<span class="mini-dots">' +
-              miniDots +
-              "</span>" +
-              "</button>" +
-              '<span class="footer-transport">' +
-              provider.transportLabel +
-              "</span>" +
-              "</div>" +
-              '<div class="accounts-panel">' +
-              accountRowsHtml +
-              "</div>"
-
-            stack.appendChild(card)
-
-            // Events
-            attachChartInteraction(card, provider, series)
-
-            card.querySelector(".model-select").addEventListener("change", (e) => {
-              state.selectedModel[provider.id] = e.target.value
-              renderCards()
-            })
-
-            card.querySelector(".expand-trigger").addEventListener("click", () => {
-              state.expandedCards[provider.id] = !state.expandedCards[provider.id]
-              renderCards()
-            })
-
-            card.querySelectorAll(".switch").forEach((sw) => {
-              sw.addEventListener("click", () => {
-                const acc = provider.accounts.find((a) => a.id === sw.dataset.toggleAccount)
-                if (!acc) return
-                acc.enabled = !acc.enabled
+            const noun = isCli ? "profile" : "endpoint"
+            card.innerHTML = `
+              <div class="card-body">
+                <div class="card-top">
+                  <div class="card-id">
+                    <span class="provider-badge-icon">${PROVIDER_ICONS[id]}</span>
+                    <span class="provider-name">${provider.name}</span>
+                    <span class="mode-tag ${kind}">${isCli ? "Official CLI" : "API"}</span>
+                  </div>
+                  <label class="viewing">Viewing <select class="select-pill" aria-label="View ${provider.name} ${noun} usage"></select></label>
+                </div>
+                <div class="windows"></div>
+              </div>
+              <div class="card-footer">
+                <button class="expand-trigger" data-expand="${id}" aria-expanded="${expanded}">
+                  <svg class="expand-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+                  ${expanded ? "Hide" : "Inspect"} ${accounts.length} ${noun}${accounts.length === 1 ? "" : "s"}
+                  <span class="mini-dots"></span>
+                </button>
+                <span class="footer-transport">${provider.transportLabel}</span>
+              </div>
+              <div class="accounts-panel"></div>`
+            stack.append(card)
+            const select = card.querySelector("select")
+            for (const a of accounts) {
+              select.add(new Option(a.label + (a.enabled ? "" : " (paused)"), a.id))
+              const dot = document.createElement("span")
+              dot.className = "mini-dot"
+              dot.title = a.label
+              function paintDot() {
+                dot.style.background =
+                  !a.enabled || !a.windows.length
+                    ? "var(--status-off)"
+                    : a.windows.some((win) => win.observed.at(-1).left / win.cap < 0.25)
+                      ? "var(--status-warn)"
+                      : "var(--status-ok)"
+              }
+              card.querySelector(".mini-dots").append(dot)
+              const row = document.createElement("div")
+              row.className = "account-row" + (a.enabled ? "" : " paused")
+              row.innerHTML = `<div class="account-main"><div class="account-label">${escaped(a.label)}</div>
+                <div class="account-sub">${escaped(maskEmail(a.email, kind))}</div></div>
+                <div class="window-readings"></div>
+                <button class="switch${a.enabled ? " on" : ""}" role="switch" aria-checked="${a.enabled}" data-toggle-account="${a.id}" aria-label="Enable ${escaped(a.label)}"></button>`
+              function paintReadings() {
+                paintDot()
+                row.querySelector(".window-readings").innerHTML =
+                  `${a.windows.map((win) => `<span>${win.kind === "short" ? "5h" : win.kind === "week" ? "Weekly" : "Budget"} <strong>${formatMetricValue(provider, win.observed.at(-1).left)}</strong></span>`).join("") || "No readings yet"}`
+              }
+              paintReadings()
+              quotaUpdates.push(paintReadings)
+              card.querySelector(".accounts-panel").append(row)
+              row.querySelector("button").onclick = () => {
+                a.enabled = !a.enabled
                 renderSummaryCounts()
                 renderCards()
-                showToast(acc.label + (acc.enabled ? " enabled" : " paused"))
+                showToast(a.label + (a.enabled ? " enabled" : " paused"))
+              }
+            }
+            select.value = shown.id
+            select.onchange = () => {
+              state.viewedAccount[id] = select.value
+              draw()
+            }
+            function draw() {
+              const account = accounts.find((a) => a.id === select.value)
+              const parent = card.querySelector(".windows")
+              parent.replaceChildren()
+              if (!account.windows.length) {
+                parent.textContent = "No quota readings yet. Forecasts need usage history."
+                return
+              }
+              const sections = account.windows.map(() => {
+                const section = document.createElement("section")
+                section.className = "limit"
+                return section
               })
-            })
-          })
+              parent.append(...sections)
+              account.windows.forEach((win, i) => drawWindow(sections[i], provider, win, !account.enabled))
+            }
+            draw()
+            quotaUpdates.push(draw)
+            const toggle = card.querySelector(".expand-trigger")
+            toggle.onclick = () => {
+              state.expandedCards[id] = !expanded
+              renderCards()
+              stack.querySelector('[data-expand="' + id + '"]').focus({ preventScroll: true })
+            }
+          }
         }
-
         function renderProvidersDir() {
+          directoryUpdates.length = 0
           const groups = {
             cli: document.getElementById("cliConnections"),
             api: document.getElementById("apiConnections"),
@@ -3197,12 +2716,19 @@
                 usage.textContent = "Paused"
                 return
               }
+              if (!selected.windows.length) {
+                usage.textContent = "No readings yet"
+                return
+              }
               const value = formatMetricValue(provider, selected.remaining)
-              const context = isCli ? selected.tier : formatCap(provider, selected.cap)
+              const context = isCli
+                ? "5h · " + formatMetricValue(provider, selected.windows[1].observed.at(-1).left) + " weekly"
+                : "of $" + selected.cap + " budget"
               usage.innerHTML = `<span>${value}</span> <small>${escaped(context)}</small>
                 <div class="meter-track"><div class="meter-fill" style="width:${(100 * selected.remaining) / selected.cap}%"></div></div>`
             }
             updateChoice()
+            directoryUpdates.push(updateChoice)
             select.addEventListener("change", () => {
               if (select.value === "add") {
                 updateChoice()
@@ -3210,12 +2736,14 @@
                 return
               }
               state.selectedAccount[id] = select.value
+              delete state.viewedAccount[id]
               updateChoice()
               showToast(
                 isCli ? "Profile selected for the next CLI launch" : "Endpoint selected for the next request",
               )
             })
             row.querySelector(".quota-link").addEventListener("click", () => {
+              delete state.viewedAccount[id]
               state.filterProvider = id
               state.expandedCards[id] = true
               renderFilterStrip()
@@ -3302,7 +2830,6 @@
           })
           closeMobileDrawer()
           document.body.scrollTop = 0
-          document.getElementById("mobileRefreshBtn").hidden = viewName !== "quotas"
           if (viewName === "quotas") {
             renderCards()
             document
@@ -3365,65 +2892,16 @@
               : '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>'
         })
 
-        for (const button of document.querySelectorAll("#toggleEmailsBtn, #directoryEmails")) {
-          button.addEventListener("click", () => {
-            state.showEmails = !state.showEmails
-            for (const control of document.querySelectorAll("#toggleEmailsBtn, #directoryEmails")) {
-              control.classList.toggle("active-toggle", state.showEmails)
-              control.setAttribute("aria-pressed", String(state.showEmails))
-              control.querySelector("span").textContent = state.showEmails ? "Hide emails" : "Show emails"
-            }
-            if (state.view === "providers") renderProvidersDir()
-            else renderCards()
-          })
+        function syncReadings() {
+          if (document.hidden) return
+          sampleQuotas(Date.now())
+          const updates =
+            state.view === "quotas" ? quotaUpdates : state.view === "providers" ? directoryUpdates : []
+          for (const update of updates) update()
         }
 
-        function triggerRefresh(btn) {
-          btn.classList.add("spin")
-          setTimeout(() => {
-            state.providers.forEach((p) => {
-              Object.keys(p.burnByWindow).forEach((k) => {
-                const delta = (Math.random() - 0.5) * 0.14
-                p.burnByWindow[k] = Number(Math.max(0.2, p.burnByWindow[k] + delta).toFixed(2))
-              })
-            })
-            const now = new Date()
-            const stamp =
-              String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0")
-            document.getElementById("updatedStamp").textContent = "Synced " + stamp
-            btn.classList.remove("spin")
-            renderCards()
-            showToast("Quota snapshots updated")
-          }, 360)
-        }
-
-        document
-          .getElementById("refreshBtn")
-          .addEventListener("click", (e) => triggerRefresh(e.currentTarget))
-        document
-          .getElementById("mobileRefreshBtn")
-          .addEventListener("click", (e) => triggerRefresh(e.currentTarget))
-
-        document.querySelectorAll("[data-metric]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            state.metric = btn.dataset.metric
-            document.querySelectorAll("[data-metric]").forEach((b) => b.classList.toggle("active", b === btn))
-            renderCards()
-          })
-        })
-
-        document.querySelectorAll("[data-window]").forEach((btn) => {
-          btn.addEventListener("click", () => {
-            state.window = btn.dataset.window
-            document.querySelectorAll("[data-window]").forEach((b) => b.classList.toggle("active", b === btn))
-            renderCards()
-          })
-        })
-
-        document.getElementById("usageSelect").addEventListener("change", (e) => {
-          state.usageMult = Number(e.target.value)
-          renderCards()
-        })
+        document.addEventListener("visibilitychange", syncReadings)
+        setInterval(syncReadings, MINUTE)
 
         document.getElementById("logProviderFilter").addEventListener("change", renderLogs)
         document.getElementById("logStatusFilter").addEventListener("change", renderLogs)
@@ -3513,8 +2991,6 @@
               email: email || "user@studio.dev",
               tier: "CLI session",
               cap: 100,
-              remaining: 100,
-              reset: "Resets in 5h 00m",
               enabled: true,
             })
             state.expandedCards[pid] = true
@@ -3532,8 +3008,6 @@
               keyHint: "sk-...new",
               tier: "Custom",
               cap: budget,
-              remaining: budget,
-              reset: "Monthly cap Jan 1",
               enabled: true,
             })
             provider.transportLabel =
@@ -3546,6 +3020,7 @@
           }
 
           closeAddModal()
+          sampleQuotas(snapshotTime)
           renderSummaryCounts()
           renderFilterStrip()
           renderCards()
@@ -3558,6 +3033,7 @@
         }
         renderSummaryCounts()
         renderFilterStrip()
+        sampleQuotas(Date.now())
         renderCards()
         renderLogs()
       })()
