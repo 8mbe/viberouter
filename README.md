@@ -2,10 +2,12 @@
 
 # VibeRouter
 
-Created in [T3 Code](https://t3.codes).
+[Open VibeRouter](index.html) · [Implementation plan](PLAN.md) · [Compare the designs](opendesign/mockups/provider-comparison/index.html)
 
-[Compare the three interface designs](opendesign/mockups/provider-comparison/index.html) or read the [proxy implementation plan](PLAN.md).
+The standalone prototype uses the Neon design. Open `index.html` in a browser. It works offline with sample data. Reload the page to reset the examples.
 
-Open the comparison page in a browser. It works offline and uses sample data. Select a model to try its design, or choose **Compare all** to see them together. Reload the page to reset the examples.
+Quotas shows usage by provider. In Providers, select a CLI profile or API endpoint. The chart button opens that provider's quota breakdown. Logs shows sample requests.
 
-The source files are in [provider-comparison](opendesign/mockups/provider-comparison/). After editing a mockup or the gallery, run `bun opendesign/mockups/provider-comparison/build.ts` to rebuild the standalone page.
+## Editing the prototype
+
+Edit the root `index.html` directly. The [comparison gallery](opendesign/mockups/provider-comparison/) reads this file for the Neon design. Run `bun opendesign/mockups/provider-comparison/build.ts` to refresh the gallery after an edit.

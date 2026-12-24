@@ -38,6 +38,8 @@ Keep credentials in the official client. Never import session files, intercept T
 - Reject generic clients on official routes, including clients that copy a CLI header. Verify that API aliases cannot reach official accounts.
 - Smoke-test each supported combination with the user's own CLI and an authorized account before marking it available.
 
-## Deferred decisions
+## Interface direction
 
-Choose the UI first. Decide later whether to add automatic selection, dashboards, usage history, quota forecasts or extra API protocols. The mockups do not commit the product to any of them.
+Use the [Neon prototype](index.html) as the starting point. Quotas opens first. Providers groups official CLI profiles and compatible API endpoints separately. Each row shows the selected connection and links to its quota chart. The sidebar contains Quotas, Providers and Logs, with only the theme switcher in the footer.
+
+The prototype assumes a new CLI launch for profile changes. Verify that behavior per provider before connecting real accounts. Automatic selection, usage history, quota forecasts and extra API protocols remain open decisions.

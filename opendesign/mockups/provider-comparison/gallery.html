@@ -201,13 +201,13 @@
     <main>
       <nav aria-label="Compare VibeRouter interface designs">
         <div class="intro">
-          <button data-view="codex" aria-label="Codex" aria-pressed="true">
+          <button data-view="codex" aria-label="Codex">
             <i class="swatch"></i>Codex
           </button>
           <button data-view="sonnet" aria-label="Mirasim Claude Sonnet 5.6">
             <i class="swatch"></i><span><span class="full">Claude </span>Sonnet 5.6</span>
           </button>
-          <button data-view="neon" aria-label="Mirasim Gemini Neon">
+          <button data-view="neon" aria-label="Mirasim Gemini Neon" aria-pressed="true">
             <i class="swatch"></i><span>Gemini Neon</span>
           </button>
         </div>
@@ -255,7 +255,7 @@
         stage.append(article)
         return { article, box, frame, id }
       })
-      let view = "codex"
+      let view = "neon"
       function fit() {
         for (const { box, frame, article } of panels) {
           if (article.hidden) continue

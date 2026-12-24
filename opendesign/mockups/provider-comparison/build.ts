@@ -8,7 +8,7 @@ const concepts = [
 const designs = await Promise.all(
   concepts.map(async (concept) => ({
     ...concept,
-    source: await read(concept.id + ".html"),
+    source: await read(concept.id === "neon" ? "../../../index.html" : concept.id + ".html"),
   })),
 )
 const data = JSON.stringify(designs).replaceAll("<", "\\u003c")

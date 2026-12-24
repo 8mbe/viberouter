@@ -56,6 +56,7 @@
       }
 
       [data-theme="dark"] {
+        color-scheme: dark;
         --bg: #131311;
         --bg-sidebar: #181815;
         --bg-card: #1d1d1a;
@@ -132,6 +133,10 @@
       input:focus-visible {
         outline: 2px solid var(--brand);
         outline-offset: 2px;
+      }
+
+      [hidden] {
+        display: none !important;
       }
 
       .tabular {
@@ -217,7 +222,6 @@
       .shell.collapsed .nav-label,
       .shell.collapsed .nav-count,
       .shell.collapsed .nav-section-title,
-      .shell.collapsed .proxy-card-body,
       .shell.collapsed .theme-text {
         display: none;
       }
@@ -231,11 +235,6 @@
       .shell.collapsed .nav-item {
         justify-content: center;
         padding: 9px 0;
-      }
-
-      .shell.collapsed .proxy-card {
-        padding: 8px;
-        justify-content: center;
       }
 
       .nav-section-title {
@@ -315,54 +314,6 @@
         gap: 8px;
         padding-top: 12px;
         border-top: 1px solid var(--border);
-      }
-
-      .proxy-card {
-        display: flex;
-        align-items: center;
-        gap: 9px;
-        padding: 8px 10px;
-        border-radius: var(--radius-sm);
-        background: var(--bg-card);
-        border: 1px solid var(--border);
-        text-align: left;
-        transition: border-color 120ms ease;
-      }
-
-      .proxy-card:hover {
-        border-color: var(--border-strong);
-      }
-
-      .live-dot {
-        width: 8px;
-        height: 8px;
-        border-radius: 50%;
-        background: var(--brand);
-        flex-shrink: 0;
-        box-shadow: 0 0 0 3px var(--brand-soft);
-      }
-
-      .proxy-card-body {
-        min-width: 0;
-        flex: 1;
-      }
-
-      .proxy-title {
-        font-size: 11.5px;
-        font-weight: 600;
-        color: var(--text);
-        line-height: 1.2;
-      }
-
-      .proxy-addr {
-        font-family: var(--font-mono);
-        font-size: 11px;
-        color: var(--text-muted);
-        display: block;
-        margin-top: 2px;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
       }
 
       .theme-btn {
@@ -915,7 +866,7 @@
         margin-top: 2px;
       }
 
-      /* Card footer strip & expandable routes */
+      /* Card footer strip & expandable accounts */
       .card-footer {
         border-top: 1px solid var(--border);
         background: var(--bg-subtle);
@@ -1091,7 +1042,7 @@
         transform: translateX(15px);
       }
 
-      /* Secondary views (Providers, Routing, Logs) */
+      /* Workspace views */
       .view-section {
         display: none;
       }
@@ -1100,62 +1051,162 @@
         display: block;
       }
 
-      .section-heading {
-        font-size: 13px;
-        font-weight: 600;
-        color: var(--text-secondary);
-        margin: 18px 0 10px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
+      /* Provider directory */
+      .connections {
+        margin-top: 26px;
       }
-
-      .section-heading:first-child {
-        margin-top: 0;
-      }
-
-      .dir-grid {
+      .connection-grid {
         display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
-        gap: 12px;
-      }
-
-      .dir-card {
-        background: var(--bg-card);
-        border: 1px solid var(--border);
-        border-radius: var(--radius-md);
-        padding: 15px 16px;
-        display: flex;
-        flex-direction: column;
-        gap: 10px;
-        box-shadow: var(--shadow-sm);
-      }
-
-      .dir-card-head {
-        display: flex;
+        grid-template-columns: minmax(0, 1.25fr) minmax(0, 1.1fr) minmax(0, 0.9fr) 32px;
         align-items: center;
-        justify-content: space-between;
-        gap: 10px;
+        gap: clamp(14px, 2.8vw, 42px);
+        padding: 17px 20px;
       }
-
-      .dir-kv {
-        display: grid;
-        grid-template-columns: 92px minmax(0, 1fr);
-        gap: 6px 10px;
-        font-size: 12.5px;
-      }
-
-      .dir-k {
-        color: var(--text-muted);
-      }
-
-      .dir-v {
-        font-family: var(--font-mono);
+      .directory-head {
+        padding-block: 0 10px;
         font-size: 12px;
+        color: var(--text-secondary);
+      }
+      .directory-head h2 {
+        font-size: 15px;
+        font-weight: 600;
         color: var(--text);
-        white-space: nowrap;
+        letter-spacing: -0.015em;
+      }
+      .directory-list {
+        border: 1px solid var(--border);
+        box-shadow: var(--shadow-sm);
+        background: var(--bg-card);
+        border-radius: var(--radius-lg);
+      }
+      .connection + .connection {
+        border-top: 1px solid var(--grid-line);
+      }
+      .connection > * {
+        min-width: 0;
+      }
+      .connection .provider-badge-icon {
+        width: 38px;
+        height: 38px;
+        border-radius: 10px;
+        background: color-mix(in srgb, var(--provider-color) 9%, var(--bg-card));
+        border-color: color-mix(in srgb, var(--provider-color) 15%, var(--bg-card));
+      }
+      .connection .provider-badge-icon svg {
+        width: 22px;
+        height: 22px;
+      }
+      .connection-id {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+      }
+      .connection-id > div {
+        min-width: 0;
+      }
+      .connection-name {
+        font-size: 14.5px;
+        font-weight: 600;
+        letter-spacing: -0.015em;
+      }
+      .connection-note {
+        display: block;
+        margin-top: 4px;
+        font-size: 12px;
+        color: var(--text-secondary);
         overflow: hidden;
         text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .connection-id .connection-note {
+        white-space: normal;
+        text-wrap: pretty;
+      }
+
+      .connection .select-pill {
+        width: 100%;
+        font-size: 13px;
+        text-overflow: ellipsis;
+      }
+      .connection-usage {
+        font-size: 13px;
+        font-weight: 550;
+        font-variant-numeric: tabular-nums;
+      }
+      .connection-usage small {
+        color: var(--text-secondary);
+        font-size: 12px;
+        font-weight: 400;
+      }
+      @media (min-width: 661px) {
+        #cliConnections .connection-usage small::before {
+          content: "· ";
+        }
+      }
+      @media (max-width: 660px) {
+        .connection-usage span::after {
+          content: " left";
+        }
+      }
+      .connection-usage .meter-track {
+        height: 5px;
+        margin-top: 8px;
+        background: var(--grid-line);
+      }
+      .connection-usage .meter-fill {
+        background: var(--provider-color);
+      }
+      .quota-link {
+        color: var(--text-secondary);
+        width: 32px;
+        height: 32px;
+        display: grid;
+        place-items: center;
+        border-radius: 7px;
+      }
+      .quota-link:hover {
+        color: var(--text);
+        background: var(--bg-subtle);
+      }
+      @media (max-width: 660px) {
+        .directory-head {
+          display: block;
+          padding-inline: 2px;
+        }
+        .directory-head span {
+          display: none;
+        }
+        .connection {
+          padding: 14px;
+          grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+          gap: 12px 18px;
+        }
+        .connection-id {
+          grid-column: 1 / -1;
+          grid-row: 1;
+          padding-right: 35px;
+        }
+        .quota-link {
+          grid-column: 2;
+          grid-row: 1;
+          justify-self: end;
+          z-index: 1;
+        }
+        .connection-usage {
+          align-self: start;
+        }
+        .connection-usage small {
+          display: block;
+        }
+        .connection-usage .meter-track {
+          margin-top: 5px;
+        }
+        #view-providers .page-header {
+          gap: 12px;
+        }
+        #view-providers .page-title-group {
+          gap: 8px 14px;
+        }
       }
 
       .status-chip {
@@ -1176,84 +1227,6 @@
       .status-chip.warn {
         background: var(--status-warn-bg);
         color: var(--status-warn);
-      }
-
-      .status-chip.off {
-        background: var(--status-off-bg);
-        color: var(--status-off);
-      }
-
-      .dir-actions {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        padding-top: 8px;
-        border-top: 1px solid var(--grid-line);
-      }
-
-      /* Routing view */
-      .routing-grid {
-        display: grid;
-        grid-template-columns: minmax(0, 1.25fr) minmax(280px, 0.95fr);
-        gap: 16px;
-        align-items: start;
-      }
-
-      .panel-card {
-        background: var(--bg-card);
-        border: 1px solid var(--border);
-        border-radius: var(--radius-lg);
-        padding: 16px 18px;
-        box-shadow: var(--shadow-sm);
-      }
-
-      .panel-title {
-        font-size: 15px;
-        font-weight: 600;
-        margin-bottom: 4px;
-      }
-
-      .panel-desc {
-        font-size: 12.5px;
-        color: var(--text-muted);
-        margin-bottom: 14px;
-      }
-
-      .priority-list {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-      }
-
-      .priority-item {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        padding: 10px 12px;
-        border: 1px solid var(--border);
-        border-radius: var(--radius-md);
-        background: var(--bg-subtle);
-      }
-
-      .priority-rank {
-        font-family: var(--font-mono);
-        font-size: 12px;
-        font-weight: 600;
-        color: var(--text-muted);
-        width: 20px;
-        text-align: center;
-      }
-
-      .priority-info {
-        flex: 1;
-        min-width: 0;
-      }
-
-      .priority-controls {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
       }
 
       .icon-sm-btn {
@@ -1278,12 +1251,6 @@
         cursor: default;
       }
 
-      .sim-form {
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
-      }
-
       .field-label {
         display: block;
         font-size: 12px;
@@ -1302,23 +1269,6 @@
         background: var(--bg-card);
         color: var(--text);
         font-size: 13px;
-      }
-
-      .sim-output {
-        margin-top: 12px;
-        padding: 12px;
-        border-radius: var(--radius-md);
-        background: var(--bg-subtle);
-        border: 1px solid var(--border);
-        font-size: 12.5px;
-      }
-
-      .sim-output-route {
-        font-family: var(--font-mono);
-        font-size: 12.5px;
-        font-weight: 600;
-        color: var(--brand);
-        margin-bottom: 4px;
       }
 
       /* Logs table */
@@ -1397,8 +1347,9 @@
         border-radius: var(--radius-lg);
         width: 100%;
         max-width: 460px;
+        max-height: 100%;
         box-shadow: var(--shadow-modal);
-        overflow: hidden;
+        overflow-y: auto;
       }
 
       .modal-head {
@@ -1474,14 +1425,8 @@
         .main {
           padding: 18px 18px 36px;
         }
-        .routing-grid {
-          grid-template-columns: 1fr;
-        }
       }
 
-      .priority-item[aria-pressed="true"] {
-        border-color: var(--brand);
-      }
       @media (max-width: 820px) {
         #refreshBtn {
           display: none;
@@ -1643,7 +1588,7 @@
 
         <div class="nav-section-title">Workspace</div>
         <nav class="nav-list">
-          <button class="nav-item active" data-view="quotas">
+          <button class="nav-item active" data-view="quotas" aria-current="page" aria-label="Quotas">
             <svg
               viewBox="0 0 24 24"
               fill="none"
@@ -1660,7 +1605,7 @@
             <span class="nav-label">Quotas</span>
             <span class="nav-count tabular" id="navQuotaCount">12</span>
           </button>
-          <button class="nav-item" data-view="providers">
+          <button class="nav-item" data-view="providers" aria-label="Providers">
             <svg
               viewBox="0 0 24 24"
               fill="none"
@@ -1676,23 +1621,7 @@
             <span class="nav-label">Providers</span>
             <span class="nav-count tabular">5</span>
           </button>
-          <button class="nav-item" data-view="routing">
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            >
-              <circle cx="6" cy="6" r="2.5" />
-              <circle cx="18" cy="6" r="2.5" />
-              <circle cx="18" cy="18" r="2.5" />
-              <path d="M8.5 6h7M6 8.5V14a4 4 0 0 0 4 4h5.5" />
-            </svg>
-            <span class="nav-label">Routing</span>
-          </button>
-          <button class="nav-item" data-view="logs">
+          <button class="nav-item" data-view="logs" aria-label="Logs">
             <svg
               viewBox="0 0 24 24"
               fill="none"
@@ -1711,13 +1640,6 @@
         <div class="sidebar-spacer"></div>
 
         <div class="sidebar-footer">
-          <button class="proxy-card" id="copyProxyBtn" title="Copy local proxy URL">
-            <span class="live-dot" aria-hidden="true"></span>
-            <span class="proxy-card-body">
-              <span class="proxy-title">Local proxy</span>
-              <span class="proxy-addr">http://127.0.0.1:8317</span>
-            </span>
-          </button>
           <button class="theme-btn" id="themeToggleBtn" aria-label="Switch color theme">
             <svg
               id="themeIcon"
@@ -1743,7 +1665,7 @@
           <header class="page-header">
             <div class="page-title-group">
               <h1 class="page-title">Provider quotas</h1>
-              <span class="page-meta" id="headerSummary">12 routes, 11 active</span>
+              <span class="page-meta" id="headerSummary"></span>
             </div>
             <div class="header-actions">
               <button class="btn" id="toggleEmailsBtn" aria-pressed="false">
@@ -1770,7 +1692,7 @@
                 >
                   <path d="M12 5v14M5 12h14" />
                 </svg>
-                <span>Add route</span>
+                <span>Add connection</span>
               </button>
               <button class="btn btn-primary" id="refreshBtn">
                 <svg
@@ -1834,10 +1756,17 @@
           <header class="page-header">
             <div class="page-title-group">
               <h1 class="page-title">Providers</h1>
-              <span class="page-meta">3 official CLIs and 2 API protocols</span>
+              <span class="page-meta" id="providerSummary"></span>
             </div>
             <div class="header-actions">
-              <button class="btn" id="providersAddBtn">
+              <button class="btn" id="directoryEmails" aria-pressed="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+                <span>Show emails</span>
+              </button>
+              <button class="btn btn-primary" id="providersAddBtn">
                 <svg
                   viewBox="0 0 24 24"
                   fill="none"
@@ -1847,81 +1776,24 @@
                 >
                   <path d="M12 5v14M5 12h14" />
                 </svg>
-                <span>Add route</span>
-              </button>
-              <button class="btn btn-primary" id="checkAllBtn">
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                >
-                  <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
-                  <path d="m9 11 3 3L22 4" />
-                </svg>
-                <span>Check all</span>
+                Add connection
               </button>
             </div>
           </header>
-
-          <div class="section-heading">
-            <span>Official CLI providers</span>
-            <span class="page-meta">Invoked strictly through local official binaries</span>
-          </div>
-          <div class="dir-grid" id="cliDirGrid"></div>
-
-          <div class="section-heading">
-            <span>Compatible API endpoints</span>
-            <span class="page-meta">Direct HTTP wire protocols with monthly budgets</span>
-          </div>
-          <div class="dir-grid" id="apiDirGrid"></div>
-        </section>
-
-        <!-- VIEW: ROUTING -->
-        <section class="view-section" id="view-routing">
-          <header class="page-header">
-            <div class="page-title-group">
-              <h1 class="page-title">Routing rules</h1>
-              <span class="page-meta">Account selection preview</span>
+          <section class="connections" aria-labelledby="cliHeading">
+            <div class="directory-head connection-grid">
+              <h2 id="cliHeading">Official CLIs</h2>
+              <span>Profile for next launch</span><span>Quota remaining</span>
             </div>
-          </header>
-
-          <div class="routing-grid">
-            <div class="panel-card">
-              <div class="panel-title">Available accounts</div>
-              <div class="panel-desc">Choose a provider to inspect its accounts.</div>
-              <div class="priority-list" id="priorityList"></div>
+            <div class="directory-list" id="cliConnections"></div>
+          </section>
+          <section class="connections" aria-labelledby="apiHeading">
+            <div class="directory-head connection-grid">
+              <h2 id="apiHeading">Compatible APIs</h2>
+              <span>Selected endpoint</span><span>Budget remaining</span>
             </div>
-
-            <div class="panel-card">
-              <div class="panel-title">Account preview</div>
-              <div class="panel-desc">
-                Select an account for the next session. The provider and request stay the same.
-              </div>
-              <div class="sim-form">
-                <div>
-                  <label class="field-label" for="simAlias">Provider</label>
-                  <select class="field-select" id="simAlias">
-                    <option value="claude">Claude Code</option>
-                    <option value="codex">Codex</option>
-                    <option value="antigravity">Antigravity</option>
-                    <option value="openai">OpenAI-compatible</option>
-                    <option value="anthropic">Anthropic-compatible</option>
-                  </select>
-                </div>
-                <div>
-                  <label class="field-label" for="simPolicy">Account</label>
-                  <select class="field-select" id="simPolicy"></select>
-                </div>
-                <button class="btn btn-primary" id="runSimBtn" style="justify-content: center">
-                  Check account
-                </button>
-              </div>
-              <div class="sim-output" id="simOutput"></div>
-            </div>
-          </div>
+            <div class="directory-list" id="apiConnections"></div>
+          </section>
         </section>
 
         <!-- VIEW: LOGS -->
@@ -1929,7 +1801,7 @@
           <header class="page-header">
             <div class="page-title-group">
               <h1 class="page-title">Request logs</h1>
-              <span class="page-meta">Recent local proxy traffic</span>
+              <span class="page-meta">Recent requests</span>
             </div>
             <div class="header-actions">
               <select class="select-pill" id="logProviderFilter" aria-label="Filter logs by provider">
@@ -1970,11 +1842,11 @@
       </main>
     </div>
 
-    <!-- ADD ROUTE MODAL -->
+    <!-- ADD CONNECTION MODAL -->
     <div class="modal-overlay" id="addModal" role="dialog" aria-modal="true" aria-labelledby="addModalTitle">
       <div class="modal">
         <div class="modal-head">
-          <h2 class="modal-title" id="addModalTitle">Add route</h2>
+          <h2 class="modal-title" id="addModalTitle">Add connection</h2>
           <button class="icon-sm-btn" id="closeModalBtn" aria-label="Close dialog">
             <svg
               width="14"
@@ -1989,8 +1861,9 @@
             </svg>
           </button>
         </div>
-        <form id="addRouteForm">
+        <form id="addConnectionForm">
           <div class="modal-body">
+            <p class="page-meta">Use sample details. This preview saves changes only until you reload.</p>
             <div class="seg-group" style="width: 100%">
               <button type="button" class="seg-btn active" data-add-kind="cli" style="flex: 1">
                 Official CLI profile
@@ -2045,7 +1918,7 @@
 
             <div id="addApiFields" style="display: none; flex-direction: column; gap: 11px">
               <div>
-                <label class="field-label" for="apiProviderSelect">Wire protocol</label>
+                <label class="field-label" for="apiProviderSelect">API format</label>
                 <select class="field-select" id="apiProviderSelect">
                   <option value="openai">OpenAI-compatible API</option>
                   <option value="anthropic">Anthropic-compatible API</option>
@@ -2085,7 +1958,7 @@
           </div>
           <div class="modal-foot">
             <button type="button" class="btn" id="cancelModalBtn">Cancel</button>
-            <button type="submit" class="btn btn-primary">Save route</button>
+            <button type="submit" class="btn btn-primary">Save connection</button>
           </div>
         </form>
       </div>
@@ -2142,6 +2015,7 @@
           theme: "light",
           expandedCards: {},
           selectedModel: {},
+          selectedAccount: {},
           addKind: "cli",
           expandedLogId: null,
           providers: [
@@ -2151,12 +2025,7 @@
               kind: "cli",
               colorVar: "var(--c-claude)",
               binary: "claude",
-              binaryPath: "/usr/local/bin/claude",
-              version: "v2.1.14",
-              authCmd: "claude auth login",
               transportLabel: "Official claude CLI session",
-              health: "Healthy",
-              latencyMs: 38,
               unit: "%",
               resetEverySteps: 14,
               nextResetText: "Resets in 3h 14m",
@@ -2221,12 +2090,7 @@
               kind: "cli",
               colorVar: "var(--c-codex)",
               binary: "codex",
-              binaryPath: "~/.bun/bin/codex",
-              version: "v0.118.0",
-              authCmd: "codex login",
               transportLabel: "Official codex CLI session",
-              health: "Healthy",
-              latencyMs: 51,
               unit: "%",
               resetEverySteps: 16,
               nextResetText: "Resets in 6h 20m",
@@ -2280,12 +2144,7 @@
               kind: "cli",
               colorVar: "var(--c-antigravity)",
               binary: "agy",
-              binaryPath: "/usr/local/bin/agy",
-              version: "v1.12.2",
-              authCmd: "agy",
               transportLabel: "Official agy CLI session",
-              health: "Healthy",
-              latencyMs: 44,
               unit: "%",
               resetEverySteps: 12,
               nextResetText: "Resets in 4h 05m",
@@ -2329,12 +2188,7 @@
               kind: "api",
               colorVar: "var(--c-openai)",
               binary: "HTTPS",
-              binaryPath: "https://api.openai.com/v1",
-              version: "/v1/chat/completions",
-              authCmd: "OPENAI_API_KEY",
               transportLabel: "OpenAI wire protocol, 2 endpoints",
-              health: "Healthy",
-              latencyMs: 118,
               unit: "$",
               resetEverySteps: 24,
               nextResetText: "Budget resets Jan 1",
@@ -2381,12 +2235,7 @@
               kind: "api",
               colorVar: "var(--c-anthropic)",
               binary: "HTTPS",
-              binaryPath: "https://api.anthropic.com/v1",
-              version: "/v1/messages",
-              authCmd: "ANTHROPIC_API_KEY",
               transportLabel: "Anthropic wire protocol, 1 endpoint",
-              health: "Healthy",
-              latencyMs: 132,
               unit: "$",
               resetEverySteps: 24,
               nextResetText: "Budget resets Jan 1",
@@ -2540,7 +2389,6 @@
         }
 
         function maskEmail(val, kind) {
-          if (state.showEmails) return val
           if (kind === "api") {
             try {
               const u = new URL(val)
@@ -2549,6 +2397,7 @@
               return val
             }
           }
+          if (state.showEmails) return val
           const parts = val.split("@")
           if (parts.length !== 2) return val
           const user = parts[0]
@@ -2690,32 +2539,27 @@
 
         /* Renderers */
         function renderSummaryCounts() {
-          const totalRoutes = state.providers.reduce((s, p) => s + p.accounts.length, 0)
-          const activeRoutes = state.providers.reduce(
+          const connectionCount = state.providers.reduce((s, p) => s + p.accounts.length, 0)
+          const activeCount = state.providers.reduce(
             (s, p) => s + p.accounts.filter((a) => a.enabled).length,
             0,
           )
           const cliCount = state.providers
             .filter((p) => p.kind === "cli")
             .reduce((s, p) => s + p.accounts.length, 0)
-          const apiCount = totalRoutes - cliCount
+          const apiCount = connectionCount - cliCount
 
           document.getElementById("headerSummary").textContent =
-            totalRoutes +
-            " routes, " +
-            activeRoutes +
-            " active, " +
-            cliCount +
-            " official CLI and " +
-            apiCount +
-            " API"
-          document.getElementById("navQuotaCount").textContent = String(totalRoutes)
+            `${activeCount} of ${connectionCount} connections enabled`
+          document.getElementById("providerSummary").textContent =
+            `${cliCount} CLI profiles · ${apiCount} API endpoints`
+          document.getElementById("navQuotaCount").textContent = String(connectionCount)
           document.getElementById("navLogCount").textContent = String(state.logs.length)
         }
 
         function renderFilterStrip() {
           const strip = document.getElementById("providerFilterStrip")
-          const totalRoutes = state.providers.reduce((s, p) => s + p.accounts.length, 0)
+          const connectionCount = state.providers.reduce((s, p) => s + p.accounts.length, 0)
           const cliProviders = state.providers.filter((p) => p.kind === "cli")
           const apiProviders = state.providers.filter((p) => p.kind === "api")
 
@@ -2724,7 +2568,7 @@
             (state.filterProvider === "all" ? " active" : "") +
             '" data-filter="all" role="tab">' +
             '<span>All</span><span class="pill-count tabular">' +
-            totalRoutes +
+            connectionCount +
             "</span></button>"
 
           html += '<span class="filter-group-sep">Official CLI</span>'
@@ -2747,10 +2591,10 @@
               "</span></button>"
           })
 
-          html += '<span class="filter-group-sep">API</span>'
+          html += '<span class="filter-group-sep">Compatible APIs</span>'
           apiProviders.forEach((p) => {
             const active = state.filterProvider === p.id ? " active" : ""
-            const shortName = p.id === "openai" ? "OpenAI-compatible" : "Anthropic-compatible"
+            const shortName = p.name.replace("-compatible API", "")
             html +=
               '<button class="pill' +
               active +
@@ -3107,7 +2951,7 @@
               stats.activeCount > 0 && projectedMin <= stats.totalCap * 0.05 && state.usageMult > 0
             const statusPillText =
               stats.activeCount === 0
-                ? "All routes paused"
+                ? "All connections paused"
                 : depletesEarly
                   ? "Depletes before reset"
                   : provider.nextResetText
@@ -3296,7 +3140,6 @@
                 acc.enabled = !acc.enabled
                 renderSummaryCounts()
                 renderCards()
-                renderRouting()
                 showToast(acc.label + (acc.enabled ? " enabled" : " paused"))
               })
             })
@@ -3304,123 +3147,82 @@
         }
 
         function renderProvidersDir() {
-          const cliGrid = document.getElementById("cliDirGrid")
-          const apiGrid = document.getElementById("apiDirGrid")
-          cliGrid.innerHTML = ""
-          apiGrid.innerHTML = ""
-
-          state.providers.forEach((p) => {
-            const stats = computeProviderStats(p)
-            const card = document.createElement("div")
-            card.className = "dir-card"
-            const isCli = p.kind === "cli"
-
-            card.innerHTML =
-              '<div class="dir-card-head">' +
-              '<div class="card-id">' +
-              '<span class="provider-badge-icon">' +
-              PROVIDER_ICONS[p.id] +
-              "</span>" +
-              '<span class="provider-name" style="font-size:14.5px;">' +
-              p.name +
-              "</span>" +
-              "</div>" +
-              '<span class="status-chip ok">' +
-              p.health +
-              "</span>" +
-              "</div>" +
-              '<div class="dir-kv">' +
-              '<span class="dir-k">' +
-              (isCli ? "Binary" : "Endpoint") +
-              "</span>" +
-              '<span class="dir-v">' +
-              p.binaryPath +
-              "</span>" +
-              '<span class="dir-k">' +
-              (isCli ? "Version" : "Protocol") +
-              "</span>" +
-              '<span class="dir-v">' +
-              p.version +
-              "</span>" +
-              '<span class="dir-k">Auth</span>' +
-              '<span class="dir-v">' +
-              (isCli ? "Official CLI only" : p.authCmd) +
-              "</span>" +
-              '<span class="dir-k">Active pool</span>' +
-              '<span class="dir-v tabular">' +
-              stats.activeCount +
-              " of " +
-              stats.totalCount +
-              ", " +
-              formatMetricValue(p, stats.remaining) +
-              "</span>" +
-              "</div>" +
-              '<div class="dir-actions">' +
-              '<span class="page-meta tabular">Latency ' +
-              p.latencyMs +
-              " ms</span>" +
-              '<button class="btn" data-ping="' +
-              p.id +
-              '" style="height:28px; font-size:12px;">' +
-              (isCli ? "Check CLI" : "Ping API") +
-              "</button>" +
-              "</div>"
-
-            card.querySelector("[data-ping]").addEventListener("click", (btn) => {
-              const target = btn.currentTarget
-              target.disabled = true
-              target.textContent = "Checking..."
-              setTimeout(() => {
-                p.latencyMs = Math.max(24, p.latencyMs + Math.round((Math.random() - 0.5) * 18))
-                renderProvidersDir()
-                showToast(p.name + " responded in " + p.latencyMs + " ms")
-              }, 320)
-            })
-
-            ;(isCli ? cliGrid : apiGrid).appendChild(card)
-          })
-        }
-
-        function renderRouting() {
-          const list = document.getElementById("priorityList")
-          const select = document.getElementById("simAlias")
-          const account = document.getElementById("simPolicy")
-          const previous = account.value
-          list.replaceChildren()
-          for (const p of state.providers) {
-            const item = document.createElement("button")
-            item.className = "priority-item"
-            item.style.textAlign = "left"
-            item.innerHTML =
-              '<span class="provider-badge-icon">' +
-              PROVIDER_ICONS[p.id] +
-              "</span>" +
-              '<span class="priority-info">' +
-              p.name +
-              "</span>" +
-              '<span class="account-sub">' +
-              p.accounts.filter((a) => a.enabled).length +
-              " active</span>"
-            item.addEventListener("click", () => {
-              select.value = p.id
-              renderRouting()
-            })
-            item.setAttribute("aria-pressed", select.value === p.id)
-            list.appendChild(item)
+          const groups = {
+            cli: document.getElementById("cliConnections"),
+            api: document.getElementById("apiConnections"),
           }
-          const enabled = getProvider(select.value).accounts.filter((a) => a.enabled)
-          account.replaceChildren(...enabled.map((a) => new Option(a.label, a.id)))
-          if (enabled.some((a) => a.id === previous)) account.value = previous
-          runRouteSimulation()
-        }
-
-        function runRouteSimulation() {
-          const p = getProvider(document.getElementById("simAlias").value)
-          const account = p.accounts.find((a) => a.id === document.getElementById("simPolicy").value)
-          const out = document.getElementById("simOutput")
-          out.textContent = account
-            ? p.name + " · " + account.label + " · " + (p.kind === "cli" ? "Official CLI only" : "Direct API")
-            : "Enable an account for this provider in Quotas."
+          for (const list of Object.values(groups)) list.replaceChildren()
+          for (const provider of state.providers) {
+            const { id, kind, accounts } = provider
+            const isCli = kind === "cli"
+            const noun = isCli ? "profile" : "endpoint"
+            const providerName = provider.name.replace("-compatible API", "")
+            const row = document.createElement("div")
+            row.className = "connection connection-grid"
+            row.style.setProperty("--provider-color", provider.colorVar)
+            const detail = isCli ? provider.binary : id === "openai" ? "Chat Completions" : "Messages"
+            row.innerHTML = `
+              <div class="connection-id">
+                <span class="provider-badge-icon" aria-hidden="true">${PROVIDER_ICONS[id]}</span>
+                <div>
+                  <div class="connection-name">${providerName}</div>
+                  <span class="connection-note">${detail} · ${accounts.length} ${noun}${accounts.length === 1 ? "" : "s"}</span>
+                </div>
+              </div>
+              <div class="connection-choice">
+                <select class="select-pill" aria-label="${providerName} ${isCli ? "profile for next launch" : "endpoint"}"></select>
+                <span class="connection-note"></span>
+              </div>
+              <div class="connection-usage"></div>
+              <button class="quota-link" title="View ${providerName} quotas" aria-label="View ${providerName} quotas">
+                <svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 4v16h18M6 14l5-5 4 3 6-7"/>
+                </svg>
+              </button>`
+            const select = row.querySelector("select")
+            const note = row.querySelector(".connection-choice .connection-note")
+            const usage = row.querySelector(".connection-usage")
+            for (const account of accounts) {
+              const option = new Option(account.label + (account.enabled ? "" : " (paused)"), account.id)
+              option.disabled = !account.enabled
+              select.add(option)
+            }
+            select.add(new Option("+ Add " + noun, "add"))
+            function updateChoice() {
+              const selected = accounts.find((a) => a.id === state.selectedAccount[id])
+              select.value = selected.id
+              note.textContent = maskEmail(selected.email, kind)
+              note.title = note.textContent
+              if (!selected.enabled) {
+                usage.textContent = "Paused"
+                return
+              }
+              const value = formatMetricValue(provider, selected.remaining)
+              const context = isCli ? selected.tier : formatCap(provider, selected.cap)
+              usage.innerHTML = `<span>${value}</span> <small>${escaped(context)}</small>
+                <div class="meter-track"><div class="meter-fill" style="width:${(100 * selected.remaining) / selected.cap}%"></div></div>`
+            }
+            updateChoice()
+            select.addEventListener("change", () => {
+              if (select.value === "add") {
+                updateChoice()
+                openAddModal(provider)
+                return
+              }
+              state.selectedAccount[id] = select.value
+              updateChoice()
+              showToast(
+                isCli ? "Profile selected for the next CLI launch" : "Endpoint selected for the next request",
+              )
+            })
+            row.querySelector(".quota-link").addEventListener("click", () => {
+              state.filterProvider = id
+              state.expandedCards[id] = true
+              renderFilterStrip()
+              switchView("quotas")
+            })
+            groups[kind].appendChild(row)
+          }
         }
 
         function renderLogs() {
@@ -3481,7 +3283,7 @@
             if (state.expandedLogId === log.id) {
               const detail = document.createElement("tr")
               detail.className = "log-detail-row"
-              detail.innerHTML = '<td colspan="7"><strong>Routing note.</strong> ' + log.reason + "</td>"
+              detail.innerHTML = '<td colspan="7"><strong>Request details</strong> · ' + log.reason + "</td>"
               tbody.appendChild(detail)
             }
           })
@@ -3495,11 +3297,19 @@
           })
           document.querySelectorAll(".nav-item").forEach((btn) => {
             btn.classList.toggle("active", btn.dataset.view === viewName)
+            if (btn.dataset.view === viewName) btn.setAttribute("aria-current", "page")
+            else btn.removeAttribute("aria-current")
           })
           closeMobileDrawer()
-          if (viewName === "quotas") renderCards()
+          document.body.scrollTop = 0
+          document.getElementById("mobileRefreshBtn").hidden = viewName !== "quotas"
+          if (viewName === "quotas") {
+            renderCards()
+            document
+              .querySelector(".filter-strip .active")
+              ?.scrollIntoView({ block: "nearest", inline: "nearest" })
+          }
           if (viewName === "providers") renderProvidersDir()
-          if (viewName === "routing") renderRouting()
           if (viewName === "logs") renderLogs()
         }
 
@@ -3520,6 +3330,12 @@
 
         let resizeTimer = null
         window.addEventListener("resize", () => {
+          if (
+            window.innerWidth <= 820 &&
+            document.getElementById("appShell").classList.contains("collapsed")
+          ) {
+            document.getElementById("collapseBtn").click()
+          }
           clearTimeout(resizeTimer)
           resizeTimer = setTimeout(() => {
             if (state.view === "quotas") renderCards()
@@ -3538,14 +3354,6 @@
 
         document.getElementById("drawerBackdrop").addEventListener("click", closeMobileDrawer)
 
-        document.getElementById("copyProxyBtn").addEventListener("click", () => {
-          const value = "http://127.0.0.1:8317"
-          ;(navigator.clipboard?.writeText(value) ?? Promise.reject()).then(
-            () => showToast("Copied " + value),
-            () => showToast("Copy manually: " + value),
-          )
-        })
-
         document.getElementById("themeToggleBtn").addEventListener("click", () => {
           state.theme = state.theme === "light" ? "dark" : "light"
           document.documentElement.setAttribute("data-theme", state.theme === "dark" ? "dark" : "")
@@ -3557,16 +3365,18 @@
               : '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>'
         })
 
-        document.getElementById("toggleEmailsBtn").addEventListener("click", (e) => {
-          state.showEmails = !state.showEmails
-          const btn = e.currentTarget
-          btn.classList.toggle("active-toggle", state.showEmails)
-          btn.setAttribute("aria-pressed", String(state.showEmails))
-          document.getElementById("toggleEmailsLabel").textContent = state.showEmails
-            ? "Hide emails"
-            : "Show emails"
-          renderCards()
-        })
+        for (const button of document.querySelectorAll("#toggleEmailsBtn, #directoryEmails")) {
+          button.addEventListener("click", () => {
+            state.showEmails = !state.showEmails
+            for (const control of document.querySelectorAll("#toggleEmailsBtn, #directoryEmails")) {
+              control.classList.toggle("active-toggle", state.showEmails)
+              control.setAttribute("aria-pressed", String(state.showEmails))
+              control.querySelector("span").textContent = state.showEmails ? "Hide emails" : "Show emails"
+            }
+            if (state.view === "providers") renderProvidersDir()
+            else renderCards()
+          })
+        }
 
         function triggerRefresh(btn) {
           btn.classList.add("spin")
@@ -3615,25 +3425,10 @@
           renderCards()
         })
 
-        document.getElementById("checkAllBtn").addEventListener("click", () => {
-          state.providers.forEach((p) => {
-            p.latencyMs = Math.max(25, p.latencyMs + Math.round((Math.random() - 0.5) * 14))
-          })
-          renderProvidersDir()
-          showToast("Checked all 5 providers")
-        })
-
-        document.getElementById("runSimBtn").addEventListener("click", () => {
-          runRouteSimulation()
-          const account = document.getElementById("simPolicy").selectedOptions[0]
-          showToast(account ? account.text + " is available in this preview" : "No active account")
-        })
-        document.getElementById("simAlias").addEventListener("change", renderRouting)
-        document.getElementById("simPolicy").addEventListener("change", runRouteSimulation)
         document.getElementById("logProviderFilter").addEventListener("change", renderLogs)
         document.getElementById("logStatusFilter").addEventListener("change", renderLogs)
 
-        /* Add Route Modal */
+        /* Add connection modal */
         const addModal = document.getElementById("addModal")
         const cliCmdMap = {
           claude: "claude auth login",
@@ -3654,19 +3449,27 @@
           document.getElementById("apiBaseUrl").required = kind === "api"
         }
 
-        function openAddModal() {
-          setAddKind("cli")
+        function openAddModal(provider) {
+          setAddKind(provider?.kind ?? "cli")
+          if (provider) {
+            if (provider.kind === "cli") {
+              document.getElementById("cliProviderSelect").value = provider.id
+              document.getElementById("cliAuthCmd").textContent = cliCmdMap[provider.id]
+            } else {
+              document.getElementById("apiProviderSelect").value = provider.id
+            }
+          }
           addModal.classList.add("open")
         }
 
         function closeAddModal() {
           addModal.classList.remove("open")
-          document.getElementById("addRouteForm").reset()
+          document.getElementById("addConnectionForm").reset()
           document.getElementById("cliAuthCmd").textContent = cliCmdMap.claude
         }
 
-        document.getElementById("openAddModalBtn").addEventListener("click", openAddModal)
-        document.getElementById("providersAddBtn").addEventListener("click", openAddModal)
+        document.getElementById("openAddModalBtn").addEventListener("click", () => openAddModal())
+        document.getElementById("providersAddBtn").addEventListener("click", () => openAddModal())
         document.getElementById("closeModalBtn").addEventListener("click", closeAddModal)
         document.getElementById("cancelModalBtn").addEventListener("click", closeAddModal)
         addModal.addEventListener("click", (e) => {
@@ -3697,7 +3500,7 @@
           )
         })
 
-        document.getElementById("addRouteForm").addEventListener("submit", (e) => {
+        document.getElementById("addConnectionForm").addEventListener("submit", (e) => {
           e.preventDefault()
           if (state.addKind === "cli") {
             const pid = document.getElementById("cliProviderSelect").value
@@ -3747,15 +3550,15 @@
           renderFilterStrip()
           renderCards()
           renderProvidersDir()
-          renderRouting()
         })
 
         /* Initial render */
+        for (const provider of state.providers) {
+          state.selectedAccount[provider.id] = provider.accounts[0].id
+        }
         renderSummaryCounts()
         renderFilterStrip()
         renderCards()
-        renderProvidersDir()
-        renderRouting()
         renderLogs()
       })()
     </script>
