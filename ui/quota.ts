@@ -1,27 +1,122 @@
 export type Reading = { time: number; short: number; week: number; short_reset: number; week_reset: number }
 export const hour = 3600000
-export function timeline(history: Reading[], key: "short" | "week") {
+const minute = 60000
+const shortWindow = 5 * hour
+
+type Period = "short" | "week"
+type Point = { time: number; left: number }
+type Crossing = { level: number; earliest: number; latest: number; time: number }
+
+function estimateUsage(history: Reading[], period: Period, window: number) {
+  const reset = period === "short" ? "short_reset" : "week_reset"
   const last = history.at(-1)!
-  const resetKey = key === "short" ? "short_reset" : "week_reset"
-  const reset = last[resetKey]
-  const windowStart = reset - (key === "short" ? 5 : 168) * hour
-  const observed = history
-    .filter(r => r.time >= windowStart && r.time <= last.time)
-    .map(r => ({ time: r.time, left: r[key] }))
-  const forecast: typeof observed = []
-  let used = 0, elapsed = 0
-  for (let i = history.length - 1; i > 0; i--) {
-    const a = history[i - 1], b = history[i]
-    if (a.time < windowStart || a[resetKey] <= b.time || a[key] < b[key]) break
-    used += a[key] - b[key]
-    elapsed += b.time - a.time
+  let start = history.length - 1
+  while (start > 0) {
+    const before = history[start - 1], after = history[start]
+    if (Math.abs(before[reset] - after[reset]) > 2 * minute
+      || after.time >= before[reset] || after[period] > before[period] + 1) break
+    start--
   }
-  if (elapsed >= hour / 4 && reset > last.time) {
-    const pace = used / elapsed
-    forecast.push({ time: last.time, left: last[key] })
-    const empty = pace ? last.time + last[key] / pace : Infinity
-    if (empty < reset && empty > last.time) forecast.push({ time: empty, left: 0 })
-    forecast.push({ time: reset, left: Math.max(0, last[key] - pace * (reset - last.time)) })
+
+  // A rounded reading locates each crossed percentage between two polls.
+  const crossings: Crossing[] = []
+  let level = history[start][period]
+  for (let i = start + 1; i < history.length; i++) {
+    const reading = history[i]
+    if (reading[period] >= level || reading.time <= history[i - 1].time) continue
+    const earliest = (history[i - 1].time - last.time) / minute
+    const latest = (reading.time - last.time) / minute
+    const drop = level - reading[period]
+    for (let step = 1; step <= drop; step++) {
+      crossings.push({ level: level - step + 0.5, earliest, latest, time: earliest + (latest - earliest) * step / (drop + 1) })
+    }
+    level = reading[period]
   }
-  return { observed, forecast, reset }
+
+  const count = crossings.length
+  const reported = last[period]
+  let balance = reported
+  let pace = 0
+  if (count === 1) {
+    pace = (history[start][period] - reported) / ((last.time - history[start].time) / minute)
+  } else if (count === 2) {
+    const [first, second] = crossings
+    pace = (first.level - second.level) / (second.time - first.time)
+    balance = second.level + pace * second.time
+  } else if (count > 2) {
+    const halfLife = window / minute / 10
+    const weights = crossings.map(point => 2 ** (point.time / halfLife))
+    const total = weights.reduce((sum, weight) => sum + weight, 0)
+    const average = (field: "time" | "level") =>
+      crossings.reduce((sum, point, index) => sum + weights[index] * point[field], 0) / total
+    const meanTime = average("time")
+    const meanLevel = average("level")
+    let variance = 0
+    let covariance = 0
+    crossings.forEach((point, index) => {
+      const dt = point.time - meanTime
+      variance += weights[index] * dt ** 2
+      covariance += weights[index] * dt * (point.level - meanLevel)
+    })
+    pace = variance > 0 ? Math.max(0, -covariance / variance) : 0
+    balance = meanLevel + pace * meanTime
+  }
+
+  const minutesSinceCrossing = -(crossings.at(-1)?.latest ?? 0)
+  if (minutesSinceCrossing > 0) pace = Math.min(pace, 1 / minutesSinceCrossing)
+  balance = reported === 0 ? 0 : Math.max(0, reported - 0.5, Math.min(100, reported + 0.5, balance))
+  return { balance, rate: pace / minute, crossings: count }
+}
+
+export function combinedTimeline(history: Reading[], now: number) {
+  const last = history.at(-1)!
+  const short = estimateUsage(history, "short", shortWindow)
+  const week = estimateUsage(history, "week", 168 * hour)
+  const weeklyScale = short.rate > 0 && week.rate > 0 ? short.rate / week.rate : undefined
+  const sparseWeekly = week.crossings <= 2
+  // Convert weekly balance to the amount of five-hour quota that the same usage would consume.
+  const available = (shortLeft: number, weekLeft: number) => weekLeft <= 0
+    ? 0
+    : Math.min(shortLeft, weeklyScale === undefined ? Infinity : weekLeft * weeklyScale)
+  const observed = history.filter(r => r.time >= last.time - shortWindow).map(r => ({
+    time: r.time, left: available(r.short, r.week),
+  }))
+  const forecast: Point[] = []
+  if ((!short.crossings && !week.crossings && last.short > 0 && last.week > 0)
+    || now >= Math.min(last.short_reset, last.week_reset)) {
+    return { observed, forecast, sparseWeekly, weeklyScale }
+  }
+
+  const end = last.week_reset
+  let time = last.time
+  let shortReset = last.short_reset
+  let shortLeft = short.balance
+  let weekLeft = week.balance
+  forecast.push(observed.at(-1)!)
+  // Advance from one limit or reset event to the next.
+  while (time < end) {
+    if (weekLeft <= 0) {
+      forecast.push({ time: end, left: 0 })
+      break
+    }
+    if (shortLeft <= 0) {
+      time = Math.min(shortReset, end)
+      forecast.push({ time, left: 0 })
+    } else {
+      const untilShortEmpty = short.rate ? shortLeft / short.rate : Infinity
+      const untilWeekEmpty = week.rate ? weekLeft / week.rate : Infinity
+      const untilEvent = Math.min(untilShortEmpty, untilWeekEmpty, shortReset - time, end - time)
+      time = untilEvent === end - time ? end : untilEvent === shortReset - time ? shortReset : time + untilEvent
+      shortLeft = untilEvent === untilShortEmpty ? 0 : Math.max(0, shortLeft - untilEvent * short.rate)
+      weekLeft = untilEvent === untilWeekEmpty ? 0 : Math.max(0, weekLeft - untilEvent * week.rate)
+      forecast.push({ time, left: available(shortLeft, weekLeft) })
+    }
+    if (time >= shortReset && time < end && weekLeft > 0) {
+      shortReset += shortWindow
+      shortLeft = 100
+      const left = available(shortLeft, weekLeft)
+      if (left !== forecast.at(-1)!.left) forecast.push({ time, left })
+    }
+  }
+  return { observed, forecast, sparseWeekly, weeklyScale }
 }

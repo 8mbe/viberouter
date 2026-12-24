@@ -1586,11 +1586,6 @@ code,
     height: 110px;
   }
 }
-.quota-window + .quota-window {
-  margin-top: 20px;
-  padding-top: 18px;
-  border-top: 1px solid var(--grid-line);
-}
 .reading-dot {
   position: absolute;
   left: 33.333%;
@@ -1600,8 +1595,6 @@ code,
   height: 7px;
   border-radius: 50%;
 }
-.axis {display:grid;grid-template-columns:repeat(3,1fr)}
-.axis span:last-child{text-align:right}
 .endpoint-heading,
 .endpoint-actions {
   display: flex;
@@ -1662,4 +1655,32 @@ code,
 }
 .client-setup p {
   overflow-wrap: anywhere;
+}
+.axis.quota-axis {
+  display: flex;
+  justify-content: space-between;
+}
+.quota-uncertainty {
+  margin: 8px 8px 0 36px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.quota-zoom {
+  display: flex;
+  justify-content: flex-end;
+  gap: 5px;
+  margin-top: 8px;
+}
+.quota-zoom .pill {
+  min-height: 27px;
+  padding: 3px 9px;
+}
+.quota-zoom .pill[aria-pressed="true"] {
+  border-color: var(--text-secondary);
+  color: var(--text);
+  font-weight: 600;
+}
+.plot .quota-series {
+  overflow: hidden;
+  overflow-clip-margin: 1px;
 }

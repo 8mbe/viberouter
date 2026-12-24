@@ -1,10 +1,25 @@
-import {timeline,hour} from "../ui/quota"
-function check(ok:unknown,msg:string){if(!ok)throw Error(msg)}
-const history=[{time:0,short:96,week:47,short_reset:hour*5,week_reset:hour*100},{time:hour,short:86,week:37,short_reset:hour*5,week_reset:hour*100}]
-const short=timeline(history,"short"),week=timeline(history,"week")
-check(short.observed.at(-1)?.left===86 && week.observed.at(-1)?.left===37,"Separate balances")
-check(short.forecast.at(-1)?.left===46 && week.forecast.at(-1)?.left===0,"Independent resets")
-check(!timeline([history[0],{...history[1],time:60000}],"short").forecast.length,"Ignore brief burst")
+import { combinedTimeline, hour } from "../ui/quota"
+function check(ok: unknown, msg: string) { if (!ok) throw Error(msg) }
+const min = 60000
+const rows = [[0,87,37],[0.9,86,37],[1.93,85,37],[2.96,85,37],[3.28,84,37],[4.34,82,36],[5.36,82,36],[6.39,81,36],[7.42,80,36],[7.71,80,36],[8.75,79,36],[9.77,79,36],[10.8,78,36],[11.83,77,36],[12.38,76,36],[13.41,76,35],[14.43,76,35],[15.46,76,35],[15.98,75,35],[17.02,74,35],[18.04,74,35],[18.56,73,35],[19.59,72,35],[20.42,71,35],[21.45,70,35]]
+const history = rows.map(([time, short, week]) => ({ time: time * min, short, week, short_reset: 293.7 * min, week_reset: 2863.24 * min }))
+const latest = history.at(-1)!
+const projected = combinedTimeline(history, latest.time)
+const points = projected.forecast
+const near = (a: number | undefined, b: number, tolerance: number) => a !== undefined && Math.abs(a - b) <= tolerance
+check(points[0].left === 70 && projected.sparseWeekly, "Forecast joins recorded quota and flags sparse weekly data")
+check(near(points.find(p => p.left === 0)?.time, 119.23 * min, min / 10), "Matches Opus first lockout")
+check(points.filter(p => p.time === latest.short_reset).at(-1)?.left === 100, "First reset restores 100% because the weekly equivalent exceeds a full window")
+const weeklyCap = combinedTimeline(Array.from({ length: 7 }, (_, index) => ({
+  time: index * 10 * min, short: 100 - index, week: 24 - Math.floor(index / 2),
+  short_reset: 5 * hour, week_reset: 168 * hour,
+})), hour)
+check(near(weeklyCap.observed.at(-1)?.left, 42, .1), "Weekly remaining is converted using the relative burn rates")
+check(points.findLast(p => p.time === latest.short_reset + 5 * hour)?.left! < 100, "Weekly conversion caps later reset")
+check(near(points.at(-2)?.time, 671.19 * min, min / 10), "Matches Opus weekly exhaustion")
+check(points.at(-1)?.left === 0 && points.at(-1)?.time === latest.week_reset, "Weekly lockout holds through reset")
+check(combinedTimeline([{...latest, short: 0}], latest.time).forecast[1].time === latest.short_reset, "Already depleted window stays blocked until reset")
+check(!combinedTimeline(history, latest.short_reset).forecast.length, "Stale window suppresses forecast")
 const origin=Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req){
  const body=await req.text()
  if(req.headers.has("authorization")||req.headers.has("x-viberouter-token")||body!=="test"||!req.url.endsWith("?a=1"))return new Response(null,{status:400})

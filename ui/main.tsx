@@ -19,7 +19,7 @@ import codex from "@lobehub/icons-static-svg/icons/codex-color.svg"
 import agy from "@lobehub/icons-static-svg/icons/antigravity-color.svg"
 import openai from "@lobehub/icons-static-svg/icons/openai.svg"
 import anthropic from "@lobehub/icons-static-svg/icons/anthropic.svg"
-import { timeline, hour, type Reading } from "./quota"
+import { combinedTimeline, hour, type Reading } from "./quota"
 import "./main.css"
 
 const brands = { claude, codex, agy, openai, anthropic }
@@ -66,33 +66,56 @@ function EndpointIcon({ endpoint }: { endpoint: Connection }) {
 const time = (t: number) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
 const when = (t: number) =>
   new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
-function Graph({ account, period }: { account: Connection; period:"short"|"week" }) {
+function QuotaChart({ account }: { account: Connection }) {
   const last = account.readings.at(-1)!
-  const { observed, forecast, reset } = timeline(account.readings,period)
-  const start = Math.min(observed[0].time,last.time-60000)
-  const end = Math.max(last.time+60000,reset)
-  const x = (t:number) => t<=last.time ? 100/3*(t-start)/(last.time-start) : 100/3+200/3*(t-last.time)/(end-last.time)
+  const now = Date.now()
+  const { observed, forecast, sparseWeekly, weeklyScale } = combinedTimeline(account.readings, now)
+  const latest = observed.at(-1)!
+  const [zoom, setZoom] = useState(6)
+  const fullStart = Math.min(observed[0].time, last.time - 60000)
+  const fullEnd = forecast.at(-1)?.time ?? last.time
+  const start = zoom === 0 ? fullStart : Math.max(fullStart, last.time - zoom * hour / 4)
+  const end = zoom === 0 ? fullEnd : Math.min(fullEnd, start + zoom * hour)
+  const x = (t: number) => 100 * (t - start) / (end - start)
+  const empty = forecast.find(point => point.left === 0)
+  const stale = now >= Math.min(last.short_reset, last.week_reset)
   const path = (points: typeof observed) =>
     points.map(({ time, left }, i) => (i ? "L" : "M") + x(time) + " " + (100 - left)).join(" ")
   const [hover, setHover] = useState<number>()
-  const point =
-    hover === undefined
-      ? null
-      : [...observed, ...forecast].reduce((a, b) =>
-          Math.abs(x(a.time) - hover) < Math.abs(x(b.time) - hover) ? a : b,
-        )
-  const empty = forecast.find((p) => p.left === 0)
+  const hoverTime = hover === undefined ? undefined : start + (end - start) * hover / 100
+  const points = hoverTime !== undefined && hoverTime > latest.time ? forecast : observed
+  const nextIndex = hoverTime === undefined ? -1 : points.findIndex(point => point.time > hoverTime)
+  const before = nextIndex === 0 ? points[0] : points.at(nextIndex - 1)
+  const after = nextIndex < 0 ? points.at(-1) : points[nextIndex]
+  const point = hoverTime === undefined || !before || !after ? null : {
+    time: hoverTime,
+    left: nextIndex < 0 || after.time === before.time ? after.left
+      : before.left + (after.left - before.left) * (hoverTime - before.time) / (after.time - before.time),
+  }
   return (
     <>
       <div className="limit-heading">
-        <h3>{period==="short"?"5-hour quota":"Weekly quota"}</h3>
-        <span>Resets {when(reset)}</span>
+        <h3>Available five-hour quota</h3>
+        <span>5-hour <b>{last.short}%</b> · resets {when(last.short_reset)}</span>
+        <span>Weekly <b>{last.week}%</b> · resets {when(last.week_reset)}</span>
       </div>
       <div className="balance">
-        <strong>{last[period]}%</strong> left{" "}
+        <strong>{Math.floor(latest.left)}%</strong> left
         <span className="forecast-note">
-          {Date.now() >= reset ? "Awaiting new reading" : !forecast.length ? "Forecast needs 15 minutes of history" : empty ? "Estimated limit " + when(empty.time) : "Expected to last until reset"}
+          {stale ? "Awaiting new reading"
+            : latest.left === 0 ? "Limit reached"
+            : !forecast.length ? "Waiting for a change in quota"
+            : empty ? "If usage continues, first limit around " + when(empty.time)
+            : "If usage continues, quota lasts until weekly reset"}
         </span>
+      </div>
+      <div className="quota-zoom" role="group" aria-label="Quota chart zoom">
+        {[1, 6, 24, 0].map(hours => (
+          <button key={hours} type="button" className="pill" aria-pressed={zoom === hours}
+            onClick={() => { setZoom(hours); setHover(undefined) }}>
+            {hours ? `${hours}h` : "Full"}
+          </button>
+        ))}
       </div>
       <div
         className="plot"
@@ -107,23 +130,26 @@ function Graph({ account, period }: { account: Connection; period:"short"|"week"
             {v}%
           </span>
         ))}
-        <svg viewBox="0 0 100 100" preserveAspectRatio="none">
+        <svg className="quota-series" viewBox="0 0 100 100" preserveAspectRatio="none">
           <path d={path(observed)} />
           <path d={path(forecast)} strokeDasharray="5 4" />
-          
         </svg>
-        <div className="marker">Latest</div><div className="reading-dot" style={{top:100-last[period]+"%"}}/>
+        <div className="marker" style={{ left: x(last.time) + "%" }}>{forecast.length ? "Latest" : ""}</div>
+        <div className="reading-dot" style={{ left: x(last.time) + "%", top: 100 - latest.left + "%" }} />
         {point && (
           <div className="chart-tooltip visible" style={{ left: Math.min(60, x(point.time)) + "%" }}>
             {when(point.time)} · {point.left.toFixed(1)}%
           </div>
         )}
       </div>
-      <div className="axis">
-        <span>{last.time-start>=24*hour?when(start):time(start)}</span>
-        <span>{time(last.time)}</span>
-        <span>{when(end)}</span>
+      <div className="axis quota-axis">
+        {[0, 1, 2, 3].map(step => (
+          <span key={step}>{(end - start >= 24 * hour ? when : time)(start + (end - start) * step / 3)}</span>
+        ))}
       </div>
+      {weeklyScale === undefined
+        ? <p className="quota-uncertainty">Weekly conversion needs changes in both balances.</p>
+        : sparseWeekly && <p className="quota-uncertainty">Weekly conversion is based on only a few quota changes.</p>}
     </>
   )
 }
@@ -392,7 +418,7 @@ function App() {
  {group.map(a=>{const r=a.readings.at(-1);return <button key={a.id} className="btn" aria-pressed={a.id===c.id} style={{borderColor:a.id===c.id?"currentColor":undefined}} onClick={()=>view({...viewed,codex:a.id})}>{a.label}{a.active?" (default)":""} · {r?"5h "+r.short+"% · Week "+r.week+"%":data.codex[a.id]||"Checking"}</button>})}
  </div>}
  {c?.readings.length ? (
-                            <div key={c.id}>{(["short","week"] as const).map(period=><section className="quota-window" key={period}><Graph account={c} period={period}/></section>)}</div>
+                            <QuotaChart key={c.id} account={c} />
                           ) : (
                             <div className="empty">
                               <span>

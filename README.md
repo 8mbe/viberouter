@@ -54,7 +54,7 @@ The server keeps the latest 200 request metadata entries in memory. Change the p
 
 ## Quotas
 
-Every minute VibeRouter checks each Codex profile through the official app server. Charts require both five-hour and weekly windows. If monitoring fails, the graph retains the last reading. The dashboard checks saved data every 15 seconds. For other CLIs, use Record limits to enter percentages and reset times. Separate five-hour and weekly charts estimate remaining quota until each reset after 15 minutes of history.
+Every minute VibeRouter checks each Codex profile through the official app server. Charts require both five-hour and weekly windows. If monitoring fails, the graph retains the last reading. The dashboard checks saved data every 15 seconds. For other CLIs, use Record limits to enter percentages and reset times. The chart converts weekly quota into five-hour equivalents using the measured usage rates and shows the lower balance. Use the zoom controls to view an hour, six hours, a day or the full forecast. The forecast estimates usage from changes in the reported percentages and simulates continued use until the next weekly reset. Weekly usage pauses during five-hour lockouts.
 
 ## Verification
 
