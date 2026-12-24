@@ -48,6 +48,8 @@ type Snapshot = {
   installed: string[]
   connections: Connection[]
   relay: boolean
+  localSetup: boolean
+  port: number
   logs: { time: number; provider: Provider; label?: string; status: number; path: string; ms: number }[]
 }
 function Icon({ p }: { p: Provider }) {
@@ -138,6 +140,8 @@ function App() {
     [updated, stamp] = useState(0),
     [filter, filterBy] = useState("all"),
     [dialog, modal] = useState<Dialog>(),
+    [setup, setSetup] = useState<"codex" | "claude">(),
+    [setupStatus, setSetupStatus] = useState(""),
     [busy, setBusy] = useState(false),
     [viewed, view] = useState<Record<string, string>>({})
   async function request(url: string, body?: object) {
@@ -158,6 +162,19 @@ function App() {
       setError("")
     } catch (e) {
       setError(String(e))
+    }
+  }
+  async function applySetup(client: "codex" | "claude") {
+    setBusy(true)
+    setSetupStatus("")
+    try {
+      const result = await request("/api/client-setup", { client })
+      const { path, backup } = await result.json()
+      setSetupStatus(`Saved ${path}. Restart the client.${backup ? ` Backup saved to ${backup}.` : ""}`)
+    } catch (e) {
+      setSetupStatus(e instanceof Error ? e.message : String(e))
+    } finally {
+      setBusy(false)
     }
   }
   async function edit(body: object) {
@@ -194,6 +211,7 @@ function App() {
       if (e.key === "Escape") {
         modal(undefined)
         drawer(false)
+        setSetup(undefined)
       }
     }
     window.addEventListener("keydown", esc)
@@ -468,9 +486,22 @@ function App() {
                               )}
                               <span className="connection-note">{p==="codex" && c ? data.codex[c.id] || "Checking Codex" : c?.url}</span>
                             </div>
-                            {
-                              p==="codex" && c ? <button className="btn" disabled={busy || !installed(p) || data.codex[c.id]==="Signing in"} onClick={()=>edit({action:"login",id:c.id})}>{data.codex[c.id]==="Signing in"?"Check browser": "Sign in with Codex"}</button> : <code>viberouter launch {p}</code>
-                            }
+                            <div className="client-actions">
+                              {p === "codex" && c ? (
+                                <button className="btn" disabled={busy || !installed(p) || data.codex[c.id] === "Signing in"}
+                                  onClick={() => edit({ action: "login", id: c.id })}>
+                                  {data.codex[c.id] === "Signing in" ? "Check browser" : "Sign in with Codex"}
+                                </button>
+                              ) : (
+                                <code>viberouter launch {p}</code>
+                              )}
+                              {(p === "codex" || p === "claude") && (
+                                <button className="btn" onClick={() => {
+                                  setSetupStatus("")
+                                  setSetup(p)
+                                }}>{data.localSetup ? "Set up proxy" : "Setup instructions"}</button>
+                              )}
+                            </div>
                             {c && c.id !== p ? (
                               <button
                                 className="quota-link"
@@ -570,6 +601,10 @@ function App() {
           )}
         </main>
       </div>
+      {setup && data && (
+        <ClientSetup client={setup} data={data} busy={busy} status={setupStatus}
+          onApply={() => applySetup(setup)} onClose={() => setSetup(undefined)} />
+      )}
       {dialog && (
         <div className="modal-overlay open">
           <form
@@ -683,6 +718,70 @@ function App() {
         </div>
       )}
     </>
+  )
+}
+function ClientSetup({ client, data, busy, status, onApply, onClose }: {
+  client: "codex" | "claude"
+  data: Snapshot
+  busy: boolean
+  status: string
+  onApply: () => void
+  onClose: () => void
+}) {
+  const codex = client === "codex"
+  const port = data.port
+  const family = codex ? "openai" : "anthropic"
+  const key = codex ? "OPENAI_API_KEY" : "ANTHROPIC_API_KEY"
+  const ready = data.relay && data.connections.some(c => c.active && c.provider === family)
+  const codexSnippet = [
+    'model_provider = "viberouter"',
+    '',
+    '[model_providers.viberouter]',
+    'name = "VibeRouter"',
+    `base_url = "http://127.0.0.1:${port}/v1"`,
+    'wire_api = "responses"',
+    'env_key = "OPENAI_API_KEY"',
+    'supports_websockets = false',
+    'env_http_headers = { "X-VibeRouter-Token" = "VIBEROUTER_TOKEN" }',
+  ].join("\n")
+  const claudeSnippet = JSON.stringify({ env: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}/claude` } }, null, 2)
+  return (
+    <div className="modal-overlay open" onClick={onClose}>
+      <section className="modal client-setup" role="dialog" aria-modal="true" aria-labelledby="client-setup-title"
+        onClick={e => e.stopPropagation()}>
+        <div className="modal-head">
+          <h2 className="modal-title" id="client-setup-title">Set up {names[client]}</h2>
+          <button type="button" className="icon-sm-btn" aria-label="Close setup" onClick={onClose}><X size={15} /></button>
+        </div>
+        <div className="modal-body">
+          {!ready && <p role="status">Enable API forwarding and select an {names[family]}-compatible endpoint in Providers first.</p>}
+          <p>Set <code>{key}</code> to the endpoint's API key and <code>VIBEROUTER_TOKEN</code> to your server's relay token in the client environment.</p>
+          {!codex && <p>Also set Claude Code's request header before starting it.</p>}
+          {!codex && <pre>{'export ANTHROPIC_CUSTOM_HEADERS="X-VibeRouter-Token: $VIBEROUTER_TOKEN"'}</pre>}
+          {data.localSetup ? (
+            <p>Apply updates the existing user config and saves a backup. Reopen <code>{client}</code> to use the proxy.</p>
+          ) : (
+            <>
+              <p>If VibeRouter runs on a server, open an SSH tunnel from your computer and leave it running.</p>
+              <pre>{`ssh -N -L 127.0.0.1:${port}:127.0.0.1:${port} user@server`}</pre>
+              {codex ? (
+                <p>In <code>~/.codex/config.toml</code>, set <code>model_provider</code> before the first table and add or update the provider table below.</p>
+              ) : (
+                <p>In <code>~/.claude/settings.json</code>, merge this setting into the existing <code>env</code> object.</p>
+              )}
+              <pre>{codex ? codexSnippet : claudeSnippet}</pre>
+              <p>Then run <code>{client}</code> as usual. On your own computer, start VibeRouter with <code>VIBEROUTER_LOCAL_SETUP=1</code> to enable Apply.</p>
+            </>
+          )}
+          <p>Proxy requests use the API endpoint's billing.</p>
+          {status && <p role="status">{status}</p>}
+        </div>
+        <div className="modal-foot">
+          <button className="btn" onClick={onClose}>Close</button>
+          {data.localSetup && <button className="btn btn-primary" disabled={busy || !ready} onClick={onApply}>Apply to {names[client]}</button>}
+        </div>
+      </section>
+    </div>
   )
 }
 createRoot(document.getElementById("root")!).render(<App />)

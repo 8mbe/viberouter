@@ -1642,3 +1642,24 @@ code,
     justify-content: flex-start;
   }
 }
+.client-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.client-setup {
+  max-width: min(660px, calc(100vw - 32px));
+  max-height: 90vh;
+  overflow: auto;
+}
+.client-setup pre {
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+}
+.client-setup p {
+  overflow-wrap: anywhere;
+}

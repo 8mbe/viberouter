@@ -35,6 +35,12 @@ The account override affects only that invocation. Codex handles ChatGPT request
 
 Run `bun tests/codex.ts` with Codex installed to check profile selection and streaming against a local provider.
 
+## Set up the usual Codex and Claude Code commands
+
+When VibeRouter runs on your computer, start it with `VIBEROUTER_LOCAL_SETUP=1` and your existing relay token. Select a compatible endpoint in Providers, then open Set up proxy and click Apply. VibeRouter updates your user-level client config and saves a backup beside it. Reopen the client to load the new settings. To undo the change, restore the backup or remove the added provider settings if the file was new.
+
+On a server, leave local setup off and use Setup instructions in Providers. The instructions show an SSH tunnel and the config to apply on your computer. The clients need `VIBEROUTER_TOKEN` and the selected API endpoint's key in their environment. Claude Code also needs its custom header as shown in the setup dialog. Proxy requests use the compatible endpoint's billing.
+
 ## Compatible APIs
 
 Use a trusted single-user machine. Local processes can edit dashboard settings, including upstream destinations. Set a private `VIBEROUTER_TOKEN` in the server environment before starting to enable API forwarding. Leave it unset for dashboard and CLI use only.

@@ -1,3 +1,4 @@
+mod client_setup;
 mod codex;
 use axum::{
     body::Body,
@@ -133,6 +134,8 @@ fn launch(args: &[String]) {
 }
 #[derive(Clone)]
 struct App {
+    local_setup: bool,
+    port: u16,
     codex: Arc<Mutex<std::collections::HashMap<String, &'static str>>>,
     wake: Arc<tokio::sync::Notify>,
     config: Arc<Mutex<Config>>,
@@ -160,7 +163,7 @@ async fn status(State(s): State<App>, h: HeaderMap) -> Result<Json<Value>, Failu
         })
         .collect();
     Ok(Json(
-        json!({"codex":*s.codex.lock().unwrap(),"connections":s.config.lock().unwrap().connections,"logs":*s.logs.lock().unwrap(),"installed":installed,"relay":!s.token.is_empty()}),
+        json!({"codex":*s.codex.lock().unwrap(),"connections":s.config.lock().unwrap().connections,"logs":*s.logs.lock().unwrap(),"installed":installed,"relay":!s.token.is_empty(),"localSetup":s.local_setup,"port":s.port}),
     ))
 }
 #[derive(Deserialize, Default)]
@@ -350,7 +353,19 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
     }
     let start = Instant::now();
     let path = req.uri().path();
-    let provider = if path == "/v1/messages" {
+    let claude_client = path.starts_with("/claude/");
+    if claude_client
+        && !req
+            .headers()
+            .get("x-api-key")
+            .is_some_and(|key| !key.is_empty())
+    {
+        return Err((
+            Code::UNAUTHORIZED,
+            "Set ANTHROPIC_API_KEY to use Claude Code through VibeRouter",
+        ));
+    }
+    let provider = if claude_client || path == "/v1/messages" {
         "anthropic"
     } else {
         "openai"
@@ -366,6 +381,7 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
         .ok_or((Code::SERVICE_UNAVAILABLE, "Select an API endpoint"))?;
     let uri = req.uri().clone();
     let route = uri.path_and_query().unwrap().as_str();
+    let route = route.strip_prefix("/claude").unwrap_or(route);
     let url = base.clone()
         + if base.ends_with("/v1") {
             &route[3..]
@@ -384,6 +400,9 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
         "content-encoding",
         "accept",
     ] {
+        if claude_client && name == "authorization" {
+            continue;
+        }
         if let Some(value) = req.headers().get(name) {
             out = out.header(name, value)
         }
@@ -436,6 +455,8 @@ async fn main() {
         .parse::<u16>()
         .unwrap();
     let app = App {
+        local_setup: env::var("VIBEROUTER_LOCAL_SETUP").as_deref() == Ok("1"),
+        port,
         codex: Default::default(),
         wake: Default::default(),
         config: Arc::new(Mutex::new(load())),
@@ -471,6 +492,9 @@ async fn main() {
         )
         .route("/api/state", get(status))
         .route("/api/edit", post(edit))
+        .route("/api/client-setup", post(client_setup::apply))
+        .route("/claude/v1/messages", post(relay))
+        .route("/claude/v1/messages/count_tokens", post(relay))
         .route("/v1/chat/completions", post(relay))
         .route("/v1/messages", post(relay))
         .route("/v1/responses", post(relay))

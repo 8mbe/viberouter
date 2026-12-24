@@ -7,7 +7,7 @@ check(short.forecast.at(-1)?.left===46 && week.forecast.at(-1)?.left===0,"Indepe
 check(!timeline([history[0],{...history[1],time:60000}],"short").forecast.length,"Ignore brief burst")
 const origin=Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req){
  const body=await req.text()
- if(req.headers.has("x-viberouter-token")||body!=="test"||!req.url.endsWith("?a=1"))return new Response(null,{status:400})
+ if(req.headers.has("authorization")||req.headers.has("x-viberouter-token")||body!=="test"||!req.url.endsWith("?a=1"))return new Response(null,{status:400})
  return new Response(new ReadableStream({start(controller){
  controller.enqueue(new TextEncoder().encode("data: first\n\n"))
  setTimeout(()=>{controller.enqueue(new TextEncoder().encode("data: end\n\n"));controller.close()},120)
@@ -50,9 +50,13 @@ try{
  check(await decode()==="data: first\n\n","first event")
  check(await decode()==="data: end\n\n","end event")
  }
+ check((await fetch(host+"/api/client-setup",{method:"POST",headers,body:JSON.stringify({client:"codex"})})).status===403,"Server mode cannot write client configuration")
+ check((await fetch(host+"/claude/v1/messages",{method:"POST",headers:{"x-viberouter-token":"test-only",authorization:"Bearer oauth"}})).status===401,"Claude relay requires an API key")
+ const claude=await fetch(host+"/claude/v1/messages/count_tokens?a=1",{method:"POST",body:"test",headers:{"x-viberouter-token":"test-only","x-api-key":"mock-key",authorization:"Bearer oauth"}})
+ check(claude.ok && (await claude.text()).includes("data: first"),"Claude relay strips OAuth and forwards count_tokens")
  const result=await state()
- check(result.logs.length===3,"log count")
- check(result.logs[0].label==="Renamed","Log uses the selected endpoint name")
+ check(result.logs.length===4,"log count")
+ check(result.logs.find((log:any)=>log.path==="/v1/responses").label==="Renamed","Log uses the selected endpoint name")
  await edit({action:"delete",id:spare.id})
  check((await state()).connections.some((c:any)=>c.provider==="openai"&&c.active&&c.label==="Local"),"Active endpoint falls back after removal")
  check(!JSON.stringify(result).includes("test-only"),"token in state")
