@@ -1,5 +1,6 @@
 mod client_setup;
 mod codex;
+mod models;
 use axum::{
     body::Body,
     extract::{Request, State},
@@ -53,6 +54,8 @@ struct Connection {
 #[derive(Clone, Serialize, Deserialize)]
 struct Config {
     connections: Vec<Connection>,
+    #[serde(default)]
+    api_keys: std::collections::HashMap<String, String>,
 }
 fn load() -> Config {
     let path = home().join("config.json");
@@ -61,6 +64,7 @@ fn load() -> Config {
             .expect("Invalid configuration");
     }
     Config {
+        api_keys: Default::default(),
         connections: CLIS
             .map(|p| Connection {
                 id: p.into(),
@@ -162,8 +166,20 @@ async fn status(State(s): State<App>, h: HeaderMap) -> Result<Json<Value>, Failu
                 .any(|dir| dir.join(p).is_file())
         })
         .collect();
+    let connections = {
+        let config = s.config.lock().unwrap();
+        config
+            .connections
+            .iter()
+            .map(|c| {
+                let mut item = json!(c);
+                item["hasKey"] = json!(config.api_keys.contains_key(&c.id));
+                item
+            })
+            .collect::<Vec<_>>()
+    };
     Ok(Json(
-        json!({"codex":*s.codex.lock().unwrap(),"connections":s.config.lock().unwrap().connections,"logs":*s.logs.lock().unwrap(),"installed":installed,"relay":!s.token.is_empty(),"localSetup":s.local_setup,"port":s.port}),
+        json!({"codex":*s.codex.lock().unwrap(),"connections":connections,"logs":*s.logs.lock().unwrap(),"installed":installed,"relay":!s.token.is_empty(),"localSetup":s.local_setup,"port":s.port}),
     ))
 }
 #[derive(Deserialize, Default)]
@@ -176,6 +192,8 @@ struct Edit {
     url: String,
     #[serde(default)]
     favicon: String,
+    api_key: String,
+    remove_key: bool,
     short: f64,
     week: f64,
     hours: f64,
@@ -213,6 +231,10 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
     let _guard = s.edit.lock().await;
     let mut cfg = s.config.lock().unwrap().clone();
     let list = &mut cfg.connections;
+    let key = e.api_key.trim();
+    if key.len() > 8192 || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err((Code::BAD_REQUEST, "Invalid API key format"));
+    }
     if e.action == "add" {
         let p = e.provider.as_str();
         if !PROVIDERS.contains(&p)
@@ -244,6 +266,9 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
             }
             sequence += 1;
         };
+        if !key.is_empty() && !CLIS.contains(&p) {
+            cfg.api_keys.insert(id.clone(), key.into());
+        }
         list.push(Connection {
             id,
             provider: p.into(),
@@ -277,6 +302,12 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
                     return Err(BAD);
                 }
                 let (url, favicon) = endpoint_urls(&e)?;
+                if e.remove_key || url != list[i].url {
+                    cfg.api_keys.remove(&e.id);
+                }
+                if !key.is_empty() {
+                    cfg.api_keys.insert(e.id.clone(), key.into());
+                }
                 list[i].label = label.into();
                 list[i].url = url;
                 list[i].favicon = favicon;
@@ -287,6 +318,7 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
                 }
             }
             "delete" if list[i].id != p => {
+                cfg.api_keys.remove(&e.id);
                 if list.remove(i).active {
                     if let Some(a) = list.iter_mut().find(|a| a.provider == p) {
                         a.active = true;
@@ -327,13 +359,18 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
 }
 async fn save(s: &App, cfg: Config) -> Result<(), Failure> {
     let err = (Code::INTERNAL_SERVER_ERROR, "Could not save settings");
-    let tmp = home().join("config.tmp");
-    tokio::fs::write(&tmp, serde_json::to_vec_pretty(&cfg).unwrap())
-        .await
-        .map_err(|_| err)?;
-    tokio::fs::rename(tmp, home().join("config.json"))
-        .await
-        .map_err(|_| err)?;
+    let bytes = serde_json::to_vec_pretty(&cfg).map_err(|_| err)?;
+    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        use std::io::Write;
+        let dir = home();
+        let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
+        temp.write_all(&bytes)?;
+        temp.persist(dir.join("config.json"))?;
+        Ok(())
+    })
+    .await
+    .map_err(|_| err)?
+    .map_err(|_| err)?;
     *s.config.lock().unwrap() = cfg;
     Ok(())
 }
@@ -354,7 +391,26 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
     let start = Instant::now();
     let path = req.uri().path();
     let claude_client = path.starts_with("/claude/");
+    let provider = if claude_client || path == "/v1/messages" {
+        "anthropic"
+    } else {
+        "openai"
+    };
+    let (base, label, saved_key) = {
+        let cfg = s.config.lock().unwrap();
+        let endpoint = cfg
+            .connections
+            .iter()
+            .find(|c| c.provider == provider && c.active)
+            .ok_or((Code::SERVICE_UNAVAILABLE, "Select an API endpoint"))?;
+        (
+            endpoint.url.clone(),
+            endpoint.label.clone(),
+            cfg.api_keys.get(&endpoint.id).cloned(),
+        )
+    };
     if claude_client
+        && saved_key.is_none()
         && !req
             .headers()
             .get("x-api-key")
@@ -365,20 +421,6 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
             "Set ANTHROPIC_API_KEY to use Claude Code through VibeRouter",
         ));
     }
-    let provider = if claude_client || path == "/v1/messages" {
-        "anthropic"
-    } else {
-        "openai"
-    };
-    let (base, label) = s
-        .config
-        .lock()
-        .unwrap()
-        .connections
-        .iter()
-        .find(|c| c.provider == provider && c.active)
-        .map(|c| (c.url.clone(), c.label.clone()))
-        .ok_or((Code::SERVICE_UNAVAILABLE, "Select an API endpoint"))?;
     let uri = req.uri().clone();
     let route = uri.path_and_query().unwrap().as_str();
     let route = route.strip_prefix("/claude").unwrap_or(route);
@@ -400,12 +442,21 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
         "content-encoding",
         "accept",
     ] {
-        if claude_client && name == "authorization" {
+        if (saved_key.is_some() && matches!(name, "authorization" | "x-api-key"))
+            || (claude_client && name == "authorization")
+        {
             continue;
         }
         if let Some(value) = req.headers().get(name) {
             out = out.header(name, value)
         }
+    }
+    if let Some(key) = saved_key {
+        out = if provider == "anthropic" {
+            out.header("x-api-key", key)
+        } else {
+            out.bearer_auth(key)
+        };
     }
     let response = out
         .body(reqwest::Body::wrap_stream(
@@ -492,6 +543,7 @@ async fn main() {
         )
         .route("/api/state", get(status))
         .route("/api/edit", post(edit))
+        .route("/api/models/{id}", get(models::list))
         .route("/api/client-setup", post(client_setup::apply))
         .route("/claude/v1/messages", post(relay))
         .route("/claude/v1/messages/count_tokens", post(relay))

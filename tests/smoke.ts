@@ -21,8 +21,21 @@ check(points.at(-1)?.left === 0 && points.at(-1)?.time === latest.week_reset, "W
 check(combinedTimeline([{...latest, short: 0}], latest.time).forecast[1].time === latest.short_reset, "Already depleted window stays blocked until reset")
 check(!combinedTimeline(history, latest.short_reset).forecast.length, "Stale window suppresses forecast")
 const origin=Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req){
+ const url = new URL(req.url)
+ if (url.pathname === "/v1/models") {
+  if(req.headers.get("authorization")==="Bearer mock-openai-key") {
+   return Response.json({data:[{id:"mock-chat",owned_by:"local"}]})
+  }
+  if(req.headers.get("x-api-key")==="mock-anthropic-key" && req.headers.get("anthropic-version")==="2023-06-01") {
+   return url.searchParams.get("after_id") === "mock-sonnet"
+    ? Response.json({data:[{id:"mock-haiku",display_name:"Mock Haiku"}],has_more:false})
+    : Response.json({data:[{id:"mock-sonnet",display_name:"Mock Sonnet"}],has_more:true,last_id:"mock-sonnet"})
+  }
+  return new Response(null,{status:401})
+ }
+ if (url.pathname === "/changed/v1/models") return new Response(null,{status:404})
  const body=await req.text()
- if(req.headers.has("authorization")||req.headers.has("x-viberouter-token")||body!=="test"||!req.url.endsWith("?a=1"))return new Response(null,{status:400})
+ if((req.headers.has("authorization") && req.headers.get("authorization") !== "Bearer mock-openai-key")||req.headers.has("x-viberouter-token")||body!=="test"||!req.url.endsWith("?a=1"))return new Response(null,{status:400})
  return new Response(new ReadableStream({start(controller){
  controller.enqueue(new TextEncoder().encode("data: first\n\n"))
  setTimeout(()=>{controller.enqueue(new TextEncoder().encode("data: end\n\n"));controller.close()},120)
@@ -69,17 +82,35 @@ try{
  check((await fetch(host+"/claude/v1/messages",{method:"POST",headers:{"x-viberouter-token":"test-only",authorization:"Bearer oauth"}})).status===401,"Claude relay requires an API key")
  const claude=await fetch(host+"/claude/v1/messages/count_tokens?a=1",{method:"POST",body:"test",headers:{"x-viberouter-token":"test-only","x-api-key":"mock-key",authorization:"Bearer oauth"}})
  check(claude.ok && (await claude.text()).includes("data: first"),"Claude relay strips OAuth and forwards count_tokens")
+ const currentState = await state()
+ const localOpenAI = currentState.connections.find((c:any)=>c.provider==="openai"&&c.label==="Local")
+ const localAnthropic = currentState.connections.find((c:any)=>c.provider==="anthropic")
+ await edit({action:"update",id:localOpenAI.id,label:"Local",url:localOpenAI.url,api_key:"mock-openai-key"})
+ await edit({action:"update",id:localAnthropic.id,label:"Local",url:localAnthropic.url,api_key:"mock-anthropic-key"})
+ const getModels = (id:string) => fetch(host+"/api/models/"+id,{headers})
+ check((await fetch(host+"/api/models/"+localOpenAI.id)).status===403, "Model listing requires dashboard header")
+ const openai = await (await getModels(localOpenAI.id)).json()
+ check(openai.models[0]?.id==="mock-chat","OpenAI models use the saved bearer key")
+ const anthropic = await (await getModels(localAnthropic.id)).json()
+ check(anthropic.models.map((m:any)=>m.id).join(",")==="mock-haiku,mock-sonnet","Anthropic models follow pagination")
+ await edit({action:"update",id:spare.id,label:"Renamed",url:changed.url,api_key:"mock-openai-key"})
+ const savedRelay = await fetch(host+"/v1/responses?a=1",{method:"POST",body:"test",headers:{"x-viberouter-token":"test-only",authorization:"Bearer do-not-forward"}})
+ check(savedRelay.ok && (await savedRelay.text()).includes("data: first"),"Saved key replaces incoming authorization")
+ await edit({action:"update",id:spare.id,label:"Renamed",url:origin.url.origin+"/changed"})
+ check(!(await state()).connections.find((c:any)=>c.id===spare.id).hasKey,"Changing the upstream drops its saved key")
+ check((await getModels(spare.id)).status===502,"Unsupported model lists return a readable error")
  const result=await state()
- check(result.logs.length===4,"log count")
+ check(result.logs.length===5,"log count")
  check(result.logs.find((log:any)=>log.path==="/v1/responses").label==="Renamed","Log uses the selected endpoint name")
  await edit({action:"delete",id:spare.id})
  check((await state()).connections.some((c:any)=>c.provider==="openai"&&c.active&&c.label==="Local"),"Active endpoint falls back after removal")
- check(!JSON.stringify(result).includes("test-only"),"token in state")
+ check(!/test-only|mock-(openai|anthropic)-key/.test(JSON.stringify(result)),"Secrets stay out of dashboard state and logs")
  child.kill();await child.exited
  child=await start()
  const after=await state()
  check(after.connections.length===5&&after.connections[0].readings[0].week===33,"saved config")
- console.log("Passed streaming, access checks, logs, restart and weekly lockout")
+ check((await (await getModels(localOpenAI.id)).json()).models?.[0]?.id==="mock-chat","Saved model credentials survive restart")
+ console.log("Passed model discovery, key isolation, streaming, restart and quota checks")
 }finally{
  child.kill();await child.exited;origin.stop(true);await Bun.$`rm -r ${dir.trim()}`
 }

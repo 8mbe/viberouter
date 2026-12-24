@@ -13,6 +13,7 @@ import {
   X,
   Trash2,
   Clock3,
+  Cable,
 } from "lucide-react"
 import claude from "@lobehub/icons-static-svg/icons/claude-color.svg"
 import codex from "@lobehub/icons-static-svg/icons/codex-color.svg"
@@ -40,6 +41,7 @@ type Connection = {
   provider: Provider
   url: string
   favicon: string
+  hasKey: boolean
   active: boolean
   readings: Reading[]
 }
@@ -153,7 +155,7 @@ function QuotaChart({ account }: { account: Connection }) {
     </>
   )
 }
-const pages = { Quotas: Gauge, Providers: Server, Logs }
+const pages = { Quotas: Gauge, Providers: Server, APIs: Cable, Logs }
 type Page = keyof typeof pages
 type Dialog = { action: "reading" | "add" | "delete" | "update"; provider: Provider; id?: string }
 function App() {
@@ -166,6 +168,7 @@ function App() {
     [updated, stamp] = useState(0),
     [filter, filterBy] = useState("all"),
     [dialog, modal] = useState<Dialog>(),
+    [catalog, setCatalog] = useState<string>(),
     [setup, setSetup] = useState<"codex" | "claude">(),
     [setupStatus, setSetupStatus] = useState(""),
     [busy, setBusy] = useState(false),
@@ -207,6 +210,7 @@ function App() {
     setBusy(true)
     try {
       await request("/api/edit", body)
+      if (dialog?.action === "update" || dialog?.action === "delete") setCatalog(undefined)
       modal(undefined)
       view({})
       await refresh()
@@ -304,7 +308,7 @@ function App() {
                   <I />
                   <span className="nav-label">{k}</span>
                   <span className="nav-count">
-                    {k === "Logs" ? data?.logs.length : k === "Providers" ? cliProviders.length + endpoints.length : profileCount}
+                    {k === "Logs" ? data?.logs.length : k === "Providers" ? cliProviders.length : k === "APIs" ? endpoints.length : profileCount}
                   </span>
                 </button>
               )
@@ -326,16 +330,16 @@ function App() {
           <header className="page-header">
             <div className="page-title-group">
               <h1 className="page-title">
-                {page === "Quotas" ? "Provider quotas" : page === "Logs" ? "Request logs" : page}
+                {page === "Quotas" ? "Provider quotas" : page === "Logs" ? "Request logs" : page === "APIs" ? "API endpoints" : page}
               </h1>
               <span className="page-meta">
-                {page === "Logs" ? "Compatible API requests" : (page === "Quotas" ? profileCount : list.length) + " connections"}
+                {page === "Logs" ? "Compatible API requests" : page === "APIs" ? endpoints.length + " saved" : profileCount + " profiles"}
               </span>
             </div>
             {page !== "Logs" && (
-              <button className="btn btn-primary" onClick={() => add(page === "Providers" ? "openai" : "claude")}>
+              <button className="btn btn-primary" onClick={() => add(page === "APIs" ? "openai" : "claude")}>
                 <Plus />
-                Add connection
+                {page === "APIs" ? "Add endpoint" : "Add profile"}
               </button>
             )}
           </header>
@@ -554,49 +558,60 @@ function App() {
                       })}
                   </div>
                 </section>
+              <div className="provider-help codex-launch-help">
+                <span>Launch the selected Codex account</span>
+                <code>viberouter launch codex</code>
+                <span>Choose an account for one session</span>
+                <code>viberouter launch codex --account "Work"</code>
+              </div>
+            </>
+          ) : page === "APIs" ? (
               <section className="connections">
-                <div className="endpoint-heading directory-head">
-                  <h2>API endpoints</h2>
-                  <button className="btn" onClick={() => add("openai")}><Plus size={16} /> Add endpoint</button>
-                </div>
                 <div className="directory-list">
-                  {!endpoints.length && <div className="empty">No API endpoints saved.</div>}
+                  {!endpoints.length && <p className="endpoint-empty">No API endpoints yet.</p>}
                   {endpoints.map((c) => (
-                    <div className="connection endpoint-row" key={c.id}>
-                      <div className="connection-id">
-                        <EndpointIcon key={c.favicon || c.url} endpoint={c} />
+                    <div className="connection" key={c.id}>
+                      <div className="endpoint-row">
+                        <div className="connection-id">
+                          <EndpointIcon key={c.favicon || c.url} endpoint={c} />
+                          <div>
+                            <div className="connection-name">{c.label}</div>
+                            <span className="connection-note" title={c.url}>{c.url}</span>
+                          </div>
+                        </div>
                         <div>
-                          <div className="connection-name">{c.label}</div>
-                          <span className="connection-note" title={c.url}>{c.url}</span>
+                          <span className="connection-note">{names[c.provider]} compatible</span>
+                          <span className="connection-note">{c.hasKey ? "Key saved" : "No saved key"}</span>
+                        </div>
+                        <div className="endpoint-actions">
+                          {c.active ? <span className="mode-tag api">Active</span> : (
+                            <button className="btn" disabled={busy} onClick={() => edit({ action: "select", id: c.id })}>
+                              Use endpoint
+                            </button>
+                          )}
+                          <button className="btn" aria-expanded={catalog === c.id} onClick={() =>
+                            setCatalog(catalog === c.id ? undefined : c.id)
+                          }>{catalog === c.id ? "Hide models" : "View models"}</button>
+                          <button className="btn" disabled={busy} onClick={() => {
+                            setError("")
+                            modal({ action: "update", provider: c.provider, id: c.id })
+                          }}>Edit</button>
+                          <button className="quota-link" aria-label={"Remove " + c.label}
+                            onClick={() => modal({ action: "delete", provider: c.provider, id: c.id })}>
+                            <Trash2 size={16} />
+                          </button>
                         </div>
                       </div>
-                      <span className="connection-note">{names[c.provider]} compatible</span>
-                      <div className="endpoint-actions">
-                        {c.active ? <span className="mode-tag api">Active</span> : (
-                          <button className="btn" disabled={busy} onClick={() => edit({ action: "select", id: c.id })}>
-                            Use endpoint
-                          </button>
-                        )}
-                        <button className="btn" disabled={busy} onClick={() => {
-                          setError("")
-                          modal({ action: "update", provider: c.provider, id: c.id })
-                        }}>Edit</button>
-                        <button className="quota-link" aria-label={"Remove " + c.label}
-                          onClick={() => modal({ action: "delete", provider: c.provider, id: c.id })}>
-                          <Trash2 size={16} />
-                        </button>
-                      </div>
+                      {catalog === c.id && <EndpointModels id={c.id} />}
                     </div>
                   ))}
                 </div>
+                <p className="provider-help api-forwarding-help">
+                  {data.relay ? "API forwarding is on." : <>
+                    API forwarding is off. Set <code>VIBEROUTER_TOKEN</code> before starting VibeRouter.
+                  </>}
+                </p>
               </section>
-              <p className="help">
-                {data.relay
-                  ? "API forwarding enabled."
-                  : "API forwarding is off. Set VIBEROUTER_TOKEN before starting the server."}{" "}
-                Launch the selected account with <code>viberouter launch codex</code>. For one terminal, use <code>viberouter launch codex --account "Work"</code>.
-              </p>
-            </>
           ) : (
             <div className="table-card table-scroll">
               {!data.logs.length ? (
@@ -641,7 +656,7 @@ function App() {
               e.preventDefault()
               const fields = Object.fromEntries(new FormData(e.currentTarget))
               if (dialog.action === "reading") for (const k in fields) fields[k] = Number(fields[k]) as any
-              edit({ ...dialog, ...fields })
+              edit({ ...dialog, ...fields, remove_key: fields.remove_key === "on" })
             }}
           >
             <div className="modal-head">
@@ -650,7 +665,7 @@ function App() {
                   ? "Record limits"
                   : dialog.action === "delete"
                     ? "Remove connection?"
-                    : dialog.action === "update" ? "Edit endpoint" : "Add connection"}
+                    : dialog.action === "update" ? "Edit endpoint" : page === "APIs" ? "Add endpoint" : "Add profile"}
               </h2>
               <button type="button" className="icon-sm-btn" onClick={() => modal(undefined)}>
                 <X size={15} />
@@ -694,7 +709,7 @@ function App() {
                     onChange={(e) => modal({ ...dialog, provider: e.target.value as Provider })}
                   >
                     {providers
-                      .filter((p) => p !== "agy")
+                      .filter((p) => p !== "agy" && official(p) === (page !== "APIs"))
                       .map((p) => (
                         <option key={p} value={p}>
                           {names[p]} {official(p) ? "CLI" : "compatible API"}
@@ -711,22 +726,31 @@ function App() {
                     </p>
                   ) : (
                     <>
-                    <label>
-                      Base URL
-                      <input
-                        className="field-input"
-                        type="url"
-                        required
-                        name="url"
-                        defaultValue={current?.url}
-                        placeholder="https://api.example.com/v1"
-                      />
-                    </label>
-                    <label>
-                      Favicon URL (optional)
-                      <input className="field-input" type="url" name="favicon"
-                        defaultValue={current?.favicon} placeholder="https://example.com/favicon.ico" />
-                    </label>
+                      <label>
+                        Base URL
+                        <input
+                          className="field-input"
+                          type="url"
+                          required
+                          name="url"
+                          defaultValue={current?.url}
+                          placeholder="https://api.example.com/v1"
+                        />
+                      </label>
+                      <label>
+                        Favicon URL (optional)
+                        <input className="field-input" type="url" name="favicon"
+                          defaultValue={current?.favicon} placeholder="https://example.com/favicon.ico" />
+                      </label>
+                      <label>
+                        API key (optional)
+                        <input className="field-input" type="password" autoComplete="new-password" name="api_key"
+                          maxLength={8192} placeholder={current?.hasKey ? "Leave blank to keep saved key" : "Enter an API key"} />
+                      </label>
+                      {current?.hasKey && <label className="remove-api-key">
+                        <input type="checkbox" name="remove_key" /> Remove saved key
+                      </label>}
+                      {current?.hasKey && <p>Changing the base URL clears the saved key unless you enter a replacement.</p>}
                     </>
                   )}
                 </>
@@ -744,6 +768,59 @@ function App() {
         </div>
       )}
     </>
+  )
+}
+type Model = { id: string; display_name?: string; owned_by?: string }
+function EndpointModels({ id }: { id: string }) {
+  const [result, setResult] = useState<{ models: Model[]; truncated: boolean }>()
+  const [failure, setFailure] = useState("")
+  const [attempt, retry] = useState(0)
+  const [query, setQuery] = useState("")
+  const found = result?.models.filter(model =>
+    [model.id, model.display_name, model.owned_by].some(value => value?.toLowerCase().includes(query.trim().toLowerCase())),
+  ) || []
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setResult(undefined)
+    setFailure("")
+    void (async () => {
+      try {
+        const response = await fetch("/api/models/" + encodeURIComponent(id), {
+          headers: { "X-VibeRouter": "dashboard" },
+          cache: "no-store",
+          signal: controller.signal,
+        })
+        if (!response.ok) throw Error(await response.text())
+        const data = await response.json()
+        if (!controller.signal.aborted) setResult(data)
+      } catch (error) {
+        if (!controller.signal.aborted) setFailure(error instanceof Error ? error.message : String(error))
+      }
+    })()
+    return () => controller.abort()
+  }, [id, attempt])
+
+  return (
+    <div className="endpoint-models" aria-label="Available models">
+      <div className="endpoint-models-head">
+        <h3>{result ? `Models (${result.models.length})` : "Models"}</h3>
+        <button className="btn" disabled={!result && !failure} onClick={() => retry(attempt + 1)}>Refresh</button>
+      </div>
+      {failure ? <p role="status">{failure}</p> : !result ? <p role="status">Loading models…</p> : (
+        <>
+          {result.truncated && <p role="status">Showing the first 10 pages returned by the endpoint.</p>}
+          {result.models.length > 0 && <input className="field-input" aria-label="Filter models" placeholder="Filter models"
+            value={query} onChange={(e) => setQuery(e.target.value)} />}
+          {found.length ? <ul>
+            {found.map(model => <li key={model.id}>
+              <code>{model.id}</code>
+              <span>{model.display_name || model.owned_by}</span>
+            </li>)}
+          </ul> : <p>{result.models.length ? "No matching models." : "This endpoint returned no models."}</p>}
+        </>
+      )}
+    </div>
   )
 }
 function ClientSetup({ client, data, busy, status, onApply, onClose }: {

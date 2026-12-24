@@ -45,7 +45,7 @@ On a server, leave local setup off and use Setup instructions in Providers. The 
 
 Use a trusted single-user machine. Local processes can edit dashboard settings, including upstream destinations. Set a private `VIBEROUTER_TOKEN` in the server environment before starting to enable API forwarding. Leave it unset for dashboard and CLI use only.
 
-In Providers, add and select an HTTPS base URL for each API family. A trailing `/v1` is optional. Loopback HTTP works for local servers. Send POST requests to the local server with `X-VibeRouter-Token` set to the local token and the upstream's usual API credentials in separate headers. The relay strips the local token.
+In APIs, add and select an HTTPS base URL for each API family. Save an optional endpoint API key and choose View models to query its catalog. Saved keys are stored in the local configuration file, excluded from dashboard responses and request logs, and used in place of client API credentials for forwarding. A trailing `/v1` is optional. Loopback HTTP works for local servers. Send POST requests to the local server with `X-VibeRouter-Token` set to the local token. If the endpoint has no saved key, supply the upstream credentials in their usual headers. The relay strips the local token.
 
 - OpenAI-compatible endpoints accept `/v1/chat/completions` and `/v1/responses`.
 - Anthropic-compatible endpoints accept `/v1/messages`.
