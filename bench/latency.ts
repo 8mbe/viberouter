@@ -1,8 +1,8 @@
-// Run with bun bench/latency.ts. All three processes use loopback and synthetic data.
+// Run with bash bench/compare.sh path/to/image.png.
 const host = "127.0.0.1"
 const [role, port] = process.argv.slice(2)
 const encoder = new TextEncoder()
-const firstEvent = "data: first\n\n"
+let type = "application/json"
 const lastEvent = "data: [DONE]\n\n"
 const path = "/v1/chat/completions"
 
@@ -10,6 +10,7 @@ if (role === "origin" || role === "relay") {
   const target = new URL("http://" + host + ":" + Number(port ?? 0) + path)
   const server = Bun.serve({
     hostname: host,
+    idleTimeout: 120,
     port: 0,
     async fetch(request) {
       if (request.method !== "POST" || new URL(request.url).pathname !== path)
@@ -17,23 +18,26 @@ if (role === "origin" || role === "relay") {
       if (role === "relay") {
         return fetch(target, {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": request.headers.get("content-type")! },
           body: request.body,
           redirect: "manual",
           signal: request.signal,
         })
       }
-      const payload = await request.text()
-      if (!payload.startsWith('{"input":"') || !payload.endsWith('"}'))
-        return new Response(null, { status: 400 })
+      const payload = await request.arrayBuffer()
+      const event = encoder.encode("data: " + payload.byteLength + "\n\n")
+      let timer: ReturnType<typeof setTimeout>
       return new Response(
         new ReadableStream({
           start(controller) {
-            controller.enqueue(encoder.encode(firstEvent))
-            setTimeout(() => {
+            controller.enqueue(event)
+            timer = setTimeout(() => {
               controller.enqueue(encoder.encode(lastEvent))
               controller.close()
             }, 10)
+          },
+          cancel() {
+            clearTimeout(timer)
           },
         }),
         { headers: { "content-type": "text/event-stream" } },
@@ -44,7 +48,13 @@ if (role === "origin" || role === "relay") {
 } else {
   const children: ReturnType<typeof Bun.spawn>[] = []
   async function launch(...args: string[]) {
-    const child = Bun.spawn([process.execPath, import.meta.path, ...args], {
+    const cmd =
+      args[0] === "go"
+        ? [process.env.VR_GO!, args[1]]
+        : args[0] === "rust"
+          ? [process.env.VR_RUST!, args[1]]
+          : [process.execPath, import.meta.path, ...args]
+    const child = Bun.spawn(cmd, {
       stdout: "pipe",
       stderr: "inherit",
     })
@@ -57,11 +67,11 @@ if (role === "origin" || role === "relay") {
     return port
   }
 
-  async function measure(port: number, body: string) {
+  async function measure(port: number, body: Uint8Array) {
     const start = performance.now()
     const response = await fetch("http://" + host + ":" + port + path, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": type },
       body,
       signal: AbortSignal.timeout(5000),
     })
@@ -76,45 +86,75 @@ if (role === "origin" || role === "relay") {
       text += decoder.decode(value)
       if (!first && text.includes("\n\n")) first = performance.now() - start
     }
-    if (text !== firstEvent + lastEvent) throw new Error("Bad event stream")
+    if (text !== "data: " + body.byteLength + "\n\n" + lastEvent) throw new Error("Bad event stream")
     return first
   }
 
   function percentiles(times: number[]) {
+    if (!times.length) return null
     times.sort((a, b) => a - b)
     return [0.5, 0.95, 0.99].map((q) => Number(times[Math.ceil(q * times.length) - 1].toFixed(3)))
   }
 
   try {
     const origin = await launch("origin")
-    const relay = await launch("relay", String(origin))
-    console.log("Milliseconds to first SSE event, p50 / p95 / p99. Bun " + Bun.version)
-    for (const [lanes, bytes] of [
-      [1, 4096],
-      [16, 4096],
-      [16, 65536],
-    ]) {
-      const body = JSON.stringify({ input: "a".repeat(bytes - 12) })
-      const batch = (port: number) => Promise.all(Array.from({ length: lanes }, () => measure(port, body)))
-      const direct: number[] = [],
-        forwarded: number[] = []
-      const rounds = lanes === 1 ? 300 : 75
-      for (let i = -15; i < rounds; i++) {
-        for (const port of i % 2 ? [origin, relay] : [relay, origin]) {
-          const samples = await batch(port)
-          if (i >= 0) (port === origin ? direct : forwarded).push(...samples)
-        }
+    const ports = [
+      origin,
+      await launch("relay", String(origin)),
+      await launch("go", String(origin)),
+      await launch("rust", String(origin)),
+    ]
+    const image = await Bun.file(role).arrayBuffer()
+    const png = Buffer.from(image).toString("base64")
+    for (const [name, size, lanes] of [
+      ["thread", 11158, 1],
+      ["text", 1048576, 1],
+      ["PNG", 0, 1],
+      ["8 PNG", 0, 1],
+      ["file", 8388608, 1],
+      ["parallel", 65536, 16],
+      ["uploads", 2097152, 8],
+    ] as const) {
+      if (process.env.PARALLEL_ONLY && lanes === 1) continue
+      type = "application/json"
+      let body = encoder.encode(JSON.stringify({ input: "a".repeat(Math.max(0, size - 12)) }))
+      if (name.includes("PNG"))
+        body = encoder.encode(
+          JSON.stringify({
+            images: Array(name === "PNG" ? 1 : 8).fill("data:image/png;base64," + png),
+          }),
+        )
+      if (name === "file" || name === "uploads") {
+        type = "multipart/form-data; boundary=vrtest"
+        body = encoder.encode(
+          '--vrtest\r\nContent-Disposition: form-data; name="file"; filename="sample.txt"\r\nContent-Type: text/plain\r\n\r\n' +
+            "x".repeat(size) +
+            "\r\n--vrtest--\r\n",
+        )
       }
-      const baseline = percentiles(direct),
-        proxied = percentiles(forwarded)
+      const samples = ports.map(() => [] as number[])
+      const rounds = lanes === 1 ? 100 : 32
+      for (let i = 0; i < rounds + 8; i++)
+        for (let j = 0; j < 4; j++) {
+          const k = (i + j) % 4
+          const batch = await Promise.all(
+            Array.from({ length: lanes }, () =>
+              measure(ports[k], body).catch((err) => {
+                console.error(k, err.message)
+                return 0
+              }),
+            ),
+          )
+          if (i >= 8) samples[k].push(...batch)
+        }
       console.log(
         JSON.stringify({
+          name,
+          bytes: body.length,
           lanes,
-          bytes,
-          n: direct.length,
-          baseline,
-          proxied,
-          difference: proxied.map((v, i) => Number((v - baseline[i]).toFixed(3))),
+          n: samples[0].length,
+          failures: samples.map((a) => a.filter((x) => !x).length),
+          results: samples.map((a) => percentiles(a.filter(Boolean))),
         }),
       )
     }

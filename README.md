@@ -6,7 +6,7 @@
 
 The standalone prototype uses the Neon design. Open `index.html` in a browser. It works offline with sample data. Reload the page to reset the examples.
 
-Quotas plots the five-hour and weekly limits for a single CLI profile. Solid lines show sample usage. Dashed lines estimate what remains before each reset. The page updates every minute while visible. Viewing a profile here does not switch accounts. In Providers, select a CLI profile or API endpoint. The chart button opens that provider's quota breakdown. Logs shows sample requests.
+Quotas plots the lower of the five-hour and weekly balances for a single CLI profile. Solid lines show sample usage. Dashed lines estimate what remains before each reset. The page updates every minute while visible. Viewing a profile here does not switch accounts. In Providers, select a CLI profile or API endpoint. The chart button opens that provider's quota breakdown. Logs shows sample requests.
 
 ## Editing the prototype
 
@@ -14,4 +14,4 @@ Edit the root `index.html` directly. The [comparison gallery](opendesign/mockups
 
 ## Measuring latency
 
-Run `bun bench/latency.ts` to compare direct requests with a streaming relay on loopback. The benchmark uses a local test provider and requires no API keys. The [plan](PLAN.md#latency-budget-and-local-results) records two runs and the proposed latency targets.
+Run `bash bench/compare.sh /absolute/path/to/image.png` to compare direct requests with a streaming relay on loopback. The benchmark uses a local test provider and requires no API keys. The [plan](PLAN.md#latency-budget-and-local-results) records the Bun, Go and Rust comparison and the proposed latency targets.

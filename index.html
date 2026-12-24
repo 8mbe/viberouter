@@ -2243,7 +2243,7 @@
           "cx-1": [172, 65, 1.78, 1.12],
           "cx-2": [108, 121, 0.76, 1.08],
           "cx-3": [194, 75, 1.15, 0.81],
-          "ag-1": [116, 113, 0.86, 1.5],
+          "ag-1": [116, 139, 0.86, 1.65],
           "ag-2": [145, 66, 1.21, 1.01],
           "oa-1": [0, 0, 0.86],
           "oa-2": [0, 0, 1.18],
@@ -2441,26 +2441,106 @@
           })
         }
 
+        // Align both limits on one timeline, including the instant on each side of a reset.
+        function combinedQuota([short, week]) {
+          const now = short.observed.at(-1).time
+          const start = now - 24 * HOUR,
+            reset = now + 48 * HOUR
+          const times = new Set([start, now, reset])
+          function series(win) {
+            const period = win.reset - win.start
+            const current = win.observed.concat(forecast(win).slice(1))
+            const typical = forecast({ ...win, observed: win.observed.slice(0, 1) })
+            const cycles = new Map()
+            for (let n = Math.floor((start - win.start) / period); win.start + n * period <= reset; n++) {
+              const values =
+                n === 0 ? current : n < 0 ? win.previous[(-n - 1) % win.previous.length] : typical
+              cycles.set(n, values)
+              for (const p of values) {
+                const time = p.time + n * period
+                if (time >= start && time <= reset) times.add(time)
+              }
+              const edge = win.start + n * period
+              if (edge > start && edge <= reset) times.add(edge - 1)
+            }
+            return (time) => {
+              const n = Math.floor((time - win.start) / period),
+                local = time - n * period
+              const values = cycles.get(n)
+              const j = values.findIndex((p) => p.time >= local)
+              if (j === 0) return values[0].left
+              if (j < 0) return values.at(-1).left
+              const a = values[j - 1],
+                b = values[j]
+              return a.left + ((b.left - a.left) * (local - a.time)) / (b.time - a.time)
+            }
+          }
+          const five = series(short),
+            weekly = series(week)
+          // Insert intersections so the line follows the lower curve between samples.
+          const ticks = [...times].sort((a, b) => a - b)
+          for (let i = 1; i < ticks.length; i++) {
+            const a = ticks[i - 1],
+              b = ticks[i]
+            const deltaA = five(a) - weekly(a),
+              deltaB = five(b) - weekly(b)
+            if (b - a > 1 && deltaA * deltaB < 0) times.add(a + ((b - a) * deltaA) / (deltaA - deltaB))
+          }
+          const points = [...times]
+            .sort((a, b) => a - b)
+            .map((time) => {
+              const h = five(time),
+                w = weekly(time)
+              return { time, left: Math.min(h, w), h, w }
+            })
+          return {
+            kind: "combined",
+            cap: 100,
+            start,
+            reset,
+            observed: points.filter((p) => p.time <= now),
+            projected: points.filter((p) => p.time >= now),
+            short,
+            week,
+          }
+        }
+
         function drawWindow(section, provider, data, paused) {
           const { kind, start, reset, observed, cap } = data
-          const title = { short: "5-hour limit", week: "Weekly limit", budget: "Monthly budget" }[kind]
+          const combined = kind === "combined"
+          const title = {
+            combined: "Available quota",
+            short: "5-hour limit",
+            week: "Weekly limit",
+            budget: "Monthly budget",
+          }[kind]
           const current = observed.at(-1)
-          const estimate = paused ? [] : forecast(data)
+          const estimate = paused ? [] : (data.projected ?? forecast(data))
           const empty = estimate.find((p) => p.left <= 0)
           const metric = (v) => formatMetricValue(provider, v)
           const ends = estimate.at(-1)
           const warn = empty && empty.time < reset
-          const summary = paused
-            ? "Paused"
-            : !ends
-              ? "Waiting for usage history"
-              : warn
+          const summary =
+            combined && !paused
+              ? empty
                 ? current.left <= 0
                   ? "Limit reached"
-                  : "Estimated to run out in " + duration(empty.time - current.time)
-                : "Estimated " + metric(ends.left) + " before reset"
+                  : (empty.w <= 0 ? "Weekly" : "5-hour") + " limit in " + duration(empty.time - current.time)
+                : "No limit expected in 48h"
+              : paused
+                ? "Paused"
+                : !ends
+                  ? "Waiting for usage history"
+                  : warn
+                    ? current.left <= 0
+                      ? "Limit reached"
+                      : "Estimated to run out in " + duration(empty.time - current.time)
+                    : "Estimated " + metric(ends.left) + " before reset"
+          const details = combined
+            ? `<span>5h <b>${metric(current.h)}</b> · resets in ${duration(data.short.reset - current.time)}</span><span>Weekly <b>${metric(current.w)}</b> · resets in ${duration(data.week.reset - current.time)}</span>`
+            : `<span>Resets in ${duration(reset - current.time)}</span>`
           section.innerHTML = `
-            <div class="limit-heading"><h3>${title}</h3><span title="${new Date(reset).toLocaleString()}">Resets in ${duration(reset - current.time)}</span></div>
+            <div class="limit-heading"><h3>${title}</h3>${details}</div>
             <div class="balance"><strong>${metric(current.left)}</strong> left <span class="forecast-note ${warn ? "warning" : ""}">${summary}</span></div>
             <div class="chart-wrap" tabindex="0" role="img" aria-label="${title}, ${metric(current.left)} remaining. ${summary}.">
               <svg class="chart-svg" aria-hidden="true"></svg>
@@ -2485,8 +2565,23 @@
           const gradient = "area-" + provider.id + "-" + kind
           const color = provider.colorVar
           const nowX = x(current.time)
-          const axisTime = (time) => (kind === "short" ? clockLabel.format(time) : dateLabel.format(time))
-          const tickCount = w < 345 ? 3 : kind === "short" ? 5 : kind === "week" && w > 465 ? 7 : 4
+          const axisTime = (time) =>
+            combined
+              ? dateLabel.format(time) + (w > 550 ? " " + clockLabel.format(time) : "")
+              : kind === "short"
+                ? clockLabel.format(time)
+                : dateLabel.format(time)
+          const tickCount = combined
+            ? w > 680
+              ? 6
+              : 3
+            : w < 345
+              ? 3
+              : kind === "short"
+                ? 5
+                : kind === "week" && w > 465
+                  ? 7
+                  : 4
           let grid = ""
           for (const f of [0, 0.5, 1]) {
             const pos = y(cap * f)
@@ -2528,7 +2623,8 @@
               clockLabel.format(p.time) +
               " · " +
               metric(p.left) +
-              " left"
+              " left" +
+              (combined ? " · 5h " + metric(p.h) + " · Week " + metric(p.w) : "")
             tip.classList.add("visible")
             tip.style.left = Math.max(0, Math.min(w - tip.offsetWidth, pos - tip.offsetWidth / 2)) + "px"
           }
@@ -2646,13 +2742,14 @@
                 parent.textContent = "No quota readings yet. Forecasts need usage history."
                 return
               }
-              const sections = account.windows.map(() => {
+              const graphs = isCli ? [combinedQuota(account.windows)] : account.windows
+              const sections = graphs.map(() => {
                 const section = document.createElement("section")
                 section.className = "limit"
                 return section
               })
               parent.append(...sections)
-              account.windows.forEach((win, i) => drawWindow(sections[i], provider, win, !account.enabled))
+              graphs.forEach((win, i) => drawWindow(sections[i], provider, win, !account.enabled))
             }
             draw()
             quotaUpdates.push(draw)
