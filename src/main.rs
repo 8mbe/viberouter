@@ -1,3 +1,4 @@
+mod codex;
 use axum::{
     body::Body,
     extract::{Request, State},
@@ -72,11 +73,25 @@ fn load() -> Config {
 fn launch(args: &[String]) {
     let p = args.first().expect("Specify codex, claude or agy");
     assert!(CLIS.contains(&p.as_str()), "Unknown CLI");
+    let mut tail = &args[1..];
+    let account = if p == "codex" && tail.first().is_some_and(|x| x == "--account") {
+        let Some(label) = tail.get(1) else {
+            eprintln!("Supply a Codex account name");
+            std::process::exit(2)
+        };
+        tail = &tail[2..];
+        Some(label)
+    } else {
+        None
+    };
     let c = load()
         .connections
         .into_iter()
-        .find(|c| c.provider == *p && c.active)
-        .expect("Select a profile in Providers");
+        .find(|c| c.provider == *p && account.map_or(c.active, |label| c.label == *label))
+        .unwrap_or_else(|| {
+            eprintln!("Unknown or unselected profile. Check Providers.");
+            std::process::exit(2)
+        });
     let mut cmd = std::process::Command::new(p);
     if c.id != *p {
         let dir = home().join("profiles").join(c.id);
@@ -90,7 +105,21 @@ fn launch(args: &[String]) {
             dir,
         );
     }
-    cmd.env_remove("VIBEROUTER_TOKEN").args(&args[1..]);
+    if p == "codex" && tail.first().is_some_and(|a| a == "--relay") {
+        let port = env::var("VIBEROUTER_PORT")
+            .unwrap_or("8317".into())
+            .parse::<u16>()
+            .expect("Invalid port");
+        for key in ["VIBEROUTER_TOKEN", "OPENAI_API_KEY"] {
+            if env::var(key).unwrap_or_default().is_empty() {
+                eprintln!("Set {key} for Codex API relay mode");
+                std::process::exit(2)
+            }
+        }
+        cmd.args(["-c","model_provider=\"viberouter\"","-c",&format!(r#"model_providers.viberouter={{name="VibeRouter",base_url="http://127.0.0.1:{port}/v1",wire_api="responses",env_key="OPENAI_API_KEY",env_http_headers={{"X-VibeRouter-Token"="VIBEROUTER_TOKEN"}},supports_websockets=false}}"#)]).args(&tail[1..]);
+    } else {
+        cmd.env_remove("VIBEROUTER_TOKEN").args(tail);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -101,6 +130,8 @@ fn launch(args: &[String]) {
 }
 #[derive(Clone)]
 struct App {
+    codex: Arc<Mutex<std::collections::HashMap<String, &'static str>>>,
+    wake: Arc<tokio::sync::Notify>,
     config: Arc<Mutex<Config>>,
     logs: Arc<Mutex<Vec<Value>>>,
     client: reqwest::Client,
@@ -126,7 +157,7 @@ async fn status(State(s): State<App>, h: HeaderMap) -> Result<Json<Value>, Failu
         })
         .collect();
     Ok(Json(
-        json!({"connections":s.config.lock().unwrap().connections,"logs":*s.logs.lock().unwrap(),"installed":installed,"relay":!s.token.is_empty()}),
+        json!({"codex":*s.codex.lock().unwrap(),"connections":s.config.lock().unwrap().connections,"logs":*s.logs.lock().unwrap(),"installed":installed,"relay":!s.token.is_empty()}),
     ))
 }
 #[derive(Deserialize, Default)]
@@ -178,7 +209,12 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
             }
             url = u.to_string().trim_end_matches('/').into();
         }
-        let active = !list.iter().any(|a| a.provider == p);
+        if p == "codex" {
+            for a in list.iter_mut().filter(|a| a.provider == p) {
+                a.active = false;
+            }
+        }
+        let active = p == "codex" || !list.iter().any(|a| a.provider == p);
         list.push(Connection {
             id: format!("{}-{}", p, now()),
             provider: p.into(),
@@ -191,13 +227,26 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
         let i = list.iter().position(|a| a.id == e.id).ok_or(BAD)?;
         let p = list[i].provider.clone();
         match e.action.as_str() {
+            "login" if p == "codex" => {
+                let mut states = s.codex.lock().unwrap();
+                if states.values().any(|v| *v == "Signing in") {
+                    return Err((Code::CONFLICT, "Finish the current Codex sign-in first"));
+                }
+                states.insert(e.id.clone(), "Signing in");
+                tokio::spawn(codex::login(s.clone(), e.id));
+                return Ok(Code::NO_CONTENT);
+            }
             "select" => {
                 for c in list.iter_mut().filter(|a| a.provider == p) {
                     c.active = c.id == e.id
                 }
             }
             "delete" if list[i].id != p => {
-                list.remove(i);
+                if list.remove(i).active {
+                    if let Some(a) = list.iter_mut().find(|a| a.provider == p) {
+                        a.active = true;
+                    }
+                }
             }
             "reading" if CLIS.contains(&p.as_str()) => {
                 if !(0.0..=100.0).contains(&e.short)
@@ -225,6 +274,13 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
             _ => return Err(BAD),
         }
     }
+    save(&s, cfg).await?;
+    if e.provider == "codex" {
+        s.wake.notify_one();
+    }
+    Ok(Code::NO_CONTENT)
+}
+async fn save(s: &App, cfg: Config) -> Result<(), Failure> {
     let err = (Code::INTERNAL_SERVER_ERROR, "Could not save settings");
     let tmp = home().join("config.tmp");
     tokio::fs::write(&tmp, serde_json::to_vec_pretty(&cfg).unwrap())
@@ -234,7 +290,7 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
         .await
         .map_err(|_| err)?;
     *s.config.lock().unwrap() = cfg;
-    Ok(Code::NO_CONTENT)
+    Ok(())
 }
 async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> {
     if s.token.is_empty() {
@@ -338,6 +394,8 @@ async fn main() {
         .parse::<u16>()
         .unwrap();
     let app = App {
+        codex: Default::default(),
+        wake: Default::default(),
         config: Arc::new(Mutex::new(load())),
         logs: Default::default(),
         edit: Default::default(),
@@ -348,6 +406,7 @@ async fn main() {
             .build()
             .unwrap(),
     };
+    tokio::spawn(codex::monitor(app.clone()));
     let router = Router::new()
         .route("/", get(|| async { Html(include_str!("../index.html")) }))
         .route(

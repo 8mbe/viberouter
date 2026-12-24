@@ -21,6 +21,20 @@ Choose a profile in Providers and launch the installed vendor CLI through VibeRo
 
 Default profiles inherit the CLI environment. Additional Codex and Claude Code profiles get separate configuration directories. Sign in through the CLI for each new profile. Antigravity uses its native account selection. Changes apply on the next launch. CLI traffic goes directly to the provider and stays out of the relay logs.
 
+## Codex accounts
+
+In Providers, choose Codex, add a profile and click Sign in with Codex. Complete the browser flow on the server machine. If the browser fails to open, run the login command below in a terminal. Each new profile becomes the default for future launches. Removing a profile drops its dashboard entry and leaves its local CLI directory intact.
+
+```sh
+./target/release/viberouter launch codex --account "Work" login
+./target/release/viberouter launch codex --account "Work"
+./target/release/viberouter launch codex --account "Default"
+```
+
+The account override affects only that invocation. Codex handles ChatGPT requests directly. For API traffic, configure an OpenAI-compatible endpoint below, set the same VIBEROUTER_TOKEN in the server and client environments, and set OPENAI_API_KEY in the client. Run `./target/release/viberouter launch codex --relay` to send Responses requests through VibeRouter. This uses the API key and the selected API endpoint independently of ChatGPT subscriptions.
+
+Run `bun tests/codex.ts` with Codex installed to check profile selection and streaming against a local provider.
+
 ## Compatible APIs
 
 Use a trusted single-user machine. Local processes can edit dashboard settings, including upstream destinations. Set a private `VIBEROUTER_TOKEN` in the server environment before starting to enable API forwarding. Leave it unset for dashboard and CLI use only.
@@ -34,7 +48,7 @@ The server keeps the latest 200 request metadata entries in memory. Change the p
 
 ## Quotas
 
-Use Record limits to enter remaining percentages and reset times from the CLI. The dashboard checks saved data every 15 seconds. It cannot retrieve live provider balances yet. The chart takes the lower of the five-hour and weekly balances. Multiple readings let it estimate future usage.
+Every minute VibeRouter checks each Codex profile through the official app server. Charts require both five-hour and weekly windows. If monitoring fails, the graph retains the last reading. The dashboard checks saved data every 15 seconds. For other CLIs, use Record limits to enter percentages and reset times. The chart takes the lower of the five-hour and weekly balances. Multiple readings let it estimate future usage.
 
 ## Verification
 

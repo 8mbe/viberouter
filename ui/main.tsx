@@ -42,6 +42,7 @@ type Connection = {
   readings: Reading[]
 }
 type Snapshot = {
+  codex: Record<string,string>
   installed: string[]
   connections: Connection[]
   relay: boolean
@@ -370,14 +371,17 @@ function App() {
                               <span className="page-meta">{c?.label}</span>
                             )}
                           </div>
-                          {c?.readings.length ? (
+                          {p==="codex" && group.length>1 && <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBlock:12}}>
+ {group.map(a=>{const r=a.readings.at(-1);return <button key={a.id} className="btn" aria-pressed={a.id===c.id} style={{borderColor:a.id===c.id?"currentColor":undefined}} onClick={()=>view({...viewed,codex:a.id})}>{a.label}{a.active?" (default)":""} · {r?Math.min(r.short,r.week)+"%":data.codex[a.id]||"Checking"}</button>})}
+ </div>}
+ {c?.readings.length ? (
                             <Graph key={c.id} account={c} />
                           ) : (
                             <div className="empty">
                               <span>
                                 {!c
                                   ? "No endpoint configured"
-                                  : official(p)
+                                  : p==="codex" ? data.codex[c.id] || "Checking Codex" : official(p)
                                     ? "No readings yet. Enter the limits shown in " + names[p] + "."
                                     : "Monthly quota unavailable. View requests in Logs."}
                               </span>
@@ -386,21 +390,21 @@ function App() {
                                 onClick={() =>
                                   !c
                                     ? add(p)
-                                    : official(p)
+                                    : p==="codex" ? go("Providers") : official(p)
                                       ? modal({ action: "reading", provider: p, id: c.id })
                                       : go("Logs")
                                 }
                               >
-                                {!c ? "Add endpoint" : official(p) ? "Record limits" : "View logs"}
+                                {!c ? "Add endpoint" : p==="codex" ? "Accounts" : official(p) ? "Record limits" : "View logs"}
                               </button>
                             </div>
                           )}
                         </div>
                         <footer className="card-footer">
                           <span>
-                            {official(p) ? (installed(p) ? p + " installed" : "CLI missing") : c?.url}
+                            {p==="codex" && c ? data.codex[c.id] || "Checking Codex" : official(p) ? (installed(p) ? p + " installed" : "CLI missing") : c?.url}
                           </span>
-                          {c?.readings.length ? (
+                          {p!=="codex" && c?.readings.length ? (
                             <button
                               className="btn"
                               onClick={() => modal({ action: "reading", provider: p, id: c.id })}
@@ -476,14 +480,14 @@ function App() {
                                   <option value="add">+ Add {i ? "endpoint" : "profile"}</option>
                                 </select>
                               )}
-                              <span className="connection-note">{c?.url}</span>
+                              <span className="connection-note">{p==="codex" && c ? data.codex[c.id] || "Checking Codex" : c?.url}</span>
                             </div>
                             {i ? (
                               <span className="connection-note">
                                 {p === "openai" ? "Chat / Responses" : "Messages"}
                               </span>
                             ) : (
-                              <code>viberouter launch {p}</code>
+                              p==="codex" && c ? <button className="btn" disabled={busy || !installed(p) || data.codex[c.id]==="Signing in"} onClick={()=>edit({action:"login",id:c.id})}>{data.codex[c.id]==="Signing in"?"Check browser": "Sign in with Codex"}</button> : <code>viberouter launch {p}</code>
                             )}
                             {c && c.id !== p ? (
                               <button
@@ -516,7 +520,7 @@ function App() {
                 {data.relay
                   ? "API forwarding enabled."
                   : "API forwarding is off. Set VIBEROUTER_TOKEN before starting the server."}{" "}
-                Official sign-in stays in the CLI.
+                Launch the selected account with <code>viberouter launch codex</code>. For one terminal, use <code>viberouter launch codex --account "Work"</code>.
               </p>
             </>
           ) : (
@@ -625,8 +629,7 @@ function App() {
                   </label>
                   {official(dialog.provider) ? (
                     <p>
-                      Sign in through the official CLI after selecting this profile in Providers. Antigravity
-                      manages its own account.
+                      {dialog.provider==="codex" ? "Saving selects this account. Click Sign in with Codex in Providers to open the browser." : "Select this profile in Providers and sign in through the official CLI."}
                     </p>
                   ) : (
                     <label>

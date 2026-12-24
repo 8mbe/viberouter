@@ -13,7 +13,7 @@ const origin=Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req){
  }}),{headers:{"Content-Type":"text/event-stream"}})
 }})
 const dir=await Bun.$`mktemp -d`.text()
-const env={...process.env,VIBEROUTER_HOME:dir.trim(),VIBEROUTER_TOKEN:"test-only",VIBEROUTER_PORT:"18731"}
+const env={...process.env,CODEX_HOME:dir.trim(),VIBEROUTER_HOME:dir.trim(),VIBEROUTER_TOKEN:"test-only",VIBEROUTER_PORT:"18731"}
 const host="http://127.0.0.1:18731"
 async function start(){
  const child=Bun.spawn(["target/release/viberouter"],{env,stdout:"pipe",stderr:"inherit"})

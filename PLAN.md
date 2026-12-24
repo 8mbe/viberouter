@@ -1,6 +1,6 @@
 # VibeRouter implementation plan
 
-**Current build** uses Rust with Axum and reqwest, React, and a local JSON configuration file. Compatible API requests stream through the server. Official CLI profiles are selected at launch. Quota readings are entered manually. The sections below include future work.
+**Current build** uses Rust with Axum and reqwest, React, and a local JSON configuration file. Compatible API requests stream through the server. Official CLI profiles are selected at launch. Codex quotas refresh automatically. Other CLI readings are entered manually. The sections below include future work.
 
 **For Codex, Claude Code and Antigravity, the account is the only routing choice.** Users keep working in the vendor's official CLI. The proxy preserves the provider, model, method, path, query, request body, tool calls and response stream. It never converts an official request to a prompt or runs a second agent.
 
