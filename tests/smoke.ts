@@ -33,6 +33,13 @@ try{
  check((await fetch(host+"/main.js")).headers.get("content-type")==="application/javascript","bundle")
  check((await fetch(host+"/api/state")).status===403,"dashboard header")
  for(const provider of ["openai","anthropic"])await edit({action:"add",provider,label:"Local",url:origin.url.origin+"/v1"})
+ await edit({action:"add",provider:"openai",label:"Spare",url:origin.url.origin})
+ const spare=(await state()).connections.find((c:any)=>c.label==="Spare")
+ check(!spare.active,"Adding an endpoint preserves the current selection")
+ await edit({action:"update",id:spare.id,label:"Renamed",url:origin.url.origin+"/v1",favicon:origin.url.origin+"/icon.png"})
+ await edit({action:"select",id:spare.id})
+ const changed=(await state()).connections.find((c:any)=>c.id===spare.id)
+ check(changed.active && changed.label==="Renamed" && changed.favicon.endsWith("/icon.png"),"Edit and select endpoint")
  await edit({action:"reading",id:"claude",short:72,week:33,hours:2,days:4})
  check((await fetch(host+"/v1/messages",{method:"POST"})).status===401,"token")
  for(const path of ["messages","chat/completions","responses"]){
@@ -45,6 +52,9 @@ try{
  }
  const result=await state()
  check(result.logs.length===3,"log count")
+ check(result.logs[0].label==="Renamed","Log uses the selected endpoint name")
+ await edit({action:"delete",id:spare.id})
+ check((await state()).connections.some((c:any)=>c.provider==="openai"&&c.active&&c.label==="Local"),"Active endpoint falls back after removal")
  check(!JSON.stringify(result).includes("test-only"),"token in state")
  child.kill();await child.exited
  child=await start()

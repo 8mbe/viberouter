@@ -44,6 +44,8 @@ struct Connection {
     provider: String,
     label: String,
     url: String,
+    #[serde(default)]
+    favicon: String,
     active: bool,
     readings: Vec<Reading>,
 }
@@ -64,6 +66,7 @@ fn load() -> Config {
                 provider: p.into(),
                 label: "Default".into(),
                 url: String::new(),
+                favicon: String::new(),
                 active: true,
                 readings: vec![],
             })
@@ -168,10 +171,39 @@ struct Edit {
     provider: String,
     label: String,
     url: String,
+    #[serde(default)]
+    favicon: String,
     short: f64,
     week: f64,
     hours: f64,
     days: f64,
+}
+fn endpoint_url(value: &str) -> Result<reqwest::Url, Failure> {
+    let u = reqwest::Url::parse(value.trim()).map_err(|_| BAD)?;
+    if !(u.scheme() == "https"
+        || u.scheme() == "http"
+            && matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")))
+        || u.host().is_none()
+        || !u.username().is_empty()
+        || u.password().is_some()
+        || u.query().is_some()
+        || u.fragment().is_some()
+    {
+        return Err((
+            Code::BAD_REQUEST,
+            "Use HTTPS or a local HTTP endpoint without credentials, query or fragment",
+        ));
+    }
+    Ok(u)
+}
+fn endpoint_urls(e: &Edit) -> Result<(String, String), Failure> {
+    let base = endpoint_url(&e.url)?;
+    let icon = if e.favicon.trim().is_empty() {
+        String::new()
+    } else {
+        endpoint_url(&e.favicon)?.into()
+    };
+    Ok((base.as_str().trim_end_matches('/').into(), icon))
 }
 async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result<Code, Failure> {
     management(&h)?;
@@ -190,37 +222,32 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
         {
             return Err(BAD);
         }
-        let mut url = String::new();
-        if !CLIS.contains(&p) {
-            let u = reqwest::Url::parse(&e.url).map_err(|_| BAD)?;
-            if !(u.scheme() == "https"
-                || u.scheme() == "http"
-                    && matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")))
-                || u.host().is_none()
-                || !u.username().is_empty()
-                || u.password().is_some()
-                || u.query().is_some()
-                || u.fragment().is_some()
-            {
-                return Err((
-                    Code::BAD_REQUEST,
-                    "Use HTTPS or a local HTTP endpoint without credentials, query or fragment",
-                ));
-            }
-            url = u.to_string().trim_end_matches('/').into();
-        }
+        let (url, favicon) = if CLIS.contains(&p) {
+            (String::new(), String::new())
+        } else {
+            endpoint_urls(&e)?
+        };
         if p == "codex" {
             for a in list.iter_mut().filter(|a| a.provider == p) {
                 a.active = false;
             }
         }
         let active = p == "codex" || !list.iter().any(|a| a.provider == p);
+        let mut sequence = now();
+        let id = loop {
+            let candidate = format!("{p}-{sequence}");
+            if list.iter().all(|c| c.id != candidate) {
+                break candidate;
+            }
+            sequence += 1;
+        };
         list.push(Connection {
-            id: format!("{}-{}", p, now()),
+            id,
             provider: p.into(),
             label: e.label.trim().into(),
             active,
             url,
+            favicon,
             readings: vec![],
         });
     } else {
@@ -235,6 +262,21 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
                 states.insert(e.id.clone(), "Signing in");
                 tokio::spawn(codex::login(s.clone(), e.id));
                 return Ok(Code::NO_CONTENT);
+            }
+            "update" if !CLIS.contains(&p.as_str()) => {
+                let label = e.label.trim();
+                if label.is_empty()
+                    || label.len() > 80
+                    || list
+                        .iter()
+                        .any(|a| a.id != e.id && a.provider == p && a.label == label)
+                {
+                    return Err(BAD);
+                }
+                let (url, favicon) = endpoint_urls(&e)?;
+                list[i].label = label.into();
+                list[i].url = url;
+                list[i].favicon = favicon;
             }
             "select" => {
                 for c in list.iter_mut().filter(|a| a.provider == p) {
@@ -313,14 +355,14 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
     } else {
         "openai"
     };
-    let base = s
+    let (base, label) = s
         .config
         .lock()
         .unwrap()
         .connections
         .iter()
         .find(|c| c.provider == provider && c.active)
-        .map(|c| c.url.clone())
+        .map(|c| (c.url.clone(), c.label.clone()))
         .ok_or((Code::SERVICE_UNAVAILABLE, "Select an API endpoint"))?;
     let uri = req.uri().clone();
     let route = uri.path_and_query().unwrap().as_str();
@@ -358,7 +400,7 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
         .unwrap_or(Code::BAD_GATEWAY);
     {
         let mut logs = s.logs.lock().unwrap();
-        logs.insert(0,json!({"time":now(),"provider":provider,"path":path_for_log(route),"status":code.as_u16(),"ms":start.elapsed().as_micros() as f64/1000.}));
+        logs.insert(0,json!({"time":now(),"provider":provider,"label":label,"path":path_for_log(route),"status":code.as_u16(),"ms":start.elapsed().as_micros() as f64/1000.}));
         logs.truncate(200);
     }
     let response = response.map_err(|_| (Code::BAD_GATEWAY, "Upstream connection failed"))?;

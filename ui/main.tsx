@@ -33,11 +33,13 @@ const names = {
 type Provider = keyof typeof names
 const providers = Object.keys(names) as Provider[]
 const official = (p: Provider) => providers.indexOf(p) < 3
+const cliProviders = providers.filter(official)
 type Connection = {
   id: string
   label: string
   provider: Provider
   url: string
+  favicon: string
   active: boolean
   readings: Reading[]
 }
@@ -46,10 +48,18 @@ type Snapshot = {
   installed: string[]
   connections: Connection[]
   relay: boolean
-  logs: { time: number; provider: Provider; status: number; path: string; ms: number }[]
+  logs: { time: number; provider: Provider; label?: string; status: number; path: string; ms: number }[]
 }
 function Icon({ p }: { p: Provider }) {
   return <img width="22" height="22" className={official(p) ? "" : "mono"} src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(brands[p])}`} alt="" />
+}
+function EndpointIcon({ endpoint }: { endpoint: Connection }) {
+  const src = endpoint.favicon || new URL("/favicon.ico", endpoint.url).href
+  const [failed, setFailed] = useState(false)
+  return failed ? <Icon p={endpoint.provider} /> : (
+    <img className="endpoint-icon" width={22} height={22} src={src} alt=""
+      referrerPolicy="no-referrer" loading="lazy" onError={() => setFailed(true)} />
+  )
 }
 const time = (t: number) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
 const when = (t: number) =>
@@ -117,7 +127,7 @@ function Graph({ account, period }: { account: Connection; period:"short"|"week"
 }
 const pages = { Quotas: Gauge, Providers: Server, Logs }
 type Page = keyof typeof pages
-type Dialog = { action: "reading" | "add" | "delete"; provider: Provider; id?: string }
+type Dialog = { action: "reading" | "add" | "delete" | "update"; provider: Provider; id?: string }
 function App() {
   const [page, setPage] = useState<Page>("Quotas"),
     [theme, setTheme] = useState(localStorage.theme || "light"),
@@ -196,6 +206,9 @@ function App() {
     document.body.scrollTop = 0
   }
   const list = data?.connections || []
+  const endpoints = list.filter((c) => !official(c.provider))
+  const profileCount = list.length - endpoints.length
+  const current = list.find((c) => c.id === dialog?.id)
   const connections = (p: Provider) => list.filter((c) => c.provider === p)
   const installed = (p: Provider) => data?.installed.includes(p)
   function add(p: Provider) {
@@ -247,7 +260,7 @@ function App() {
                   <I />
                   <span className="nav-label">{k}</span>
                   <span className="nav-count">
-                    {k === "Logs" ? data?.logs.length : k === "Providers" ? 5 : list.length}
+                    {k === "Logs" ? data?.logs.length : k === "Providers" ? cliProviders.length + endpoints.length : profileCount}
                   </span>
                 </button>
               )
@@ -272,11 +285,11 @@ function App() {
                 {page === "Quotas" ? "Provider quotas" : page === "Logs" ? "Request logs" : page}
               </h1>
               <span className="page-meta">
-                {page === "Logs" ? "Compatible API requests" : list.length + " connections"}
+                {page === "Logs" ? "Compatible API requests" : (page === "Quotas" ? profileCount : list.length) + " connections"}
               </span>
             </div>
             {page !== "Logs" && (
-              <button className="btn btn-primary" onClick={() => add("claude")}>
+              <button className="btn btn-primary" onClick={() => add(page === "Providers" ? "openai" : "claude")}>
                 <Plus />
                 Add connection
               </button>
@@ -288,7 +301,7 @@ function App() {
           ) : page === "Quotas" ? (
             <>
               <div className="filter-strip">
-                {["all" as const, ...providers].map((p: Provider | "all") => (
+                {["all" as const, ...cliProviders].map((p: Provider | "all") => (
                   <button
                     key={p}
                     className={"pill " + (filter === p ? "active" : "")}
@@ -302,7 +315,7 @@ function App() {
                         {names[p]}
                       </>
                     )}
-                    <span className="pill-count">{p === "all" ? list.length : connections(p).length}</span>
+                    <span className="pill-count">{p === "all" ? profileCount : connections(p).length}</span>
                   </button>
                 ))}
               </div>
@@ -317,12 +330,12 @@ function App() {
                 </div>
               </div>
               <div className="cards-stack">
-                {providers
+                {cliProviders
                   .filter((p) => filter === "all" || filter === p)
                   .map((p) => {
                     const group = connections(p),
                       c = group.find((c) => c.id === viewed[p]) || group.find((c) => c.active) || group[0]
-                    if (!c && filter === "all") return null
+                    if (!c) return null
                     return (
                       <article
                         className="provider-card"
@@ -338,9 +351,7 @@ function App() {
                             <div className="card-id">
                               <Icon p={p} />
                               <span className="provider-name">{names[p]}</span>
-                              <span className={"mode-tag " + (official(p) ? "cli" : "api")}>
-                                {official(p) ? "Official CLI" : "Compatible API"}
-                              </span>
+                              <span className="mode-tag cli">Official CLI</span>
                             </div>
                             {group.length > 1 ? (
                               <select
@@ -367,30 +378,24 @@ function App() {
                           ) : (
                             <div className="empty">
                               <span>
-                                {!c
-                                  ? "No endpoint configured"
-                                  : p==="codex" ? data.codex[c.id] || "Checking Codex" : official(p)
-                                    ? "No readings yet. Enter the limits shown in " + names[p] + "."
-                                    : "Monthly quota unavailable. View requests in Logs."}
+                                {p === "codex"
+                                  ? data.codex[c.id] || "Checking Codex"
+                                  : "No readings yet. Enter the limits shown in " + names[p] + "."}
                               </span>
                               <button
                                 className="btn"
-                                onClick={() =>
-                                  !c
-                                    ? add(p)
-                                    : p==="codex" ? go("Providers") : official(p)
-                                      ? modal({ action: "reading", provider: p, id: c.id })
-                                      : go("Logs")
-                                }
+                                onClick={() => p === "codex"
+                                  ? go("Providers")
+                                  : modal({ action: "reading", provider: p, id: c.id })}
                               >
-                                {!c ? "Add endpoint" : p==="codex" ? "Accounts" : official(p) ? "Record limits" : "View logs"}
+                                {p === "codex" ? "Accounts" : "Record limits"}
                               </button>
                             </div>
                           )}
                         </div>
                         <footer className="card-footer">
                           <span>
-                            {p==="codex" && c ? data.codex[c.id] || "Checking Codex" : official(p) ? (installed(p) ? p + " installed" : "CLI missing") : c?.url}
+                            {p==="codex" && c ? data.codex[c.id] || "Checking Codex" : installed(p) ? p + " installed" : "CLI missing"}
                           </span>
                           {p!=="codex" && c?.readings.length ? (
                             <button
@@ -412,17 +417,14 @@ function App() {
             </>
           ) : page === "Providers" ? (
             <>
-              {["Official CLIs", "Compatible APIs"].map((heading, i) => (
-                <section className="connections" key={heading}>
-                  <div className="directory-head connection-grid">
-                    <h2>{heading}</h2>
-                    <span>{i ? "Selected endpoint" : "Next launch"}</span>
-                    <span>{i ? "Protocol" : "Launch command"}</span>
-                  </div>
-                  <div className="directory-list">
-                    {providers
-                      .filter((p) => official(p) === !i)
-                      .map((p) => {
+              <section className="connections">
+                <div className="directory-head connection-grid">
+                  <h2>Official CLIs</h2>
+                  <span>Next launch</span>
+                  <span>Launch command</span>
+                </div>
+                <div className="directory-list">
+                    {cliProviders.map((p) => {
                         const group = connections(p),
                           c = group.find((c) => c.active)
                         return (
@@ -432,11 +434,7 @@ function App() {
                               <div>
                                 <div className="connection-name">{names[p]}</div>
                                 <span className="connection-note">
-                                  {i
-                                    ? group.length + " endpoints"
-                                    : installed(p)
-                                      ? "Installed"
-                                      : "CLI missing"}
+                                  {installed(p) ? "Installed" : "CLI missing"}
                                 </span>
                               </div>
                             </div>
@@ -465,18 +463,14 @@ function App() {
                                       {a.label}
                                     </option>
                                   ))}
-                                  <option value="add">+ Add {i ? "endpoint" : "profile"}</option>
+                                  <option value="add">+ Add profile</option>
                                 </select>
                               )}
                               <span className="connection-note">{p==="codex" && c ? data.codex[c.id] || "Checking Codex" : c?.url}</span>
                             </div>
-                            {i ? (
-                              <span className="connection-note">
-                                {p === "openai" ? "Chat / Responses" : "Messages"}
-                              </span>
-                            ) : (
+                            {
                               p==="codex" && c ? <button className="btn" disabled={busy || !installed(p) || data.codex[c.id]==="Signing in"} onClick={()=>edit({action:"login",id:c.id})}>{data.codex[c.id]==="Signing in"?"Check browser": "Sign in with Codex"}</button> : <code>viberouter launch {p}</code>
-                            )}
+                            }
                             {c && c.id !== p ? (
                               <button
                                 className="quota-link"
@@ -503,7 +497,42 @@ function App() {
                       })}
                   </div>
                 </section>
-              ))}
+              <section className="connections">
+                <div className="endpoint-heading directory-head">
+                  <h2>API endpoints</h2>
+                  <button className="btn" onClick={() => add("openai")}><Plus size={16} /> Add endpoint</button>
+                </div>
+                <div className="directory-list">
+                  {!endpoints.length && <div className="empty">No API endpoints saved.</div>}
+                  {endpoints.map((c) => (
+                    <div className="connection endpoint-row" key={c.id}>
+                      <div className="connection-id">
+                        <EndpointIcon key={c.favicon || c.url} endpoint={c} />
+                        <div>
+                          <div className="connection-name">{c.label}</div>
+                          <span className="connection-note" title={c.url}>{c.url}</span>
+                        </div>
+                      </div>
+                      <span className="connection-note">{names[c.provider]} compatible</span>
+                      <div className="endpoint-actions">
+                        {c.active ? <span className="mode-tag api">Active</span> : (
+                          <button className="btn" disabled={busy} onClick={() => edit({ action: "select", id: c.id })}>
+                            Use endpoint
+                          </button>
+                        )}
+                        <button className="btn" disabled={busy} onClick={() => {
+                          setError("")
+                          modal({ action: "update", provider: c.provider, id: c.id })
+                        }}>Edit</button>
+                        <button className="quota-link" aria-label={"Remove " + c.label}
+                          onClick={() => modal({ action: "delete", provider: c.provider, id: c.id })}>
+                          <Trash2 size={16} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
               <p className="help">
                 {data.relay
                   ? "API forwarding enabled."
@@ -528,7 +557,7 @@ function App() {
                     {data.logs.map((log, i) => (
                       <tr key={i}>
                         <td>{when(log.time)}</td>
-                        <td>{names[log.provider]}</td>
+                        <td>{log.label || names[log.provider]}</td>
                         <td>{log.path}</td>
                         <td>{log.status}</td>
                         <td>{log.ms.toFixed(1)} ms</td>
@@ -560,7 +589,7 @@ function App() {
                   ? "Record limits"
                   : dialog.action === "delete"
                     ? "Remove connection?"
-                    : "Add connection"}
+                    : dialog.action === "update" ? "Edit endpoint" : "Add connection"}
               </h2>
               <button type="button" className="icon-sm-btn" onClick={() => modal(undefined)}>
                 <X size={15} />
@@ -570,8 +599,8 @@ function App() {
               {notice}
               {dialog.action === "delete" ? (
                 <p>
-                  Remove {list.find((c) => c.id === dialog.id)?.label} and its quota history? CLI files will
-                  stay on disk.
+                  Remove {current?.label}?
+                  {official(dialog.provider) && " This removes its quota history. CLI files stay on disk."}
                 </p>
               ) : dialog.action === "reading" ? (
                 <>
@@ -597,7 +626,7 @@ function App() {
                 </>
               ) : (
                 <>
-                  <select
+                  {dialog.action === "add" && <select
                     aria-label="Provider"
                     className="field-select"
                     value={dialog.provider}
@@ -610,16 +639,17 @@ function App() {
                           {names[p]} {official(p) ? "CLI" : "compatible API"}
                         </option>
                       ))}
-                  </select>
+                  </select>}
                   <label>
                     Name
-                    <input name="label" placeholder="Work" required maxLength={80} className="field-input" />
+                    <input name="label" defaultValue={current?.label} placeholder={official(dialog.provider) ? "Work" : "My endpoint"} required maxLength={80} className="field-input" />
                   </label>
                   {official(dialog.provider) ? (
                     <p>
                       {dialog.provider==="codex" ? "Saving selects this account. Click Sign in with Codex in Providers to open the browser." : "Select this profile in Providers and sign in through the official CLI."}
                     </p>
                   ) : (
+                    <>
                     <label>
                       Base URL
                       <input
@@ -627,9 +657,16 @@ function App() {
                         type="url"
                         required
                         name="url"
+                        defaultValue={current?.url}
                         placeholder="https://api.example.com/v1"
                       />
                     </label>
+                    <label>
+                      Favicon URL (optional)
+                      <input className="field-input" type="url" name="favicon"
+                        defaultValue={current?.favicon} placeholder="https://example.com/favicon.ico" />
+                    </label>
+                    </>
                   )}
                 </>
               )}

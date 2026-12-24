@@ -1602,3 +1602,43 @@ code,
 }
 .axis {display:grid;grid-template-columns:repeat(3,1fr)}
 .axis span:last-child{text-align:right}
+.endpoint-heading,
+.endpoint-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.endpoint-heading {
+  justify-content: space-between;
+}
+.endpoint-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.endpoint-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content max-content;
+  align-items: center;
+  gap: 16px;
+  padding: 17px 20px;
+}
+.endpoint-row .connection-note {
+  white-space: nowrap;
+}
+.endpoint-row .connection-name {
+  overflow-wrap: anywhere;
+}
+.endpoint-icon {
+  object-fit: contain;
+  flex: none;
+  border-radius: 4px;
+}
+@media (max-width: 700px) {
+  .endpoint-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .endpoint-actions {
+    justify-content: flex-start;
+  }
+}
