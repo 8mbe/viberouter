@@ -1586,3 +1586,19 @@ code,
     height: 110px;
   }
 }
+.quota-window + .quota-window {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--grid-line);
+}
+.reading-dot {
+  position: absolute;
+  left: 33.333%;
+  transform: translate(-50%, -50%);
+  background: var(--tone);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.axis {display:grid;grid-template-columns:repeat(3,1fr)}
+.axis span:last-child{text-align:right}

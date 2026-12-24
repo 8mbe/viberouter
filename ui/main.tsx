@@ -54,12 +54,12 @@ function Icon({ p }: { p: Provider }) {
 const time = (t: number) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
 const when = (t: number) =>
   new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
-function Graph({ account }: { account: Connection }) {
+function Graph({ account, period }: { account: Connection; period:"short"|"week" }) {
   const last = account.readings.at(-1)!
-  const { observed, forecast } = timeline(account.readings)
-  const start = last.time - 24 * hour,
-    end = last.time + 48 * hour
-  const x = (t: number) => (100 * (t - start)) / (end - start)
+  const { observed, forecast, reset } = timeline(account.readings,period)
+  const start = Math.min(observed[0].time,last.time-60000)
+  const end = Math.max(last.time+60000,reset)
+  const x = (t:number) => t<=last.time ? 100/3*(t-start)/(last.time-start) : 100/3+200/3*(t-last.time)/(end-last.time)
   const path = (points: typeof observed) =>
     points.map(({ time, left }, i) => (i ? "L" : "M") + x(time) + " " + (100 - left)).join(" ")
   const [hover, setHover] = useState<number>()
@@ -73,24 +73,13 @@ function Graph({ account }: { account: Connection }) {
   return (
     <>
       <div className="limit-heading">
-        <h3>Available quota</h3>
-        <span>
-          5h <b>{last.short}%</b> · resets {when(last.short_reset)}
-        </span>
-        <span>
-          Weekly <b>{last.week}%</b> · resets {when(last.week_reset)}
-        </span>
+        <h3>{period==="short"?"5-hour quota":"Weekly quota"}</h3>
+        <span>Resets {when(reset)}</span>
       </div>
       <div className="balance">
-        <strong>{Math.min(last.short, last.week)}%</strong> left{" "}
+        <strong>{last[period]}%</strong> left{" "}
         <span className="forecast-note">
-          {Date.now() >= Math.min(last.week_reset, last.short_reset)
-            ? "Reset passed · update reading"
-            : !forecast.length
-              ? "Record another reading to forecast"
-              : empty
-                ? "Estimated limit " + when(empty.time)
-                : "No limit expected in 48h"}
+          {Date.now() >= reset ? "Awaiting new reading" : !forecast.length ? "Forecast needs 15 minutes of history" : empty ? "Estimated limit " + when(empty.time) : "Expected to last until reset"}
         </span>
       </div>
       <div
@@ -109,9 +98,9 @@ function Graph({ account }: { account: Connection }) {
         <svg viewBox="0 0 100 100" preserveAspectRatio="none">
           <path d={path(observed)} />
           <path d={path(forecast)} strokeDasharray="5 4" />
-          <circle cx={x(last.time)} cy={100 - observed.at(-1)!.left} r=".6" />
+          
         </svg>
-        <div className="marker">Reading</div>
+        <div className="marker">Latest</div><div className="reading-dot" style={{top:100-last[period]+"%"}}/>
         {point && (
           <div className="chart-tooltip visible" style={{ left: Math.min(60, x(point.time)) + "%" }}>
             {when(point.time)} · {point.left.toFixed(1)}%
@@ -119,10 +108,9 @@ function Graph({ account }: { account: Connection }) {
         )}
       </div>
       <div className="axis">
-        <span>24h before</span>
+        <span>{last.time-start>=24*hour?when(start):time(start)}</span>
         <span>{time(last.time)}</span>
-        <span>+24h</span>
-        <span>+48h</span>
+        <span>{when(end)}</span>
       </div>
     </>
   )
@@ -372,10 +360,10 @@ function App() {
                             )}
                           </div>
                           {p==="codex" && group.length>1 && <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBlock:12}}>
- {group.map(a=>{const r=a.readings.at(-1);return <button key={a.id} className="btn" aria-pressed={a.id===c.id} style={{borderColor:a.id===c.id?"currentColor":undefined}} onClick={()=>view({...viewed,codex:a.id})}>{a.label}{a.active?" (default)":""} · {r?Math.min(r.short,r.week)+"%":data.codex[a.id]||"Checking"}</button>})}
+ {group.map(a=>{const r=a.readings.at(-1);return <button key={a.id} className="btn" aria-pressed={a.id===c.id} style={{borderColor:a.id===c.id?"currentColor":undefined}} onClick={()=>view({...viewed,codex:a.id})}>{a.label}{a.active?" (default)":""} · {r?"5h "+r.short+"% · Week "+r.week+"%":data.codex[a.id]||"Checking"}</button>})}
  </div>}
  {c?.readings.length ? (
-                            <Graph key={c.id} account={c} />
+                            <div key={c.id}>{(["short","week"] as const).map(period=><section className="quota-window" key={period}><Graph account={c} period={period}/></section>)}</div>
                           ) : (
                             <div className="empty">
                               <span>

@@ -1,9 +1,10 @@
 import {timeline,hour} from "../ui/quota"
 function check(ok:unknown,msg:string){if(!ok)throw Error(msg)}
-const reading={time:hour,short:95,week:5,short_reset:hour*2,week_reset:hour*20}
-const {forecast}=timeline([{...reading,time:0,week:15,short:100},reading])
-check(forecast.filter(p=>p.time>=2*hour&&p.time<20*hour).every(p=>p.left===0),"Weekly limit must block five-hour resets")
-check(forecast.find(p=>p.time===20*hour)?.left!>0,"Weekly reset")
+const history=[{time:0,short:96,week:47,short_reset:hour*5,week_reset:hour*100},{time:hour,short:86,week:37,short_reset:hour*5,week_reset:hour*100}]
+const short=timeline(history,"short"),week=timeline(history,"week")
+check(short.observed.at(-1)?.left===86 && week.observed.at(-1)?.left===37,"Separate balances")
+check(short.forecast.at(-1)?.left===46 && week.forecast.at(-1)?.left===0,"Independent resets")
+check(!timeline([history[0],{...history[1],time:60000}],"short").forecast.length,"Ignore brief burst")
 const origin=Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req){
  const body=await req.text()
  if(req.headers.has("x-viberouter-token")||body!=="test"||!req.url.endsWith("?a=1"))return new Response(null,{status:400})
