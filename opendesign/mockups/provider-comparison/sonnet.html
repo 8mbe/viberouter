@@ -1,0 +1,964 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>VibeRouter providers</title>
+    <style>
+      :root {
+        --bg: #100e0c;
+        --panel: #181512;
+        --panel2: #201c18;
+        --line: #2d2822;
+        --text: #f3ede6;
+        --mute: #a2978b;
+        --dim: #a39789;
+        --amber: #f2a83b;
+        --ember: #e8643c;
+        --ok: #a9c46c;
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      body {
+        background: var(--bg);
+        color: var(--text);
+        font:
+          13px/1.45 ui-sans-serif,
+          system-ui,
+          -apple-system,
+          "Segoe UI",
+          sans-serif;
+        font-variant-numeric: tabular-nums;
+      }
+      button,
+      input,
+      select {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        cursor: pointer;
+        background: none;
+        border: 0;
+      }
+      :focus-visible {
+        outline: 2px solid var(--amber);
+        outline-offset: 2px;
+      }
+      header {
+        height: 54px;
+        display: flex;
+        align-items: center;
+        gap: 28px;
+        padding: 0 24px;
+        border-bottom: 1px solid var(--line);
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        font-weight: 700;
+        font-size: 14px;
+      }
+      nav {
+        display: flex;
+        gap: 4px;
+        height: 100%;
+      }
+      nav button {
+        padding: 0 12px;
+        color: var(--mute);
+        border-bottom: 2px solid transparent;
+      }
+      nav button[aria-selected="true"] {
+        color: var(--text);
+        border-color: var(--amber);
+      }
+      .right {
+        margin-left: auto;
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+      .btn {
+        height: 32px;
+        padding: 0 12px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        background: var(--panel);
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        white-space: nowrap;
+      }
+      .btn:hover {
+        background: var(--panel2);
+      }
+      .btn.primary {
+        background: var(--amber);
+        border-color: var(--amber);
+        color: #211402;
+        font-weight: 650;
+      }
+      main {
+        max-width: 1280px;
+        margin: 0 auto;
+        padding: 18px 24px;
+      }
+      .head {
+        display: flex;
+        align-items: flex-end;
+        gap: 16px;
+        flex-wrap: wrap;
+        margin-bottom: 14px;
+      }
+      h1 {
+        font-size: 22px;
+        letter-spacing: -0.02em;
+        line-height: 1.2;
+      }
+      .sub {
+        color: var(--mute);
+      }
+      .seg {
+        display: inline-flex;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        padding: 2px;
+      }
+      .seg button {
+        padding: 4px 11px;
+        border-radius: 7px;
+        color: var(--mute);
+        white-space: nowrap;
+      }
+      .seg button[aria-pressed="true"] {
+        background: #342c22;
+        color: var(--text);
+      }
+      .layout {
+        display: grid;
+        grid-template-columns: 388px minmax(0, 1fr);
+        gap: 16px;
+        align-items: start;
+      }
+      .list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .row {
+        display: grid;
+        grid-template-columns: 34px minmax(0, 1fr) auto;
+        gap: 4px 12px;
+        align-items: center;
+        text-align: left;
+        padding: 13px 14px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        width: 100%;
+      }
+      .row:hover {
+        background: var(--panel2);
+      }
+      .row[aria-current="true"] {
+        border-color: var(--amber);
+        background: linear-gradient(90deg, #2a2013, #1b1713);
+      }
+      .ico {
+        width: 34px;
+        height: 34px;
+        border-radius: 9px;
+        display: grid;
+        place-items: center;
+        background: #2a251f;
+        grid-row: span 2;
+      }
+      .name {
+        font-weight: 650;
+        font-size: 13.5px;
+      }
+      .meta {
+        color: var(--dim);
+        font-size: 12px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .pct {
+        font-size: 19px;
+        font-weight: 700;
+        text-align: right;
+        letter-spacing: -0.02em;
+      }
+      .bar {
+        grid-column: 2/4;
+        height: 4px;
+        background: #2c2721;
+        border-radius: 4px;
+        overflow: hidden;
+        margin-top: 3px;
+      }
+      .bar i {
+        display: block;
+        height: 100%;
+        border-radius: 4px;
+        transition: width 0.4s;
+      }
+      .panel {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+        padding: 18px 20px;
+      }
+      .ph {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .ph h2 {
+        font-size: 16px;
+      }
+      .ph .right {
+        flex-wrap: wrap;
+      }
+      .stats {
+        display: flex;
+        gap: 36px;
+        margin: 14px 0 4px;
+        flex-wrap: wrap;
+      }
+      .stat b {
+        display: block;
+        font-size: 26px;
+        letter-spacing: -0.03em;
+        line-height: 1.2;
+      }
+      .stat span {
+        color: var(--mute);
+        font-size: 12px;
+      }
+      .chart {
+        position: relative;
+        height: 208px;
+        margin: 4px 0 10px;
+        touch-action: pan-y;
+      }
+      .chart svg {
+        width: 100%;
+        height: 100%;
+        display: block;
+        overflow: visible;
+      }
+      .chart text {
+        fill: var(--dim);
+        font-size: 11px;
+      }
+      .tip {
+        position: absolute;
+        top: 0;
+        pointer-events: none;
+        background: #342c22;
+        border: 1px solid #4a3e2e;
+        border-radius: 7px;
+        padding: 4px 8px;
+        font-size: 12px;
+        white-space: nowrap;
+        transform: translateX(-50%);
+        display: none;
+      }
+      .acct {
+        display: grid;
+        grid-template-columns: minmax(0, 1.4fr) minmax(60px, 1fr) 46px 86px 36px;
+        gap: 12px;
+        align-items: center;
+        padding: 9px 0;
+        border-top: 1px solid var(--line);
+      }
+      .acct.off > *:not(.sw) {
+        opacity: 0.4;
+      }
+      .acct .bar {
+        grid-column: auto;
+        margin: 0;
+      }
+      .acct span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .sw {
+        width: 34px;
+        height: 20px;
+        border-radius: 20px;
+        background: #3a342c;
+        position: relative;
+      }
+      .sw::after {
+        content: "";
+        position: absolute;
+        width: 14px;
+        height: 14px;
+        border-radius: 50%;
+        background: #d8d0c6;
+        top: 3px;
+        left: 3px;
+        transition: left 0.15s;
+      }
+      .sw[aria-checked="true"] {
+        background: var(--amber);
+      }
+      .sw[aria-checked="true"]::after {
+        left: 17px;
+        background: #211402;
+      }
+      .table {
+        width: 100%;
+      }
+      .order {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 11px 0;
+        border-top: 1px solid var(--line);
+      }
+      .order .right .btn {
+        width: 32px;
+        padding: 0;
+        justify-content: center;
+      }
+      .btn:disabled {
+        opacity: 0.3;
+        cursor: default;
+      }
+      .empty {
+        color: var(--mute);
+        padding: 20px 0;
+      }
+      dialog {
+        margin: auto;
+        width: min(460px, calc(100vw - 24px));
+        max-height: calc(100% - 24px);
+        background: var(--panel);
+        color: var(--text);
+        border: 1px solid #443a2e;
+        border-radius: 14px;
+        padding: 20px;
+      }
+      dialog::backdrop {
+        background: #000a;
+      }
+      .types {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+        margin: 14px 0;
+      }
+      .types button {
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        padding: 9px 10px;
+        text-align: left;
+      }
+      .types button[aria-pressed="true"] {
+        border-color: var(--amber);
+        background: #2a2013;
+      }
+      label {
+        display: block;
+        color: var(--mute);
+        margin: 10px 0 4px;
+      }
+      input {
+        width: 100%;
+        height: 36px;
+        background: var(--bg);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 0 10px;
+      }
+      code {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 10px;
+        background: var(--bg);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 8px 8px 8px 12px;
+        font:
+          13px ui-monospace,
+          monospace;
+      }
+      .foot {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+        margin-top: 18px;
+      }
+      .toast {
+        position: fixed;
+        left: 50%;
+        bottom: 18px;
+        transform: translateX(-50%);
+        background: var(--text);
+        color: #1a1510;
+        padding: 8px 14px;
+        border-radius: 9px;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.2s;
+        max-width: calc(100vw - 24px);
+        z-index: 5;
+      }
+      .toast.on {
+        opacity: 1;
+      }
+      .spin {
+        animation: spin 0.7s linear infinite;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      @media (max-width: 860px) {
+        .layout {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+      @media (max-width: 600px) {
+        header {
+          height: auto;
+          flex-wrap: wrap;
+          gap: 0 12px;
+          padding: 10px 14px 0;
+        }
+        nav {
+          order: 3;
+          width: 100%;
+          height: 40px;
+          margin-top: 4px;
+        }
+        .btn .lbl {
+          display: none;
+        }
+        main {
+          padding: 14px 12px 30px;
+        }
+        .head .right {
+          margin-left: 0;
+          width: 100%;
+        }
+        .panel {
+          padding: 14px;
+        }
+        .ph .right {
+          margin-left: 0;
+          width: 100%;
+        }
+        .stats {
+          gap: 20px;
+        }
+        .stat b {
+          font-size: 21px;
+        }
+        .acct {
+          grid-template-columns: minmax(0, 1fr) 46px 36px;
+        }
+        .acct .bar,
+        .acct .reset {
+          display: none;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          transition: none !important;
+          animation: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+          <rect width="24" height="24" rx="7" fill="#f2a83b" />
+          <path
+            d="M6 7l6 10 6-10"
+            fill="none"
+            stroke="#211402"
+            stroke-width="2.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        VibeRouter
+      </div>
+      <nav role="tablist" aria-label="Sections">
+        <button role="tab" data-view="quota" aria-selected="true">Quota</button>
+        <button role="tab" data-view="routing" aria-selected="false">Display order</button>
+      </nav>
+      <div class="right">
+        <button class="btn" id="refresh" aria-label="Refresh quota">
+          <svg
+            id="ri"
+            width="14"
+            height="14"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.6"
+            stroke-linecap="round"
+          >
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.7-4M12.5 1.5v3h-3" /></svg
+          ><span class="lbl">Refresh</span>
+        </button>
+        <button class="btn primary" id="add">+ Add provider</button>
+      </div>
+    </header>
+    <main>
+      <div class="head">
+        <div>
+          <h1 id="title">Quota</h1>
+          <div class="sub" id="summary"></div>
+        </div>
+        <div class="right" id="tools">
+          <div class="seg" id="filter" aria-label="Filter providers"></div>
+          <button class="btn" id="mask" aria-pressed="false">Show emails</button>
+        </div>
+      </div>
+      <div class="layout" id="quota">
+        <div class="list" id="list"></div>
+        <section class="panel" id="detail" aria-live="polite"></section>
+      </div>
+      <section class="panel" id="routing" hidden></section>
+    </main>
+
+    <dialog id="dlg" aria-labelledby="dt">
+      <form method="dialog" id="form">
+        <h2 id="dt" style="font-size: 16px">Add provider</h2>
+        <div class="types" id="types"></div>
+        <div id="fields"></div>
+        <div class="foot">
+          <button type="button" class="btn" id="cancel">Cancel</button
+          ><button class="btn primary" id="save">Add</button>
+        </div>
+      </form>
+    </dialog>
+    <div class="toast" id="toast" role="status"></div>
+
+    <script>
+      const $ = (s) => document.querySelector(s)
+      const esc = (s) =>
+        String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c])
+      const icons = {
+        codex: '<path d="M5 6l5 4-5 4M11 14h5" />',
+        claude: '<path d="M10 3v14M3 10h14M5 5l10 10M15 5L5 15"/>',
+        anti: '<path d="M4 16c2.5-9 4-12 6-12s3.500 3 6 12M7 12h6"/>',
+        oai: '<path d="M10 3l6 3.500v7L10 17l-6-3.500v-7zM10 10l6-3.500M10 10L4 6.500M10 10v7"/>',
+        anth: '<path d="M4 16l4.500-12L13 16M5.800 12h5.400M13 4l4 12"/>',
+      }
+      const ico = (k) =>
+        `<span class="ico" aria-hidden="true"><svg width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="#f2a83b" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${icons[k]}</svg></span>`
+      // short = 5-hour window, long = weekly. APIs use daily and monthly budgets. r = hours until reset.
+      const A = (name, s, sr, l, lr) => ({ name, on: true, short: s, sr, long: l, lr })
+      let providers = [
+        {
+          id: "codex",
+          name: "Codex",
+          icon: "codex",
+          kind: "cli",
+          accounts: [A("dev@example.com", 72, 2.6, 58, 77), A("team@example.com", 41, 1.2, 33, 50)],
+        },
+        {
+          id: "claude",
+          name: "Claude Code",
+          icon: "claude",
+          kind: "cli",
+          accounts: [
+            A("me@example.com", 18, 3.1, 44, 96),
+            A("work@example.com", 86, 4.2, 71, 120),
+            A("spare@example.com", 63, 2.0, 12, 22),
+          ],
+        },
+        {
+          id: "anti",
+          name: "Antigravity",
+          icon: "anti",
+          kind: "cli",
+          accounts: [A("lab@example.com", 94, 4.5, 81, 140)],
+        },
+        {
+          id: "oai",
+          name: "OpenAI-compatible",
+          icon: "oai",
+          kind: "api",
+          url: "https://api.example.com/v1",
+          cap: [10, 150],
+          accounts: [A("Primary key", 67, 9, 52, 160)],
+        },
+        {
+          id: "anth",
+          name: "Anthropic-compatible",
+          icon: "anth",
+          kind: "api",
+          url: "https://llm.example.net",
+          cap: [8, 100],
+          accounts: [A("Gateway key", 29, 9, 17, 160)],
+        },
+      ]
+      let sel = "claude",
+        filter = "all",
+        win = "short",
+        pace = 1,
+        show = false,
+        view = "quota",
+        type = "codex"
+
+      const live = (p) => p.accounts.filter((a) => a.on)
+      const avg = (p, w = win) => {
+        const l = live(p)
+        return l.length ? Math.round(l.reduce((s, a) => s + a[w], 0) / l.length) : 0
+      }
+      const color = (v) => (v < 25 ? "var(--ember)" : v < 50 ? "var(--amber)" : "var(--ok)")
+      const period = (p) => (p.kind === "api" ? (win === "short" ? 24 : 720) : win === "short" ? 5 : 168)
+      const winName = (p) =>
+        p.kind === "api"
+          ? win === "short"
+            ? "Daily budget"
+            : "Monthly budget"
+          : win === "short"
+            ? "5-hour window"
+            : "Weekly window"
+      const dur = (h) =>
+        h < 1
+          ? Math.max(1, Math.round(h * 60)) + "m"
+          : h < 48
+            ? Math.floor(h) + "h " + (Math.round((h % 1) * 60) % 60) + "m"
+            : Math.floor(h / 24) + "d " + Math.floor(h % 24) + "h"
+      const label = (a) =>
+        !show && a.name.includes("@") ? a.name[0] + "•••@" + a.name.split("@")[1] : a.name
+      const resetIn = (p, a) => {
+        const r = win === "short" ? a.sr : a.lr
+        return p.kind === "api" && win === "long" ? r * 3 : r
+      }
+
+      // Pooled remaining % at hour t (0 = now). Each account burns evenly and returns to 100 at reset.
+      function at(p, t) {
+        const l = live(p)
+        if (!l.length) return 0
+        const P = period(p)
+        return (
+          l.reduce((s, a) => {
+            const r = Math.min(resetIn(p, a), P * 0.98),
+              now = a[win],
+              rate = (100 - now) / (P - r)
+            let v
+            if (t >= 0) {
+              const k = rate * pace
+              v = t < r ? now - k * t : 100 - k * ((t - r) % P)
+            } else {
+              const start = r - P
+              v = t >= start ? now - rate * t : 100 - rate * ((((t - start) % P) + P) % P)
+            }
+            return s + Math.max(0, Math.min(100, v))
+          }, 0) / l.length
+        )
+      }
+      function runway(p) {
+        let best = null
+        for (const a of live(p)) {
+          const P = period(p),
+            r = Math.min(resetIn(p, a), P * 0.98),
+            k = ((100 - a[win]) / (P - r)) * pace
+          const out = k > 0 ? a[win] / k : Infinity
+          if (out >= r) return { text: "On track", note: "to reach the next reset", ok: true }
+          best = Math.max(best ?? 0, out)
+        }
+        return best === null
+          ? { text: "Paused", note: "no accounts enabled", ok: false }
+          : { text: dur(best), note: "until the last account runs dry", ok: false }
+      }
+
+      function renderList() {
+        const shown = providers.filter((p) => filter === "all" || p.kind === filter)
+        if (!shown.some((p) => p.id === sel) && shown[0]) sel = shown[0].id
+        $("#list").innerHTML =
+          shown
+            .map((p) => {
+              const v = avg(p),
+                n = live(p).length
+              const next = Math.min(...live(p).map((a) => resetIn(p, a)))
+              return `<button class="row" data-id="${p.id}" aria-current="${p.id === sel}">${ico(p.icon)}
+  <span class="name">${esc(p.name)}</span><span class="pct" style="color:${n ? color(v) : "var(--dim)"}">${n ? v + "%" : "off"}</span>
+  <span class="meta" style="grid-column:2/4">${p.kind === "cli" ? "Official CLI" : "API key"} · ${n} of ${p.accounts.length} on${n ? " · resets in " + dur(next) : ""}</span>
+  <span class="bar"><i style="width:${v}%;background:${color(v)}"></i></span></button>`
+            })
+            .join("") || '<p class="empty">No providers here yet.</p>'
+      }
+      function renderDetail() {
+        const p = providers.find((x) => x.id === sel),
+          v = avg(p),
+          r = runway(p)
+        const next = live(p).length ? dur(Math.min(...live(p).map((a) => resetIn(p, a)))) : "none"
+        const third =
+          p.kind === "api"
+            ? `<div class="stat"><b>$${((p.cap[win === "short" ? 0 : 1] * (100 - v)) / 100).toFixed(2)}</b><span>spent of $${p.cap[win === "short" ? 0 : 1]} ${win === "short" ? "today" : "this month"}</span></div>`
+            : `<div class="stat"><b>${next}</b><span>to next reset</span></div>`
+        $("#detail").innerHTML = `
+ <div class="ph">${ico(p.icon)}<div><h2>${esc(p.name)}</h2><div class="sub">${p.kind === "cli" ? "Connected through the official CLI" : esc(p.url)}</div></div>
+  <div class="right">
+   <div class="seg" id="win"><button data-w="short" aria-pressed="${win === "short"}">${p.kind === "api" ? "Daily" : "5 hours"}</button><button data-w="long" aria-pressed="${win === "long"}">${p.kind === "api" ? "Monthly" : "Weekly"}</button></div>
+   <div class="seg" id="pace" aria-label="Forecast pace">${[
+     [0.5, "Light"],
+     [1, "Current"],
+     [2, "Heavy"],
+   ]
+     .map(
+       ([n, t]) =>
+         `<button data-p="${n}" aria-pressed="${pace === n}" title="Forecast at ${n}x current use">${t}</button>`,
+     )
+     .join("")}</div>
+  </div></div>
+ <div class="stats">
+  <div class="stat"><b style="color:${color(v)}">${v}%</b><span>left, ${winName(p).toLowerCase()}</span></div>
+  <div class="stat"><b style="color:${r.ok ? "var(--text)" : "var(--ember)"}">${r.text}</b><span>${r.note}</span></div>
+  ${third}
+ </div>
+ <div class="chart" id="chart"></div>
+ ${p.accounts
+   .map(
+     (a, i) => `<div class="acct${a.on ? "" : " off"}">
+  <span>${esc(label(a))}</span><span class="bar"><i style="width:${a[win]}%;background:${color(a[win])}"></i></span>
+  <span>${a[win]}%</span><span class="sub reset">in ${dur(resetIn(p, a))}</span>
+  <button class="sw" role="switch" aria-checked="${a.on}" data-a="${i}" aria-label="Use ${esc(label(a))}"></button></div>`,
+   )
+   .join("")}`
+        drawChart()
+      }
+      function drawChart() {
+        const box = $("#chart")
+        if (!box || !box.clientWidth) return
+        const p = providers.find((x) => x.id === sel),
+          P = period(p),
+          W = box.clientWidth,
+          H = 208,
+          L = 34,
+          R = 6,
+          T = 10,
+          B = 22
+        const from = -P * 0.8,
+          to = P * 1.2
+        const X = (t) => L + ((t - from) / (to - from)) * (W - L - R),
+          Y = (v) => T + ((100 - v) / 100) * (H - T - B)
+        const path = (a, b) => {
+          let d = ""
+          for (let i = 0; i <= 220; i++) {
+            const t = a + ((b - a) * i) / 220
+            d += (i ? "L" : "M") + X(t).toFixed(1) + " " + Y(at(p, t)).toFixed(1)
+          }
+          return d
+        }
+        const tickText = (t) => {
+          const h = Math.abs(t)
+          const s = h < 48 ? Math.round(h) + "h" : Math.round(h / 24) + "d"
+          return (t < 0 ? "-" : "+") + s
+        }
+        const ticks = [-0.6, -0.3, 0.3, 0.6, 0.9].map((f) => f * P)
+        box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(p.name)} remaining quota, past and forecast">
+ <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f2a83b" stop-opacity=".28"/><stop offset="1" stop-color="#f2a83b" stop-opacity="0"/></linearGradient></defs>
+ ${[0, 50, 100].map((v) => `<line x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}" stroke="#2d2822"/><text x="0" y="${Y(v) + 4}">${v}%</text>`).join("")}
+ ${ticks.map((t) => `<text x="${X(t)}" y="${H - 4}" text-anchor="middle">${tickText(t)}</text>`).join("")}
+ <path d="${path(from, 0)}L${X(0)} ${Y(0)}L${L} ${Y(0)}Z" fill="url(#g)"/>
+ <path d="${path(from, 0)}" fill="none" stroke="#f2a83b" stroke-width="2"/>
+ <path d="${path(0, to)}" fill="none" stroke="#f2a83b" stroke-width="1.6" stroke-dasharray="4 4" opacity=".75"/>
+ <line x1="${X(0)}" x2="${X(0)}" y1="${T - 4}" y2="${Y(0)}" stroke="#a2978b"/><text x="${X(0)}" y="${H - 4}" text-anchor="middle" style="fill:#f3ede6">now</text>
+ <circle cx="${X(0)}" cy="${Y(at(p, 0))}" r="4" fill="#f2a83b" stroke="#181512" stroke-width="2"/>
+ <line id="hl" y1="${T}" y2="${Y(0)}" stroke="#f2a83b" stroke-dasharray="2 3" visibility="hidden"/></svg><div class="tip" id="tip"></div>`
+        box.onpointermove = box.onpointerdown = (e) => {
+          const x = Math.max(L, Math.min(W - R, e.clientX - box.getBoundingClientRect().left)),
+            t = from + ((x - L) / (W - L - R)) * (to - from),
+            tip = $("#tip"),
+            h = $("#hl")
+          h.setAttribute("x1", x)
+          h.setAttribute("x2", x)
+          h.setAttribute("visibility", "visible")
+          tip.style.display = "block"
+          tip.style.left = Math.max(70, Math.min(W - 70, x)) + "px"
+          tip.textContent = `${Math.round(at(p, t))}% left ${t < 0 ? dur(-t) + " ago" : "in " + dur(t)}`
+        }
+        box.onpointerleave = () => {
+          $("#tip").style.display = "none"
+          $("#hl").setAttribute("visibility", "hidden")
+        }
+      }
+      function renderRouting() {
+        $("#routing").innerHTML =
+          `<p class="sub" style="margin-bottom:10px">This only changes the order of the quota list. Each CLI keeps its own accounts.</p>` +
+          providers
+            .map(
+              (
+                p,
+                i,
+              ) => `<div class="order"><b style="width:14px;color:var(--amber)">${i + 1}</b>${ico(p.icon)}<div style="min-width:0"><div class="name">${esc(p.name)}</div><div class="meta">${live(p).length ? avg(p, "short") + "% left now" : "Skipped, all accounts off"}</div></div>
+ <div class="right"><button class="btn" data-m="-1" data-i="${i}" aria-label="Move ${esc(p.name)} up" ${i ? "" : "disabled"}>↑</button><button class="btn" data-m="1" data-i="${i}" aria-label="Move ${esc(p.name)} down" ${i < providers.length - 1 ? "" : "disabled"}>↓</button></div></div>`,
+            )
+            .join("")
+      }
+      function render() {
+        const all = providers.flatMap((p) => p.accounts)
+        $("#summary").textContent =
+          view === "quota"
+            ? `${providers.length} providers, ${all.filter((a) => a.on).length} of ${all.length} accounts enabled`
+            : "Arrange providers on the quota page"
+        $("#title").textContent = view === "quota" ? "Quota" : "Display order"
+        $("#tools").hidden = view !== "quota"
+        $("#quota").style.display = view === "quota" ? "" : "none"
+        $("#routing").hidden = view !== "routing"
+        $("#filter").innerHTML = [
+          ["all", "All"],
+          ["cli", "CLI"],
+          ["api", "API"],
+        ]
+          .map(
+            ([k, t]) =>
+              `<button data-f="${k}" aria-pressed="${filter === k}">${t} ${providers.filter((p) => k === "all" || p.kind === k).length}</button>`,
+          )
+          .join("")
+        $("#mask").textContent = show ? "Hide emails" : "Show emails"
+        $("#mask").setAttribute("aria-pressed", show)
+        if (view === "quota") {
+          renderList()
+          renderDetail()
+        } else renderRouting()
+      }
+      let tt
+      function toast(m) {
+        const e = $("#toast")
+        e.textContent = m
+        e.classList.add("on")
+        clearTimeout(tt)
+        tt = setTimeout(() => e.classList.remove("on"), 2200)
+      }
+
+      const types = {
+        codex: { t: "Codex", cmd: "codex login" },
+        claude: { t: "Claude Code", cmd: "claude auth login" },
+        anti: { t: "Antigravity", cmd: "agy" },
+        oai: { t: "OpenAI-compatible", ph: "https://api.example.com/v1" },
+        anth: { t: "Anthropic-compatible", ph: "https://llm.example.net" },
+      }
+      function renderForm() {
+        const t = types[type]
+        $("#types").innerHTML = Object.entries(types)
+          .map(([k, v]) => `<button type="button" data-t="${k}" aria-pressed="${k === type}">${v.t}</button>`)
+          .join("")
+        $("#fields").innerHTML = t.cmd
+          ? `<p class="sub" style="margin-bottom:8px">Sign in with the official CLI in your terminal. The CLI keeps your credentials.${type === "anti" ? " The CLI prompts you to sign in on first launch." : ""}</p><code><span>${t.cmd}</span><button type="button" class="btn" id="copy">Copy</button></code><label for="an">Account label</label><input id="an" required maxlength="40" placeholder="Personal">`
+          : `<label for="an">Key label</label><input id="an" required maxlength="40" placeholder="My gateway"><label for="bu">Base URL</label><input id="bu" type="url" required placeholder="${t.ph}"><label for="ky">Sample API key</label><input id="ky" type="password" disabled value="demo-key">`
+        $("#save").textContent = t.cmd ? "Add sample account" : "Add"
+      }
+
+      document.addEventListener("click", (e) => {
+        const b = e.target.closest("button")
+        if (!b) return
+        const d = b.dataset
+        if (d.view) {
+          view = d.view
+          document.querySelectorAll("[data-view]").forEach((x) => x.setAttribute("aria-selected", x === b))
+          render()
+        } else if (d.f) {
+          filter = d.f
+          render()
+        } else if (d.id) {
+          sel = d.id
+          render()
+          document.querySelector(`[data-id="${sel}"]`).focus({ preventScroll: true })
+          if (innerWidth <= 860) $("#detail").scrollIntoView({ behavior: "smooth" })
+        } else if (d.w) {
+          win = d.w
+          render()
+        } else if (d.p) {
+          pace = +d.p
+          render()
+        } else if (d.a) {
+          const a = providers.find((p) => p.id === sel).accounts[d.a]
+          a.on = !a.on
+          render()
+          document.querySelector(`[data-a="${d.a}"]`).focus({ preventScroll: true })
+          toast(a.on ? "Account enabled" : "Account paused")
+        } else if (d.m) {
+          const i = +d.i,
+            j = i + +d.m
+          ;[providers[i], providers[j]] = [providers[j], providers[i]]
+          render()
+          toast("Display order updated")
+        } else if (d.t) {
+          type = d.t
+          renderForm()
+        } else if (b.id === "mask") {
+          show = !show
+          render()
+        } else if (b.id === "add") {
+          renderForm()
+          $("#dlg").showModal()
+        } else if (b.id === "cancel") $("#dlg").close()
+        else if (b.id === "copy") {
+          const c = types[type].cmd
+          ;(navigator.clipboard?.writeText(c) ?? Promise.reject()).then(
+            () => toast("Command copied"),
+            () => toast("Copy blocked, select the command instead"),
+          )
+        } else if (b.id === "refresh") {
+          b.disabled = true
+          $("#ri").classList.add("spin")
+          setTimeout(() => {
+            providers.forEach((p) =>
+              p.accounts.forEach((a) => {
+                if (a.on) {
+                  a.short = Math.max(1, a.short - Math.floor(Math.random() * 4))
+                  a.long = Math.max(1, a.long - Math.floor(Math.random() * 2))
+                }
+              }),
+            )
+            b.disabled = false
+            $("#ri").classList.remove("spin")
+            render()
+            toast("Quota refreshed with sample data")
+          }, 700)
+        }
+      })
+      $("#form").addEventListener("submit", (e) => {
+        e.preventDefault()
+        const name = $("#an").value.trim()
+        if (!name) {
+          $("#an").value = ""
+          $("#form").reportValidity()
+          return
+        }
+        const p = providers.find((x) => x.id === type)
+        p.accounts.push(A(name, 100, p.kind === "api" ? 9 : 4.9, 100, p.kind === "api" ? 160 : 167))
+        if ($("#bu")) p.url = $("#bu").value
+        sel = type
+        filter = "all"
+        view = "quota"
+        document
+          .querySelectorAll("[data-view]")
+          .forEach((x) => x.setAttribute("aria-selected", x.dataset.view === "quota"))
+        $("#dlg").close()
+        render()
+        toast(`Added to ${p.name}`)
+      })
+      new ResizeObserver(() => drawChart()).observe($("#detail"))
+      render()
+    </script>
+  </body>
+</html>

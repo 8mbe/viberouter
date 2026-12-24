@@ -1,0 +1,3763 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>VibeRouter</title>
+    <style>
+      :root {
+        --bg: #f6f5f0;
+        --bg-sidebar: #efece4;
+        --bg-card: #ffffff;
+        --bg-subtle: #f2efe7;
+        --bg-hover: #eae6dc;
+        --bg-active: #ffffff;
+        --border: #e3dfd4;
+        --border-strong: #cfc9ba;
+        --text: #181815;
+        --text-secondary: #5b574e;
+        --text-muted: #878276;
+        --brand: #059669;
+        --brand-soft: #e9f7f1;
+        --brand-border: #b2e4d1;
+        --ink-btn: #181815;
+        --ink-btn-text: #faf9f5;
+        --ink-btn-hover: #2e2d28;
+        --grid-line: #ece9e0;
+        --now-line: #7b766b;
+        --shadow-sm: 0 1px 2px rgba(24, 24, 20, 0.04);
+        --shadow-md: 0 8px 24px rgba(24, 24, 20, 0.08);
+        --shadow-modal: 0 20px 50px rgba(24, 24, 20, 0.16);
+        --tooltip-bg: #1b1b18;
+        --tooltip-text: #faf9f5;
+        --tooltip-muted: #b6b1a6;
+
+        --c-claude: #c95b3c;
+        --c-codex: #2e66d4;
+        --c-antigravity: #0d8a72;
+        --c-openai: #b87314;
+        --c-anthropic: #8e4474;
+
+        --status-ok: #059669;
+        --status-ok-bg: #eaf7f1;
+        --status-warn: #b87314;
+        --status-warn-bg: #fdf4e6;
+        --status-off: #878276;
+        --status-off-bg: #efece4;
+
+        --radius-sm: 6px;
+        --radius-md: 10px;
+        --radius-lg: 14px;
+        --sidebar-w: 224px;
+        --font-serif: "Charter", "Iowan Old Style", "Bitstream Charter", "Palatino Linotype", Georgia, serif;
+        --font-sans:
+          ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+        --font-mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+      }
+
+      [data-theme="dark"] {
+        --bg: #131311;
+        --bg-sidebar: #181815;
+        --bg-card: #1d1d1a;
+        --bg-subtle: #252420;
+        --bg-hover: #2c2b26;
+        --bg-active: #272622;
+        --border: #2c2b26;
+        --border-strong: #3e3c35;
+        --text: #f2efe9;
+        --text-secondary: #b4afa4;
+        --text-muted: #7f7a70;
+        --brand: #10b981;
+        --brand-soft: rgba(16, 185, 129, 0.14);
+        --brand-border: rgba(16, 185, 129, 0.34);
+        --ink-btn: #f2efe9;
+        --ink-btn-text: #141412;
+        --ink-btn-hover: #ddd8ce;
+        --grid-line: #272622;
+        --now-line: #8f8a7e;
+        --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+        --shadow-md: 0 10px 26px rgba(0, 0, 0, 0.45);
+        --shadow-modal: 0 24px 60px rgba(0, 0, 0, 0.65);
+        --tooltip-bg: #2c2b26;
+        --tooltip-text: #f6f4ee;
+        --tooltip-muted: #a9a49a;
+
+        --c-claude: #e3785b;
+        --c-codex: #5b8ff0;
+        --c-antigravity: #2ab59a;
+        --c-openai: #df9a36;
+        --c-anthropic: #c36ea5;
+
+        --status-ok: #34d399;
+        --status-ok-bg: rgba(16, 185, 129, 0.14);
+        --status-warn: #f0ad4e;
+        --status-warn-bg: rgba(223, 154, 54, 0.14);
+        --status-off: #8a8579;
+        --status-off-bg: #252420;
+      }
+
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+
+      html,
+      body {
+        height: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font-family: var(--font-sans);
+        font-size: 14px;
+        line-height: 1.45;
+        -webkit-font-smoothing: antialiased;
+        overflow-x: hidden;
+      }
+
+      button,
+      input,
+      select {
+        font: inherit;
+        color: inherit;
+      }
+
+      button {
+        cursor: pointer;
+        background: none;
+        border: none;
+      }
+
+      button:focus-visible,
+      select:focus-visible,
+      input:focus-visible {
+        outline: 2px solid var(--brand);
+        outline-offset: 2px;
+      }
+
+      .tabular {
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* Layout shell */
+      .shell {
+        display: grid;
+        grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+        min-height: 100vh;
+        transition: grid-template-columns 180ms ease;
+      }
+
+      .shell.collapsed {
+        --sidebar-w: 66px;
+      }
+
+      /* Sidebar */
+      .sidebar {
+        background: var(--bg-sidebar);
+        border-right: 1px solid var(--border);
+        display: flex;
+        flex-direction: column;
+        position: sticky;
+        top: 0;
+        height: 100vh;
+        padding: 16px 12px 14px;
+        z-index: 30;
+        user-select: none;
+      }
+
+      .brand-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 2px 4px 16px;
+      }
+
+      .brand-mark {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+      }
+
+      .brand-icon {
+        width: 28px;
+        height: 28px;
+        flex-shrink: 0;
+        display: block;
+      }
+
+      .brand-name {
+        font-size: 15px;
+        font-weight: 650;
+        letter-spacing: -0.02em;
+        white-space: nowrap;
+        overflow: hidden;
+      }
+
+      .collapse-btn {
+        width: 28px;
+        height: 28px;
+        border-radius: var(--radius-sm);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--text-muted);
+        flex-shrink: 0;
+        transition:
+          background 120ms ease,
+          color 120ms ease;
+      }
+
+      .collapse-btn:hover {
+        background: var(--bg-hover);
+        color: var(--text);
+      }
+
+      .shell.collapsed .brand-name,
+      .shell.collapsed .nav-label,
+      .shell.collapsed .nav-count,
+      .shell.collapsed .nav-section-title,
+      .shell.collapsed .proxy-card-body,
+      .shell.collapsed .theme-text {
+        display: none;
+      }
+
+      .shell.collapsed .brand-row {
+        flex-direction: column;
+        gap: 8px;
+        padding-bottom: 12px;
+      }
+
+      .shell.collapsed .nav-item {
+        justify-content: center;
+        padding: 9px 0;
+      }
+
+      .shell.collapsed .proxy-card {
+        padding: 8px;
+        justify-content: center;
+      }
+
+      .nav-section-title {
+        font-size: 11px;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--text-muted);
+        padding: 8px 10px 6px;
+      }
+
+      .nav-list {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+
+      .nav-item {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 8px 10px;
+        border-radius: var(--radius-sm);
+        color: var(--text-secondary);
+        font-size: 13.5px;
+        font-weight: 500;
+        text-align: left;
+        transition:
+          background 120ms ease,
+          color 120ms ease;
+      }
+
+      .nav-item:hover {
+        background: var(--bg-hover);
+        color: var(--text);
+      }
+
+      .nav-item.active {
+        background: var(--bg-active);
+        color: var(--text);
+        box-shadow: var(--shadow-sm);
+      }
+
+      .nav-item svg {
+        width: 16px;
+        height: 16px;
+        flex-shrink: 0;
+        opacity: 0.82;
+      }
+
+      .nav-item.active svg {
+        opacity: 1;
+        color: var(--brand);
+      }
+
+      .nav-label {
+        flex: 1;
+        white-space: nowrap;
+      }
+
+      .nav-count {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        color: var(--text-muted);
+        background: var(--bg-subtle);
+        padding: 1px 6px;
+        border-radius: 99px;
+      }
+
+      .sidebar-spacer {
+        flex: 1;
+      }
+
+      .sidebar-footer {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding-top: 12px;
+        border-top: 1px solid var(--border);
+      }
+
+      .proxy-card {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        padding: 8px 10px;
+        border-radius: var(--radius-sm);
+        background: var(--bg-card);
+        border: 1px solid var(--border);
+        text-align: left;
+        transition: border-color 120ms ease;
+      }
+
+      .proxy-card:hover {
+        border-color: var(--border-strong);
+      }
+
+      .live-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--brand);
+        flex-shrink: 0;
+        box-shadow: 0 0 0 3px var(--brand-soft);
+      }
+
+      .proxy-card-body {
+        min-width: 0;
+        flex: 1;
+      }
+
+      .proxy-title {
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--text);
+        line-height: 1.2;
+      }
+
+      .proxy-addr {
+        font-family: var(--font-mono);
+        font-size: 11px;
+        color: var(--text-muted);
+        display: block;
+        margin-top: 2px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .theme-btn {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        padding: 7px 10px;
+        border-radius: var(--radius-sm);
+        color: var(--text-secondary);
+        font-size: 12.5px;
+        font-weight: 500;
+        transition:
+          background 120ms ease,
+          color 120ms ease;
+      }
+
+      .theme-btn:hover {
+        background: var(--bg-hover);
+        color: var(--text);
+      }
+
+      /* Mobile header & backdrop */
+      .mobile-bar {
+        display: none;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 16px;
+        background: var(--bg-sidebar);
+        border-bottom: 1px solid var(--border);
+        position: sticky;
+        top: 0;
+        z-index: 25;
+      }
+
+      .mobile-bar-left {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .menu-btn {
+        width: 34px;
+        height: 34px;
+        border-radius: var(--radius-sm);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        color: var(--text);
+      }
+
+      .menu-btn:hover {
+        background: var(--bg-hover);
+      }
+
+      .drawer-backdrop {
+        display: none;
+        position: fixed;
+        inset: 0;
+        background: rgba(18, 18, 15, 0.42);
+        z-index: 28;
+      }
+
+      .drawer-backdrop.open {
+        display: block;
+      }
+
+      /* Main content */
+      .main {
+        min-width: 0;
+        padding: 20px 28px 40px;
+        max-width: 1120px;
+        width: 100%;
+        margin: 0 auto;
+      }
+
+      /* Page header */
+      .page-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        margin-bottom: 14px;
+        flex-wrap: wrap;
+      }
+
+      .page-title-group {
+        display: flex;
+        align-items: baseline;
+        gap: 14px;
+        flex-wrap: wrap;
+        min-width: 0;
+      }
+
+      .page-title {
+        font-family: var(--font-serif);
+        font-size: 26px;
+        font-weight: 500;
+        letter-spacing: -0.02em;
+        line-height: 1.15;
+        color: var(--text);
+      }
+
+      .page-meta {
+        font-size: 13px;
+        color: var(--text-muted);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .header-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 34px;
+        padding: 0 12px;
+        border-radius: var(--radius-sm);
+        font-size: 13px;
+        font-weight: 500;
+        border: 1px solid var(--border);
+        background: var(--bg-card);
+        color: var(--text);
+        box-shadow: var(--shadow-sm);
+        transition:
+          background 120ms ease,
+          border-color 120ms ease,
+          transform 80ms ease;
+        white-space: nowrap;
+      }
+
+      .btn:hover {
+        background: var(--bg-subtle);
+        border-color: var(--border-strong);
+      }
+
+      .btn:active {
+        transform: translateY(0.5px);
+      }
+
+      .btn.active-toggle {
+        background: var(--brand-soft);
+        border-color: var(--brand-border);
+        color: var(--brand);
+      }
+
+      .btn-primary {
+        background: var(--ink-btn);
+        color: var(--ink-btn-text);
+        border-color: var(--ink-btn);
+      }
+
+      .btn-primary:hover {
+        background: var(--ink-btn-hover);
+        border-color: var(--ink-btn-hover);
+      }
+
+      .btn svg {
+        width: 14px;
+        height: 14px;
+        flex-shrink: 0;
+      }
+
+      .spin svg {
+        animation: spin 600ms linear infinite;
+      }
+
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      /* Filter pills row */
+      .filter-strip {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-bottom: 10px;
+        overflow-x: auto;
+        scrollbar-width: none;
+        padding-bottom: 2px;
+      }
+
+      .filter-strip::-webkit-scrollbar {
+        display: none;
+      }
+
+      .filter-group-sep {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 0 4px 0 6px;
+        font-size: 10.5px;
+        font-weight: 600;
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+        color: var(--text-muted);
+        white-space: nowrap;
+      }
+
+      .filter-group-sep::before {
+        content: "";
+        width: 1px;
+        height: 16px;
+        background: var(--border);
+        margin-right: 2px;
+      }
+
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        height: 32px;
+        padding: 0 11px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--bg-card);
+        color: var(--text-secondary);
+        font-size: 13px;
+        font-weight: 500;
+        white-space: nowrap;
+        transition: all 120ms ease;
+        flex-shrink: 0;
+      }
+
+      .pill:hover {
+        border-color: var(--border-strong);
+        color: var(--text);
+      }
+
+      .pill.active {
+        background: var(--ink-btn);
+        color: var(--ink-btn-text);
+        border-color: var(--ink-btn);
+      }
+
+      .pill-count {
+        font-family: var(--font-mono);
+        font-size: 11.5px;
+        opacity: 0.7;
+      }
+
+      .pill-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        flex-shrink: 0;
+      }
+
+      /* Controls toolbar */
+      .toolbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 16px;
+        flex-wrap: wrap;
+      }
+
+      .toolbar-left {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+
+      .seg-group {
+        display: inline-flex;
+        align-items: center;
+        background: var(--bg-subtle);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 2px;
+        gap: 2px;
+      }
+
+      .seg-btn {
+        height: 28px;
+        padding: 0 11px;
+        border-radius: 6px;
+        font-size: 12.5px;
+        font-weight: 500;
+        color: var(--text-secondary);
+        transition: all 120ms ease;
+        white-space: nowrap;
+      }
+
+      .seg-btn:hover {
+        color: var(--text);
+      }
+
+      .seg-btn.active {
+        background: var(--bg-card);
+        color: var(--text);
+        box-shadow: var(--shadow-sm);
+      }
+
+      .control-inline {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 12.5px;
+        color: var(--text-muted);
+      }
+
+      .select-pill {
+        height: 32px;
+        padding: 0 28px 0 10px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background-color: var(--bg-card);
+        color: var(--text);
+        font-size: 12.5px;
+        font-weight: 500;
+        appearance: none;
+        cursor: pointer;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23878276' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+        background-repeat: no-repeat;
+        background-position: right 9px center;
+      }
+
+      .select-pill:hover {
+        border-color: var(--border-strong);
+      }
+
+      .date-span {
+        font-family: var(--font-mono);
+        font-size: 12px;
+        color: var(--text-muted);
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      /* Provider quota cards */
+      .cards-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+
+      .provider-card {
+        background: var(--bg-card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-lg);
+        box-shadow: var(--shadow-sm);
+        overflow: hidden;
+        transition: border-color 140ms ease;
+      }
+
+      .provider-card:hover {
+        border-color: var(--border-strong);
+      }
+
+      .card-body {
+        padding: 16px 20px 14px;
+      }
+
+      .card-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 10px;
+        flex-wrap: wrap;
+      }
+
+      .card-id {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+        min-width: 0;
+      }
+
+      .provider-badge-icon {
+        width: 28px;
+        height: 28px;
+        border-radius: 7px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        border: 1px solid var(--border);
+        background: var(--bg-subtle);
+      }
+
+      .provider-name {
+        font-size: 15.5px;
+        font-weight: 600;
+        letter-spacing: -0.015em;
+        color: var(--text);
+      }
+
+      .mode-tag {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        height: 22px;
+        padding: 0 8px;
+        border-radius: 99px;
+        font-size: 11px;
+        font-weight: 600;
+        letter-spacing: 0.01em;
+      }
+
+      .mode-tag.cli {
+        background: var(--brand-soft);
+        color: var(--brand);
+        border: 1px solid var(--brand-border);
+      }
+
+      .mode-tag.api {
+        background: var(--bg-subtle);
+        color: var(--text-secondary);
+        border: 1px solid var(--border);
+      }
+
+      .card-subcount {
+        font-size: 12.5px;
+        color: var(--text-muted);
+      }
+
+      .card-top-right {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .card-metrics {
+        display: flex;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 16px;
+        margin-bottom: 10px;
+        flex-wrap: wrap;
+      }
+
+      .hero-stat {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      .hero-value {
+        font-size: 32px;
+        font-weight: 650;
+        letter-spacing: -0.035em;
+        line-height: 1.05;
+        color: var(--text);
+      }
+
+      .hero-denom {
+        font-size: 13.5px;
+        color: var(--text-muted);
+      }
+
+      .hero-note {
+        font-size: 12px;
+        color: var(--text-secondary);
+        background: var(--bg-subtle);
+        padding: 2px 8px;
+        border-radius: 99px;
+        margin-left: 2px;
+      }
+
+      .burn-block {
+        text-align: right;
+      }
+
+      .burn-label {
+        font-size: 11.5px;
+        color: var(--text-muted);
+        line-height: 1.2;
+      }
+
+      .burn-value {
+        font-family: var(--font-mono);
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--text);
+        margin-top: 2px;
+      }
+
+      /* Chart area */
+      .chart-wrap {
+        position: relative;
+        width: 100%;
+        height: 174px;
+        user-select: none;
+        touch-action: pan-y;
+      }
+
+      .chart-svg {
+        width: 100%;
+        height: 100%;
+        display: block;
+        overflow: visible;
+      }
+
+      .chart-tooltip {
+        position: absolute;
+        top: 8px;
+        left: 0;
+        pointer-events: none;
+        background: var(--tooltip-bg);
+        color: var(--tooltip-text);
+        padding: 7px 10px;
+        border-radius: 8px;
+        font-size: 12px;
+        line-height: 1.35;
+        box-shadow: var(--shadow-md);
+        opacity: 0;
+        transform: translateY(2px);
+        transition: opacity 90ms ease;
+        z-index: 5;
+        white-space: nowrap;
+      }
+
+      .chart-tooltip.visible {
+        opacity: 1;
+        transform: translateY(0);
+      }
+
+      .tooltip-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 11px;
+        color: var(--tooltip-muted);
+        margin-bottom: 2px;
+      }
+
+      .tooltip-val {
+        font-family: var(--font-mono);
+        font-size: 13px;
+        font-weight: 600;
+      }
+
+      .tooltip-event {
+        font-size: 11px;
+        color: #6ee7b7;
+        margin-top: 2px;
+      }
+
+      /* Card footer strip & expandable routes */
+      .card-footer {
+        border-top: 1px solid var(--border);
+        background: var(--bg-subtle);
+        padding: 8px 20px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+
+      .expand-trigger {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 12.5px;
+        font-weight: 500;
+        color: var(--text-secondary);
+        padding: 2px 0;
+        transition: color 120ms ease;
+      }
+
+      .expand-trigger:hover {
+        color: var(--text);
+      }
+
+      .expand-chevron {
+        width: 14px;
+        height: 14px;
+        transition: transform 160ms ease;
+      }
+
+      .provider-card.expanded .expand-chevron {
+        transform: rotate(180deg);
+      }
+
+      .mini-dots {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+
+      .mini-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+      }
+
+      .footer-transport {
+        font-family: var(--font-mono);
+        font-size: 11.5px;
+        color: var(--text-muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .accounts-panel {
+        display: none;
+        border-top: 1px solid var(--border);
+        background: var(--bg-card);
+      }
+
+      .provider-card.expanded .accounts-panel {
+        display: block;
+      }
+
+      .account-row {
+        display: grid;
+        grid-template-columns: minmax(170px, 1.3fr) minmax(120px, 1fr) minmax(120px, 0.9fr) auto;
+        align-items: center;
+        gap: 14px;
+        padding: 10px 20px;
+        border-bottom: 1px solid var(--grid-line);
+        font-size: 13px;
+      }
+
+      .account-row:last-child {
+        border-bottom: none;
+      }
+
+      .account-row.paused {
+        opacity: 0.56;
+      }
+
+      .account-main {
+        min-width: 0;
+      }
+
+      .account-label {
+        font-weight: 550;
+        color: var(--text);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .account-sub {
+        font-family: var(--font-mono);
+        font-size: 11.5px;
+        color: var(--text-muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        margin-top: 1px;
+      }
+
+      .meter-wrap {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .meter-track {
+        flex: 1;
+        height: 6px;
+        border-radius: 99px;
+        background: var(--bg-subtle);
+        overflow: hidden;
+        min-width: 56px;
+      }
+
+      .meter-fill {
+        height: 100%;
+        border-radius: 99px;
+        transition: width 200ms ease;
+      }
+
+      .meter-num {
+        font-family: var(--font-mono);
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--text);
+        min-width: 52px;
+        text-align: right;
+      }
+
+      .account-reset {
+        font-size: 12px;
+        color: var(--text-muted);
+        white-space: nowrap;
+      }
+
+      /* Toggle switch */
+      .switch {
+        position: relative;
+        width: 34px;
+        height: 19px;
+        border-radius: 99px;
+        background: var(--border-strong);
+        transition: background 140ms ease;
+        flex-shrink: 0;
+      }
+
+      .switch.on {
+        background: var(--brand);
+      }
+
+      .switch::after {
+        content: "";
+        position: absolute;
+        top: 2px;
+        left: 2px;
+        width: 15px;
+        height: 15px;
+        border-radius: 50%;
+        background: #ffffff;
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+        transition: transform 140ms ease;
+      }
+
+      .switch.on::after {
+        transform: translateX(15px);
+      }
+
+      /* Secondary views (Providers, Routing, Logs) */
+      .view-section {
+        display: none;
+      }
+
+      .view-section.active {
+        display: block;
+      }
+
+      .section-heading {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--text-secondary);
+        margin: 18px 0 10px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+
+      .section-heading:first-child {
+        margin-top: 0;
+      }
+
+      .dir-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+        gap: 12px;
+      }
+
+      .dir-card {
+        background: var(--bg-card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-md);
+        padding: 15px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        box-shadow: var(--shadow-sm);
+      }
+
+      .dir-card-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .dir-kv {
+        display: grid;
+        grid-template-columns: 92px minmax(0, 1fr);
+        gap: 6px 10px;
+        font-size: 12.5px;
+      }
+
+      .dir-k {
+        color: var(--text-muted);
+      }
+
+      .dir-v {
+        font-family: var(--font-mono);
+        font-size: 12px;
+        color: var(--text);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .status-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 11.5px;
+        font-weight: 600;
+        padding: 2px 8px;
+        border-radius: 99px;
+      }
+
+      .status-chip.ok {
+        background: var(--status-ok-bg);
+        color: var(--status-ok);
+      }
+
+      .status-chip.warn {
+        background: var(--status-warn-bg);
+        color: var(--status-warn);
+      }
+
+      .status-chip.off {
+        background: var(--status-off-bg);
+        color: var(--status-off);
+      }
+
+      .dir-actions {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding-top: 8px;
+        border-top: 1px solid var(--grid-line);
+      }
+
+      /* Routing view */
+      .routing-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1.25fr) minmax(280px, 0.95fr);
+        gap: 16px;
+        align-items: start;
+      }
+
+      .panel-card {
+        background: var(--bg-card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-lg);
+        padding: 16px 18px;
+        box-shadow: var(--shadow-sm);
+      }
+
+      .panel-title {
+        font-size: 15px;
+        font-weight: 600;
+        margin-bottom: 4px;
+      }
+
+      .panel-desc {
+        font-size: 12.5px;
+        color: var(--text-muted);
+        margin-bottom: 14px;
+      }
+
+      .priority-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .priority-item {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 12px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-md);
+        background: var(--bg-subtle);
+      }
+
+      .priority-rank {
+        font-family: var(--font-mono);
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--text-muted);
+        width: 20px;
+        text-align: center;
+      }
+
+      .priority-info {
+        flex: 1;
+        min-width: 0;
+      }
+
+      .priority-controls {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+
+      .icon-sm-btn {
+        width: 26px;
+        height: 26px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--bg-card);
+        color: var(--text-secondary);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .icon-sm-btn:hover:not(:disabled) {
+        border-color: var(--border-strong);
+        color: var(--text);
+      }
+
+      .icon-sm-btn:disabled {
+        opacity: 0.35;
+        cursor: default;
+      }
+
+      .sim-form {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .field-label {
+        display: block;
+        font-size: 12px;
+        font-weight: 550;
+        color: var(--text-secondary);
+        margin-bottom: 5px;
+      }
+
+      .field-input,
+      .field-select {
+        width: 100%;
+        height: 36px;
+        padding: 0 10px;
+        border-radius: var(--radius-sm);
+        border: 1px solid var(--border);
+        background: var(--bg-card);
+        color: var(--text);
+        font-size: 13px;
+      }
+
+      .sim-output {
+        margin-top: 12px;
+        padding: 12px;
+        border-radius: var(--radius-md);
+        background: var(--bg-subtle);
+        border: 1px solid var(--border);
+        font-size: 12.5px;
+      }
+
+      .sim-output-route {
+        font-family: var(--font-mono);
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--brand);
+        margin-bottom: 4px;
+      }
+
+      /* Logs table */
+      .table-card {
+        background: var(--bg-card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-lg);
+        overflow: hidden;
+        box-shadow: var(--shadow-sm);
+      }
+
+      .table-scroll {
+        overflow-x: auto;
+      }
+
+      .log-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13px;
+      }
+
+      .log-table th {
+        text-align: left;
+        font-size: 11.5px;
+        font-weight: 600;
+        color: var(--text-muted);
+        background: var(--bg-subtle);
+        padding: 9px 14px;
+        border-bottom: 1px solid var(--border);
+        white-space: nowrap;
+      }
+
+      .log-table td {
+        padding: 10px 14px;
+        border-bottom: 1px solid var(--grid-line);
+        vertical-align: middle;
+        white-space: nowrap;
+      }
+
+      .log-table tr.log-row {
+        cursor: pointer;
+        transition: background 100ms ease;
+      }
+
+      .log-table tr.log-row:hover {
+        background: var(--bg-subtle);
+      }
+
+      .log-detail-row td {
+        background: var(--bg-subtle);
+        font-size: 12px;
+        color: var(--text-secondary);
+        white-space: normal;
+        padding: 8px 14px 10px;
+      }
+
+      /* Modal */
+      .modal-overlay {
+        display: none;
+        position: fixed;
+        inset: 0;
+        background: rgba(18, 18, 15, 0.48);
+        z-index: 60;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+      }
+
+      .modal-overlay.open {
+        display: flex;
+      }
+
+      .modal {
+        background: var(--bg-card);
+        border: 1px solid var(--border);
+        border-radius: var(--radius-lg);
+        width: 100%;
+        max-width: 460px;
+        box-shadow: var(--shadow-modal);
+        overflow: hidden;
+      }
+
+      .modal-head {
+        padding: 16px 20px;
+        border-bottom: 1px solid var(--border);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+      }
+
+      .modal-title {
+        font-family: var(--font-serif);
+        font-size: 20px;
+        font-weight: 500;
+      }
+
+      .modal-body {
+        padding: 16px 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .modal-foot {
+        padding: 12px 20px;
+        border-top: 1px solid var(--border);
+        background: var(--bg-subtle);
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+      }
+
+      .cmd-box {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 9px 11px;
+        border-radius: var(--radius-sm);
+        background: var(--bg-subtle);
+        border: 1px solid var(--border);
+        font-family: var(--font-mono);
+        font-size: 12px;
+      }
+
+      /* Toast */
+      .toast {
+        position: fixed;
+        bottom: 20px;
+        right: 20px;
+        background: var(--tooltip-bg);
+        color: var(--tooltip-text);
+        padding: 9px 14px;
+        border-radius: 8px;
+        font-size: 13px;
+        box-shadow: var(--shadow-md);
+        opacity: 0;
+        transform: translateY(8px);
+        pointer-events: none;
+        transition:
+          opacity 150ms ease,
+          transform 150ms ease;
+        z-index: 80;
+      }
+
+      .toast.show {
+        opacity: 1;
+        transform: translateY(0);
+      }
+
+      /* Responsive */
+      @media (max-width: 960px) {
+        .main {
+          padding: 18px 18px 36px;
+        }
+        .routing-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      .priority-item[aria-pressed="true"] {
+        border-color: var(--brand);
+      }
+      @media (max-width: 820px) {
+        #refreshBtn {
+          display: none;
+        }
+        .shell {
+          grid-template-columns: 1fr;
+        }
+        .mobile-bar {
+          display: flex;
+        }
+        .sidebar {
+          position: fixed;
+          left: 0;
+          top: 0;
+          bottom: 0;
+          width: 248px;
+          transform: translateX(-100%);
+          transition: transform 200ms ease;
+        }
+        .sidebar.mobile-open {
+          transform: translateX(0);
+        }
+        .collapse-btn {
+          display: none;
+        }
+        .main {
+          padding: 16px 16px 32px;
+        }
+        .page-title {
+          font-size: 23px;
+        }
+        .card-body {
+          padding: 14px 14px 12px;
+        }
+        .card-footer {
+          padding: 8px 14px;
+        }
+        .hero-value {
+          font-size: 28px;
+        }
+        .chart-wrap {
+          height: 156px;
+        }
+        .account-row {
+          grid-template-columns: minmax(0, 1fr) auto;
+          gap: 8px 12px;
+          padding: 10px 14px;
+        }
+        .meter-wrap {
+          grid-column: 1 / -1;
+        }
+        .account-reset {
+          grid-column: 1;
+        }
+        .account-toggle-cell {
+          grid-row: 1;
+          grid-column: 2;
+        }
+        .date-span {
+          width: 100%;
+          justify-content: space-between;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation-duration: 0.01ms !important;
+          transition-duration: 0.01ms !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="drawer-backdrop" id="drawerBackdrop"></div>
+
+    <div class="mobile-bar">
+      <div class="mobile-bar-left">
+        <button class="menu-btn" id="mobileMenuBtn" aria-label="Open navigation">
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+          >
+            <path d="M4 7h16M4 12h16M4 17h16" />
+          </svg>
+        </button>
+        <svg class="brand-icon" viewBox="0 0 64 64" aria-hidden="true">
+          <rect width="64" height="64" rx="14" fill="#059669" />
+          <path
+            d="M19 20L32 46L45 20"
+            fill="none"
+            stroke="#FFFFFF"
+            stroke-width="6.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        <span class="brand-name">VibeRouter</span>
+      </div>
+      <button class="btn" id="mobileRefreshBtn" aria-label="Refresh quotas">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+          <path d="M21 3v6h-6" />
+        </svg>
+        <span>Refresh</span>
+      </button>
+    </div>
+
+    <div class="shell" id="appShell">
+      <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
+        <div class="brand-row">
+          <div class="brand-mark">
+            <svg class="brand-icon" viewBox="0 0 64 64" aria-hidden="true">
+              <rect width="64" height="64" rx="14" fill="#059669" />
+              <path
+                d="M19 20L32 46L45 20"
+                fill="none"
+                stroke="#FFFFFF"
+                stroke-width="6.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+            <span class="brand-name">VibeRouter</span>
+          </div>
+          <button
+            class="collapse-btn"
+            id="collapseBtn"
+            title="Collapse sidebar"
+            aria-label="Collapse sidebar"
+          >
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m15 18-6-6 6-6" />
+            </svg>
+          </button>
+        </div>
+
+        <div class="nav-section-title">Workspace</div>
+        <nav class="nav-list">
+          <button class="nav-item active" data-view="quotas">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M12 16v-4" />
+              <path d="M12 8h.01" />
+              <path d="M4.93 19.07a10 10 0 1 1 14.14 0" />
+              <path d="M8.46 15.54a5 5 0 1 1 7.08 0" />
+            </svg>
+            <span class="nav-label">Quotas</span>
+            <span class="nav-count tabular" id="navQuotaCount">12</span>
+          </button>
+          <button class="nav-item" data-view="providers">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <rect x="3" y="4" width="18" height="6" rx="2" />
+              <rect x="3" y="14" width="18" height="6" rx="2" />
+              <path d="M7 7h.01M7 17h.01" />
+            </svg>
+            <span class="nav-label">Providers</span>
+            <span class="nav-count tabular">5</span>
+          </button>
+          <button class="nav-item" data-view="routing">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <circle cx="6" cy="6" r="2.5" />
+              <circle cx="18" cy="6" r="2.5" />
+              <circle cx="18" cy="18" r="2.5" />
+              <path d="M8.5 6h7M6 8.5V14a4 4 0 0 0 4 4h5.5" />
+            </svg>
+            <span class="nav-label">Routing</span>
+          </button>
+          <button class="nav-item" data-view="logs">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M4 6h16M4 12h16M4 18h10" />
+            </svg>
+            <span class="nav-label">Logs</span>
+            <span class="nav-count tabular" id="navLogCount">10</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-spacer"></div>
+
+        <div class="sidebar-footer">
+          <button class="proxy-card" id="copyProxyBtn" title="Copy local proxy URL">
+            <span class="live-dot" aria-hidden="true"></span>
+            <span class="proxy-card-body">
+              <span class="proxy-title">Local proxy</span>
+              <span class="proxy-addr">http://127.0.0.1:8317</span>
+            </span>
+          </button>
+          <button class="theme-btn" id="themeToggleBtn" aria-label="Switch color theme">
+            <svg
+              id="themeIcon"
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+            </svg>
+            <span class="theme-text" id="themeText">Dark theme</span>
+          </button>
+        </div>
+      </aside>
+
+      <main class="main">
+        <!-- VIEW: QUOTAS -->
+        <section class="view-section active" id="view-quotas">
+          <header class="page-header">
+            <div class="page-title-group">
+              <h1 class="page-title">Provider quotas</h1>
+              <span class="page-meta" id="headerSummary">12 routes, 11 active</span>
+            </div>
+            <div class="header-actions">
+              <button class="btn" id="toggleEmailsBtn" aria-pressed="false">
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z" />
+                  <circle cx="12" cy="12" r="3" />
+                </svg>
+                <span id="toggleEmailsLabel">Show emails</span>
+              </button>
+              <button class="btn" id="openAddModalBtn">
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                >
+                  <path d="M12 5v14M5 12h14" />
+                </svg>
+                <span>Add route</span>
+              </button>
+              <button class="btn btn-primary" id="refreshBtn">
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                  <path d="M21 3v6h-6" />
+                </svg>
+                <span>Refresh</span>
+              </button>
+            </div>
+          </header>
+
+          <div
+            class="filter-strip"
+            id="providerFilterStrip"
+            role="tablist"
+            aria-label="Filter by provider"
+          ></div>
+
+          <div class="toolbar">
+            <div class="toolbar-left">
+              <div class="seg-group" role="group" aria-label="Metric view">
+                <button class="seg-btn active" data-metric="remaining">Remaining</button>
+                <button class="seg-btn" data-metric="drain">Drain rate</button>
+              </div>
+              <div class="control-inline">
+                <span>Burn window</span>
+                <div class="seg-group" role="group" aria-label="Burn rate window">
+                  <button class="seg-btn" data-window="1h">1h</button>
+                  <button class="seg-btn active" data-window="3h">3h</button>
+                  <button class="seg-btn" data-window="6h">6h</button>
+                </div>
+              </div>
+              <div class="control-inline">
+                <label for="usageSelect">Future usage</label>
+                <select class="select-pill" id="usageSelect">
+                  <option value="1">Same as now</option>
+                  <option value="2">Heavy 2x</option>
+                  <option value="0.5">Light 0.5x</option>
+                  <option value="0">Idle</option>
+                </select>
+              </div>
+            </div>
+            <div class="date-span">
+              <span>Dec 20 to Jan 2</span>
+              <span id="updatedStamp">Synced 06:35</span>
+            </div>
+          </div>
+
+          <div class="cards-stack" id="cardsStack"></div>
+        </section>
+
+        <!-- VIEW: PROVIDERS -->
+        <section class="view-section" id="view-providers">
+          <header class="page-header">
+            <div class="page-title-group">
+              <h1 class="page-title">Providers</h1>
+              <span class="page-meta">3 official CLIs and 2 API protocols</span>
+            </div>
+            <div class="header-actions">
+              <button class="btn" id="providersAddBtn">
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                >
+                  <path d="M12 5v14M5 12h14" />
+                </svg>
+                <span>Add route</span>
+              </button>
+              <button class="btn btn-primary" id="checkAllBtn">
+                <svg
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
+                  <path d="m9 11 3 3L22 4" />
+                </svg>
+                <span>Check all</span>
+              </button>
+            </div>
+          </header>
+
+          <div class="section-heading">
+            <span>Official CLI providers</span>
+            <span class="page-meta">Invoked strictly through local official binaries</span>
+          </div>
+          <div class="dir-grid" id="cliDirGrid"></div>
+
+          <div class="section-heading">
+            <span>Compatible API endpoints</span>
+            <span class="page-meta">Direct HTTP wire protocols with monthly budgets</span>
+          </div>
+          <div class="dir-grid" id="apiDirGrid"></div>
+        </section>
+
+        <!-- VIEW: ROUTING -->
+        <section class="view-section" id="view-routing">
+          <header class="page-header">
+            <div class="page-title-group">
+              <h1 class="page-title">Routing rules</h1>
+              <span class="page-meta">Account selection preview</span>
+            </div>
+          </header>
+
+          <div class="routing-grid">
+            <div class="panel-card">
+              <div class="panel-title">Available accounts</div>
+              <div class="panel-desc">Choose a provider to inspect its accounts.</div>
+              <div class="priority-list" id="priorityList"></div>
+            </div>
+
+            <div class="panel-card">
+              <div class="panel-title">Account preview</div>
+              <div class="panel-desc">
+                Select an account for the next session. The provider and request stay the same.
+              </div>
+              <div class="sim-form">
+                <div>
+                  <label class="field-label" for="simAlias">Provider</label>
+                  <select class="field-select" id="simAlias">
+                    <option value="claude">Claude Code</option>
+                    <option value="codex">Codex</option>
+                    <option value="antigravity">Antigravity</option>
+                    <option value="openai">OpenAI-compatible</option>
+                    <option value="anthropic">Anthropic-compatible</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label" for="simPolicy">Account</label>
+                  <select class="field-select" id="simPolicy"></select>
+                </div>
+                <button class="btn btn-primary" id="runSimBtn" style="justify-content: center">
+                  Check account
+                </button>
+              </div>
+              <div class="sim-output" id="simOutput"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW: LOGS -->
+        <section class="view-section" id="view-logs">
+          <header class="page-header">
+            <div class="page-title-group">
+              <h1 class="page-title">Request logs</h1>
+              <span class="page-meta">Recent local proxy traffic</span>
+            </div>
+            <div class="header-actions">
+              <select class="select-pill" id="logProviderFilter" aria-label="Filter logs by provider">
+                <option value="all">All providers</option>
+                <option value="claude">Claude Code</option>
+                <option value="codex">Codex</option>
+                <option value="antigravity">Antigravity</option>
+                <option value="openai">OpenAI-compatible API</option>
+                <option value="anthropic">Anthropic-compatible API</option>
+              </select>
+              <select class="select-pill" id="logStatusFilter" aria-label="Filter logs by status">
+                <option value="all">All statuses</option>
+                <option value="200">200 OK</option>
+                <option value="503">Unavailable</option>
+              </select>
+            </div>
+          </header>
+
+          <div class="table-card">
+            <div class="table-scroll">
+              <table class="log-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Provider</th>
+                    <th>Access</th>
+                    <th>Model</th>
+                    <th>Tokens</th>
+                    <th>Latency</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="logsTbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- ADD ROUTE MODAL -->
+    <div class="modal-overlay" id="addModal" role="dialog" aria-modal="true" aria-labelledby="addModalTitle">
+      <div class="modal">
+        <div class="modal-head">
+          <h2 class="modal-title" id="addModalTitle">Add route</h2>
+          <button class="icon-sm-btn" id="closeModalBtn" aria-label="Close dialog">
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+            >
+              <path d="M18 6 6 18M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+        <form id="addRouteForm">
+          <div class="modal-body">
+            <div class="seg-group" style="width: 100%">
+              <button type="button" class="seg-btn active" data-add-kind="cli" style="flex: 1">
+                Official CLI profile
+              </button>
+              <button type="button" class="seg-btn" data-add-kind="api" style="flex: 1">API endpoint</button>
+            </div>
+
+            <div id="addCliFields" style="display: flex; flex-direction: column; gap: 11px">
+              <div>
+                <label class="field-label" for="cliProviderSelect">CLI provider</label>
+                <select class="field-select" id="cliProviderSelect">
+                  <option value="claude">Claude Code, claude CLI</option>
+                  <option value="codex">Codex, codex CLI</option>
+                  <option value="antigravity">Antigravity, agy CLI</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="cliProfileLabel">Profile name</label>
+                <input
+                  class="field-input"
+                  id="cliProfileLabel"
+                  type="text"
+                  placeholder="Work laptop profile"
+                  required
+                />
+              </div>
+              <div>
+                <label class="field-label" for="cliProfileEmail">Account email</label>
+                <input
+                  class="field-input"
+                  id="cliProfileEmail"
+                  type="email"
+                  placeholder="alex@studio.dev"
+                  required
+                />
+              </div>
+              <div>
+                <span class="field-label">Sign in with official CLI</span>
+                <div class="cmd-box">
+                  <span id="cliAuthCmd">claude auth login</span>
+                  <button
+                    type="button"
+                    class="btn"
+                    id="copyCmdBtn"
+                    style="height: 26px; padding: 0 8px; font-size: 11.5px"
+                  >
+                    Copy
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div id="addApiFields" style="display: none; flex-direction: column; gap: 11px">
+              <div>
+                <label class="field-label" for="apiProviderSelect">Wire protocol</label>
+                <select class="field-select" id="apiProviderSelect">
+                  <option value="openai">OpenAI-compatible API</option>
+                  <option value="anthropic">Anthropic-compatible API</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="apiEndpointLabel">Endpoint name</label>
+                <input
+                  class="field-input"
+                  id="apiEndpointLabel"
+                  type="text"
+                  placeholder="OpenRouter backup"
+                />
+              </div>
+              <div>
+                <label class="field-label" for="apiBaseUrl">Base URL</label>
+                <input
+                  class="field-input"
+                  id="apiBaseUrl"
+                  type="url"
+                  placeholder="https://api.openai.com/v1"
+                />
+              </div>
+              <div>
+                <label class="field-label" for="apiBudget">Monthly budget in USD</label>
+                <input
+                  class="field-input"
+                  id="apiBudget"
+                  type="number"
+                  min="10"
+                  max="5000"
+                  step="10"
+                  value="100"
+                />
+              </div>
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button type="button" class="btn" id="cancelModalBtn">Cancel</button>
+            <button type="submit" class="btn btn-primary">Save route</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <script>
+      ;(function () {
+        "use strict"
+
+        const DATES = [
+          "Sun 20",
+          "Mon 21",
+          "Tue 22",
+          "Wed 23",
+          "Thu 24",
+          "Fri 25",
+          "Sat 26",
+          "Sun 27",
+          "Mon 28",
+          "Tue 29",
+          "Wed 30",
+          "Thu 31",
+          "Fri 1",
+          "Sat 2",
+        ]
+        const NOW_IDX = 5 // Fri 25
+        const POINTS_PER_DAY = 4 // 6-hour increments
+        const TOTAL_DAYS = DATES.length - 1 // 13 spans across 14 ticks
+        const NOW_STEP = NOW_IDX * POINTS_PER_DAY // step 20
+        const MAX_STEP = TOTAL_DAYS * POINTS_PER_DAY // step 52
+
+        const PROVIDER_ICONS = {
+          claude:
+            '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--c-claude)" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4"/></svg>',
+          codex:
+            '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--c-codex)" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="m8.5 9.5 3 2.5-3 2.5M13.5 14.5h2.5"/></svg>',
+          antigravity:
+            '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--c-antigravity)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 4.5 18h4.2L12 11.4 15.3 18h4.2L12 4Z"/><path d="M7.5 20.5h9"/></svg>',
+          openai:
+            '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--c-openai)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 3 19.8 7.5 19.8 16.5 12 21 4.2 16.5 4.2 7.5 12 3"/><circle cx="12" cy="12" r="3"/></svg>',
+          anthropic:
+            '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--c-anthropic)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 10.2 5h2.4L17.8 19"/><path d="M7.4 14h8"/><path d="M15 5l4.2 14"/></svg>',
+        }
+
+        const state = {
+          view: "quotas",
+          filterProvider: "all",
+          metric: "remaining",
+          window: "3h",
+          usageMult: 1,
+          showEmails: false,
+          theme: "light",
+          expandedCards: {},
+          selectedModel: {},
+          addKind: "cli",
+          expandedLogId: null,
+          providers: [
+            {
+              id: "claude",
+              name: "Claude Code",
+              kind: "cli",
+              colorVar: "var(--c-claude)",
+              binary: "claude",
+              binaryPath: "/usr/local/bin/claude",
+              version: "v2.1.14",
+              authCmd: "claude auth login",
+              transportLabel: "Official claude CLI session",
+              health: "Healthy",
+              latencyMs: 38,
+              unit: "%",
+              resetEverySteps: 14,
+              nextResetText: "Resets in 3h 14m",
+              burnByWindow: { "1h": 1.8, "3h": 1.2, "6h": 0.9 },
+              models: [
+                { id: "all", label: "All models", scale: 1.0, burnScale: 1.0 },
+                { id: "claude-opus-4-6", label: "claude-opus-4-6", scale: 0.94, burnScale: 1.35 },
+                { id: "claude-sonnet-4-6", label: "claude-sonnet-4-6", scale: 0.98, burnScale: 0.85 },
+                { id: "claude-haiku-4-5", label: "claude-haiku-4-5", scale: 1.0, burnScale: 0.4 },
+              ],
+              historyBase: [
+                0.99, 0.98, 0.98, 0.96, 0.92, 0.87, 0.81, 0.76, 0.98, 0.97, 0.94, 0.91, 0.86, 0.83, 0.99,
+                0.98, 0.96, 0.95, 0.94, 0.93, 0.93,
+              ],
+              historyResets: { 8: "Rolling window reset", 14: "Account pool topped up" },
+              accounts: [
+                {
+                  id: "cl-1",
+                  label: "Primary dev",
+                  email: "alex@fieldwork.dev",
+                  tier: "Max 20x",
+                  cap: 100,
+                  remaining: 96,
+                  reset: "Resets in 3h 14m",
+                  enabled: true,
+                },
+                {
+                  id: "cl-2",
+                  label: "Review runner",
+                  email: "builds@fieldwork.dev",
+                  tier: "Max 5x",
+                  cap: 100,
+                  remaining: 92,
+                  reset: "Resets in 4h 40m",
+                  enabled: true,
+                },
+                {
+                  id: "cl-3",
+                  label: "Pair seat",
+                  email: "mina@fieldwork.dev",
+                  tier: "Pro",
+                  cap: 100,
+                  remaining: 89,
+                  reset: "Resets in 1h 52m",
+                  enabled: true,
+                },
+                {
+                  id: "cl-4",
+                  label: "Sandbox CLI",
+                  email: "ops@fieldwork.dev",
+                  tier: "Pro",
+                  cap: 100,
+                  remaining: 95,
+                  reset: "Resets in 5h 05m",
+                  enabled: true,
+                },
+              ],
+            },
+            {
+              id: "codex",
+              name: "Codex",
+              kind: "cli",
+              colorVar: "var(--c-codex)",
+              binary: "codex",
+              binaryPath: "~/.bun/bin/codex",
+              version: "v0.118.0",
+              authCmd: "codex login",
+              transportLabel: "Official codex CLI session",
+              health: "Healthy",
+              latencyMs: 51,
+              unit: "%",
+              resetEverySteps: 16,
+              nextResetText: "Resets in 6h 20m",
+              burnByWindow: { "1h": 2.6, "3h": 2.1, "6h": 1.7 },
+              models: [
+                { id: "all", label: "All models", scale: 1.0, burnScale: 1.0 },
+                { id: "gpt-5.4", label: "gpt-5.4", scale: 0.91, burnScale: 1.2 },
+                { id: "gpt-5.3-codex", label: "gpt-5.3-codex", scale: 0.97, burnScale: 0.9 },
+              ],
+              historyBase: [
+                0.97, 0.95, 0.91, 0.85, 0.79, 0.74, 0.71, 0.96, 0.95, 0.92, 0.89, 0.84, 0.78, 0.75, 0.94,
+                0.93, 0.91, 0.9, 0.89, 0.88, 0.88,
+              ],
+              historyResets: { 7: "Weekly cycle refreshed", 14: "CLI window reset" },
+              accounts: [
+                {
+                  id: "cx-1",
+                  label: "Core engineering",
+                  email: "alex@fieldwork.dev",
+                  tier: "Pro",
+                  cap: 100,
+                  remaining: 91,
+                  reset: "Resets in 6h 20m",
+                  enabled: true,
+                },
+                {
+                  id: "cx-2",
+                  label: "CI triage",
+                  email: "triage@fieldwork.dev",
+                  tier: "Plus",
+                  cap: 100,
+                  remaining: 84,
+                  reset: "Resets in 2h 10m",
+                  enabled: true,
+                },
+                {
+                  id: "cx-3",
+                  label: "Research seat",
+                  email: "devon@fieldwork.dev",
+                  tier: "Plus",
+                  cap: 100,
+                  remaining: 89,
+                  reset: "Resets in 7h 45m",
+                  enabled: true,
+                },
+              ],
+            },
+            {
+              id: "antigravity",
+              name: "Antigravity",
+              kind: "cli",
+              colorVar: "var(--c-antigravity)",
+              binary: "agy",
+              binaryPath: "/usr/local/bin/agy",
+              version: "v1.12.2",
+              authCmd: "agy",
+              transportLabel: "Official agy CLI session",
+              health: "Healthy",
+              latencyMs: 44,
+              unit: "%",
+              resetEverySteps: 12,
+              nextResetText: "Resets in 4h 05m",
+              burnByWindow: { "1h": 1.4, "3h": 1.1, "6h": 0.8 },
+              models: [
+                { id: "all", label: "All models", scale: 1.0, burnScale: 1.0 },
+                { id: "gemini-3.1-pro", label: "gemini-3.1-pro", scale: 0.92, burnScale: 1.25 },
+                { id: "gemini-3-flash", label: "gemini-3-flash", scale: 0.99, burnScale: 0.55 },
+              ],
+              historyBase: [
+                0.95, 0.94, 0.93, 0.9, 0.88, 0.84, 0.97, 0.96, 0.94, 0.91, 0.88, 0.86, 0.98, 0.97, 0.95, 0.94,
+                0.93, 0.92, 0.92, 0.92, 0.92,
+              ],
+              historyResets: { 6: "Daily quota reset", 12: "Daily quota reset" },
+              accounts: [
+                {
+                  id: "ag-1",
+                  label: "Studio primary",
+                  email: "alex@fieldwork.dev",
+                  tier: "Workspace",
+                  cap: 100,
+                  remaining: 94,
+                  reset: "Resets in 4h 05m",
+                  enabled: true,
+                },
+                {
+                  id: "ag-2",
+                  label: "Design agent",
+                  email: "design@fieldwork.dev",
+                  tier: "Workspace",
+                  cap: 100,
+                  remaining: 90,
+                  reset: "Resets in 4h 05m",
+                  enabled: true,
+                },
+              ],
+            },
+            {
+              id: "openai",
+              name: "OpenAI-compatible API",
+              kind: "api",
+              colorVar: "var(--c-openai)",
+              binary: "HTTPS",
+              binaryPath: "https://api.openai.com/v1",
+              version: "/v1/chat/completions",
+              authCmd: "OPENAI_API_KEY",
+              transportLabel: "OpenAI wire protocol, 2 endpoints",
+              health: "Healthy",
+              latencyMs: 118,
+              unit: "$",
+              resetEverySteps: 24,
+              nextResetText: "Budget resets Jan 1",
+              burnByWindow: { "1h": 0.72, "3h": 0.56, "6h": 0.44 },
+              models: [
+                { id: "all", label: "All models", scale: 1.0, burnScale: 1.0 },
+                { id: "gpt-5.4", label: "gpt-5.4", scale: 0.72, burnScale: 1.3 },
+                { id: "gpt-5-mini", label: "gpt-5-mini", scale: 0.88, burnScale: 0.42 },
+                { id: "deepseek-r1", label: "deepseek-r1 via OpenRouter", scale: 0.81, burnScale: 0.65 },
+              ],
+              historyBase: [
+                0.92, 0.9, 0.88, 0.87, 0.85, 0.84, 0.82, 0.81, 0.8, 0.79, 0.78, 0.77, 0.76, 0.75, 0.74, 0.73,
+                0.73, 0.72, 0.72, 0.71, 0.71,
+              ],
+              historyResets: {},
+              accounts: [
+                {
+                  id: "oa-1",
+                  label: "OpenAI direct",
+                  email: "https://api.openai.com/v1",
+                  keyHint: "sk-proj-...9f2a",
+                  tier: "Tier 4",
+                  cap: 120,
+                  remaining: 88.4,
+                  reset: "Monthly cap Jan 1",
+                  enabled: true,
+                },
+                {
+                  id: "oa-2",
+                  label: "OpenRouter",
+                  email: "https://openrouter.ai/api/v1",
+                  keyHint: "sk-or-v1-...4b1c",
+                  tier: "Credits",
+                  cap: 80,
+                  remaining: 54.2,
+                  reset: "Auto top-up off",
+                  enabled: true,
+                },
+              ],
+            },
+            {
+              id: "anthropic",
+              name: "Anthropic-compatible API",
+              kind: "api",
+              colorVar: "var(--c-anthropic)",
+              binary: "HTTPS",
+              binaryPath: "https://api.anthropic.com/v1",
+              version: "/v1/messages",
+              authCmd: "ANTHROPIC_API_KEY",
+              transportLabel: "Anthropic wire protocol, 1 endpoint",
+              health: "Healthy",
+              latencyMs: 132,
+              unit: "$",
+              resetEverySteps: 24,
+              nextResetText: "Budget resets Jan 1",
+              burnByWindow: { "1h": 0.44, "3h": 0.34, "6h": 0.28 },
+              models: [
+                { id: "all", label: "All models", scale: 1.0, burnScale: 1.0 },
+                { id: "claude-sonnet-4-6", label: "claude-sonnet-4-6", scale: 0.76, burnScale: 0.95 },
+                { id: "claude-opus-4-6", label: "claude-opus-4-6", scale: 0.68, burnScale: 1.45 },
+              ],
+              historyBase: [
+                0.95, 0.94, 0.93, 0.91, 0.9, 0.89, 0.87, 0.86, 0.85, 0.84, 0.83, 0.82, 0.81, 0.8, 0.79, 0.78,
+                0.77, 0.76, 0.75, 0.74, 0.74,
+              ],
+              historyResets: {},
+              accounts: [
+                {
+                  id: "an-1",
+                  label: "Anthropic direct",
+                  email: "https://api.anthropic.com/v1",
+                  keyHint: "sk-ant-...4c8e",
+                  tier: "Tier 3",
+                  cap: 120,
+                  remaining: 88.8,
+                  reset: "Monthly cap Jan 1",
+                  enabled: true,
+                },
+              ],
+            },
+          ],
+          logs: [
+            {
+              id: 1,
+              time: "06:34:51",
+              providerId: "claude",
+              access: "Official CLI",
+              model: "claude-sonnet-4-6",
+              tokens: "4,820 / 1,140",
+              latency: "1.8s",
+              status: "200",
+              reason: "Selected Claude Code CLI profile Primary dev with 96% remaining.",
+            },
+            {
+              id: 2,
+              time: "06:32:14",
+              providerId: "codex",
+              access: "Official CLI",
+              model: "gpt-5.4",
+              tokens: "6,190 / 920",
+              latency: "2.4s",
+              status: "200",
+              reason: "Selected Codex CLI profile Core engineering.",
+            },
+            {
+              id: 3,
+              time: "06:29:03",
+              providerId: "antigravity",
+              access: "Official CLI",
+              model: "gemini-3.1-pro",
+              tokens: "8,410 / 1,680",
+              latency: "1.5s",
+              status: "200",
+              reason: "Selected Antigravity CLI profile Studio primary with 94% remaining.",
+            },
+            {
+              id: 4,
+              time: "06:25:44",
+              providerId: "openai",
+              access: "API",
+              model: "gpt-5-mini",
+              tokens: "2,120 / 410",
+              latency: "0.7s",
+              status: "503",
+              reason: "The OpenAI-compatible endpoint was unavailable.",
+            },
+            {
+              id: 5,
+              time: "06:21:19",
+              providerId: "anthropic",
+              access: "API",
+              model: "claude-sonnet-4-6",
+              tokens: "3,940 / 780",
+              latency: "1.3s",
+              status: "200",
+              reason: "Explicit /v1/messages pass-through to Anthropic direct endpoint.",
+            },
+            {
+              id: 6,
+              time: "06:16:08",
+              providerId: "claude",
+              access: "Official CLI",
+              model: "claude-opus-4-6",
+              tokens: "11,200 / 2,040",
+              latency: "4.1s",
+              status: "200",
+              reason: "Selected Claude Code CLI profile Review runner with 92% remaining.",
+            },
+            {
+              id: 7,
+              time: "06:11:52",
+              providerId: "codex",
+              access: "Official CLI",
+              model: "gpt-5.3-codex",
+              tokens: "5,310 / 1,290",
+              latency: "2.1s",
+              status: "200",
+              reason: "Selected Codex CLI profile Research seat with 89% remaining.",
+            },
+            {
+              id: 8,
+              time: "06:04:30",
+              providerId: "openai",
+              access: "API",
+              model: "deepseek-r1",
+              tokens: "7,050 / 1,510",
+              latency: "2.9s",
+              status: "200",
+              reason: "Routed to OpenRouter.",
+            },
+            {
+              id: 9,
+              time: "05:58:12",
+              providerId: "antigravity",
+              access: "Official CLI",
+              model: "gemini-3-flash",
+              tokens: "1,940 / 320",
+              latency: "0.6s",
+              status: "200",
+              reason: "Selected Antigravity CLI profile Design agent.",
+            },
+            {
+              id: 10,
+              time: "05:49:47",
+              providerId: "anthropic",
+              access: "API",
+              model: "claude-opus-4-6",
+              tokens: "9,180 / 1,420",
+              latency: "3.6s",
+              status: "503",
+              reason: "The Anthropic-compatible endpoint was unavailable.",
+            },
+          ],
+        }
+
+        /* Helpers */
+        function escaped(value) {
+          return value
+            .replaceAll("&", "&amp;")
+            .replaceAll("<", "&lt;")
+            .replaceAll(">", "&gt;")
+            .replaceAll('"', "&quot;")
+        }
+
+        function maskEmail(val, kind) {
+          if (state.showEmails) return val
+          if (kind === "api") {
+            try {
+              const u = new URL(val)
+              return u.host + u.pathname
+            } catch (_) {
+              return val
+            }
+          }
+          const parts = val.split("@")
+          if (parts.length !== 2) return val
+          const user = parts[0]
+          const shown = user.length <= 2 ? user[0] : user.slice(0, 2)
+          return shown + "***@" + parts[1]
+        }
+
+        function getProvider(id) {
+          return state.providers.find((p) => p.id === id)
+        }
+
+        function getModelObj(provider) {
+          const mid = state.selectedModel[provider.id] || "all"
+          return provider.models.find((m) => m.id === mid) || provider.models[0]
+        }
+
+        function computeProviderStats(provider) {
+          const activeAccounts = provider.accounts.filter((a) => a.enabled)
+          const totalCap = activeAccounts.reduce((s, a) => s + a.cap, 0)
+          const rawRemaining = activeAccounts.reduce((s, a) => s + a.remaining, 0)
+          const model = getModelObj(provider)
+
+          const remaining = totalCap === 0 ? 0 : Math.min(totalCap, rawRemaining * model.scale)
+          const ratio = totalCap === 0 ? 0 : remaining / totalCap
+          const baseBurn = provider.burnByWindow[state.window] * model.burnScale
+          const activeFactor = provider.accounts.length ? activeAccounts.length / provider.accounts.length : 0
+          const burnRate = Number((baseBurn * Math.max(0.25, activeFactor)).toFixed(2))
+
+          return {
+            activeCount: activeAccounts.length,
+            totalCount: provider.accounts.length,
+            totalCap,
+            remaining,
+            ratio,
+            burnRate,
+          }
+        }
+
+        function buildSeries(provider, stats) {
+          const cap = stats.totalCap || (provider.kind === "cli" ? 100 : 100)
+          const history = []
+          const projected = []
+          const events = {}
+
+          // Build historical points 0..NOW_STEP
+          const baseLen = provider.historyBase.length - 1
+          for (let s = 0; s <= NOW_STEP; s++) {
+            const baseRatio = provider.historyBase[Math.min(s, baseLen)]
+            const ratioNowDelta = stats.ratio - provider.historyBase[baseLen]
+            const blended = Math.max(0.05, Math.min(1, baseRatio + ratioNowDelta * (s / NOW_STEP)))
+            const remVal = stats.totalCap === 0 ? 0 : blended * cap
+
+            // Burn rate history derived from local slope + baseline
+            const prevRatio = s > 0 ? provider.historyBase[s - 1] : baseRatio
+            const drop = Math.max(0, prevRatio - baseRatio)
+            const drainVal = Number((stats.burnRate * (0.65 + drop * 6.5)).toFixed(2))
+
+            history.push({ step: s, remaining: remVal, drain: drainVal })
+            if (provider.historyResets[s]) {
+              events[s] = provider.historyResets[s]
+            }
+          }
+
+          // Anchor projected series at NOW_STEP
+          let curRem = history[NOW_STEP].remaining
+          const stepHours = 6
+          const effectiveBurnPerHour = stats.burnRate * state.usageMult
+          projected.push({
+            step: NOW_STEP,
+            remaining: curRem,
+            drain: Number(effectiveBurnPerHour.toFixed(2)),
+          })
+
+          for (let s = NOW_STEP + 1; s <= MAX_STEP; s++) {
+            let resetHappened = false
+            if (provider.kind === "cli") {
+              if ((s - NOW_STEP) % provider.resetEverySteps === 4) {
+                curRem = cap * 0.99
+                resetHappened = true
+                events[s] = "Scheduled CLI quota reset"
+              }
+            } else {
+              // API monthly reset on Fri 1 (day index 12 -> step 48)
+              if (s === 48) {
+                curRem = cap
+                resetHappened = true
+                events[s] = "Monthly budget reset"
+              }
+            }
+
+            if (!resetHappened) {
+              const dropAmount = effectiveBurnPerHour * stepHours
+              curRem = Math.max(0, curRem - dropAmount)
+            }
+
+            const wave = 1 + Math.sin(s * 0.7) * 0.08
+            const projDrain = state.usageMult === 0 ? 0 : Number((effectiveBurnPerHour * wave).toFixed(2))
+            projected.push({ step: s, remaining: curRem, drain: projDrain })
+          }
+
+          return { history, projected, events, cap }
+        }
+
+        function formatMetricValue(provider, value) {
+          if (provider.unit === "$") {
+            return "$" + value.toFixed(2)
+          }
+          return Math.round(value) + "%"
+        }
+
+        function formatCap(provider, cap) {
+          if (provider.unit === "$") {
+            return "of $" + cap.toFixed(0) + " budget"
+          }
+          return "of " + Math.round(cap) + "%"
+        }
+
+        function formatBurn(provider, burn) {
+          if (provider.unit === "$") {
+            return "$" + burn.toFixed(2) + "/h"
+          }
+          return burn.toFixed(1) + "%/h"
+        }
+
+        function stepToDateText(step) {
+          const dayIdx = Math.min(DATES.length - 1, Math.floor(step / POINTS_PER_DAY))
+          const hour = (step % POINTS_PER_DAY) * 6
+          const hh = String(hour).padStart(2, "0") + ":00"
+          return DATES[dayIdx] + ", " + hh
+        }
+
+        function showToast(msg) {
+          const el = document.getElementById("toast")
+          el.textContent = msg
+          el.classList.add("show")
+          clearTimeout(showToast._t)
+          showToast._t = setTimeout(() => el.classList.remove("show"), 2200)
+        }
+
+        /* Renderers */
+        function renderSummaryCounts() {
+          const totalRoutes = state.providers.reduce((s, p) => s + p.accounts.length, 0)
+          const activeRoutes = state.providers.reduce(
+            (s, p) => s + p.accounts.filter((a) => a.enabled).length,
+            0,
+          )
+          const cliCount = state.providers
+            .filter((p) => p.kind === "cli")
+            .reduce((s, p) => s + p.accounts.length, 0)
+          const apiCount = totalRoutes - cliCount
+
+          document.getElementById("headerSummary").textContent =
+            totalRoutes +
+            " routes, " +
+            activeRoutes +
+            " active, " +
+            cliCount +
+            " official CLI and " +
+            apiCount +
+            " API"
+          document.getElementById("navQuotaCount").textContent = String(totalRoutes)
+          document.getElementById("navLogCount").textContent = String(state.logs.length)
+        }
+
+        function renderFilterStrip() {
+          const strip = document.getElementById("providerFilterStrip")
+          const totalRoutes = state.providers.reduce((s, p) => s + p.accounts.length, 0)
+          const cliProviders = state.providers.filter((p) => p.kind === "cli")
+          const apiProviders = state.providers.filter((p) => p.kind === "api")
+
+          let html =
+            '<button class="pill' +
+            (state.filterProvider === "all" ? " active" : "") +
+            '" data-filter="all" role="tab">' +
+            '<span>All</span><span class="pill-count tabular">' +
+            totalRoutes +
+            "</span></button>"
+
+          html += '<span class="filter-group-sep">Official CLI</span>'
+          cliProviders.forEach((p) => {
+            const active = state.filterProvider === p.id ? " active" : ""
+            html +=
+              '<button class="pill' +
+              active +
+              '" data-filter="' +
+              p.id +
+              '" role="tab">' +
+              '<span class="pill-dot" style="background:' +
+              p.colorVar +
+              '"></span>' +
+              "<span>" +
+              p.name +
+              "</span>" +
+              '<span class="pill-count tabular">' +
+              p.accounts.length +
+              "</span></button>"
+          })
+
+          html += '<span class="filter-group-sep">API</span>'
+          apiProviders.forEach((p) => {
+            const active = state.filterProvider === p.id ? " active" : ""
+            const shortName = p.id === "openai" ? "OpenAI-compatible" : "Anthropic-compatible"
+            html +=
+              '<button class="pill' +
+              active +
+              '" data-filter="' +
+              p.id +
+              '" role="tab">' +
+              '<span class="pill-dot" style="background:' +
+              p.colorVar +
+              '"></span>' +
+              "<span>" +
+              shortName +
+              "</span>" +
+              '<span class="pill-count tabular">' +
+              p.accounts.length +
+              "</span></button>"
+          })
+
+          strip.innerHTML = html
+          strip.querySelectorAll(".pill").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              state.filterProvider = btn.dataset.filter
+              renderFilterStrip()
+              renderCards()
+            })
+          })
+        }
+
+        function getChartWidth() {
+          const stack = document.getElementById("cardsStack")
+          const pad = window.innerWidth <= 820 ? 30 : 42
+          const raw = stack && stack.clientWidth ? stack.clientWidth - pad : 880
+          return Math.max(290, Math.round(raw))
+        }
+
+        function buildChartSVG(provider, series, widthPx) {
+          const W = widthPx || getChartWidth()
+          const H = window.innerWidth <= 820 ? 156 : 174
+          const padL = W < 440 ? 42 : 52
+          const padR = 19
+          const padT = 22
+          const padB = 26
+          const plotW = W - padL - padR
+          const plotH = H - padT - padB
+
+          const isDrain = state.metric === "drain"
+          const allPts = series.history.concat(series.projected)
+          let maxY
+          if (isDrain) {
+            const peak = Math.max(...allPts.map((d) => d.drain), 0.5)
+            maxY = Math.ceil(peak * 1.35 * 2) / 2
+          } else {
+            maxY = Math.max(series.cap, provider.kind === "cli" ? 100 : 50)
+          }
+
+          const xOf = (step) => padL + (step / MAX_STEP) * plotW
+          const yOf = (val) => padT + plotH - (Math.max(0, Math.min(maxY, val)) / maxY) * plotH
+
+          const histPath = series.history
+            .map((pt, i) => {
+              const val = isDrain ? pt.drain : pt.remaining
+              return (i === 0 ? "M" : "L") + xOf(pt.step).toFixed(1) + " " + yOf(val).toFixed(1)
+            })
+            .join(" ")
+
+          const lastHist = series.history[series.history.length - 1]
+          const areaPath =
+            histPath +
+            " L" +
+            xOf(lastHist.step).toFixed(1) +
+            " " +
+            (padT + plotH).toFixed(1) +
+            " L" +
+            xOf(0).toFixed(1) +
+            " " +
+            (padT + plotH).toFixed(1) +
+            " Z"
+
+          const projPath = series.projected
+            .map((pt, i) => {
+              const val = isDrain ? pt.drain : pt.remaining
+              return (i === 0 ? "M" : "L") + xOf(pt.step).toFixed(1) + " " + yOf(val).toFixed(1)
+            })
+            .join(" ")
+
+          const nowX = xOf(NOW_STEP).toFixed(1)
+          const nowVal = isDrain ? lastHist.drain : lastHist.remaining
+          const nowY = yOf(nowVal).toFixed(1)
+
+          const fmtAxisY = (val) => {
+            if (isDrain) {
+              return provider.unit === "$" ? "$" + val.toFixed(1) : val.toFixed(1) + "%"
+            }
+            return provider.unit === "$" ? "$" + Math.round(val) : Math.round(val) + "%"
+          }
+
+          const yTicks = [0, maxY / 2, maxY]
+          let gridHtml = ""
+          yTicks.forEach((v) => {
+            const y = yOf(v).toFixed(1)
+            gridHtml +=
+              '<line x1="' +
+              padL +
+              '" y1="' +
+              y +
+              '" x2="' +
+              (W - padR) +
+              '" y2="' +
+              y +
+              '" stroke="var(--grid-line)" stroke-width="1"/>'
+            gridHtml +=
+              '<text x="' +
+              (padL - 8) +
+              '" y="' +
+              (Number(y) + 4) +
+              '" text-anchor="end" fill="var(--text-muted)" font-family="var(--font-mono)" font-size="10.5">' +
+              fmtAxisY(v) +
+              "</text>"
+          })
+
+          const tickStride = W < 440 ? 3 : W < 660 ? 2 : 1
+          let xTicksHtml = ""
+          DATES.forEach((label, idx) => {
+            const show =
+              W < 440
+                ? [0, NOW_IDX, 9, DATES.length - 1].includes(idx)
+                : idx === 0 ||
+                  idx === DATES.length - 1 ||
+                  idx === NOW_IDX ||
+                  (idx % tickStride === 0 && Math.abs(idx - NOW_IDX) >= tickStride)
+            if (!show) return
+            const x = xOf(idx * POINTS_PER_DAY).toFixed(1)
+            const isNowDay = idx === NOW_IDX
+            xTicksHtml +=
+              '<text x="' +
+              x +
+              '" y="' +
+              (H - 6) +
+              '" text-anchor="middle" fill="' +
+              (isNowDay ? "var(--text)" : "var(--text-muted)") +
+              '" font-family="var(--font-sans)" font-size="10.5" font-weight="' +
+              (isNowDay ? "600" : "400") +
+              '">' +
+              label +
+              "</text>"
+          })
+
+          const gradId = "grad-" + provider.id
+
+          return (
+            '<svg class="chart-svg" viewBox="0 0 ' +
+            W +
+            " " +
+            H +
+            '" data-w="' +
+            W +
+            '" data-h="' +
+            H +
+            '" data-padl="' +
+            padL +
+            '" data-provider="' +
+            provider.id +
+            '">' +
+            "<defs>" +
+            '<linearGradient id="' +
+            gradId +
+            '" x1="0" y1="0" x2="0" y2="1">' +
+            '<stop offset="0%" stop-color="' +
+            provider.colorVar +
+            '" stop-opacity="0.18"/>' +
+            '<stop offset="100%" stop-color="' +
+            provider.colorVar +
+            '" stop-opacity="0.01"/>' +
+            "</linearGradient>" +
+            "</defs>" +
+            gridHtml +
+            xTicksHtml +
+            '<path d="' +
+            areaPath +
+            '" fill="url(#' +
+            gradId +
+            ')"/>' +
+            '<path d="' +
+            histPath +
+            '" fill="none" stroke="' +
+            provider.colorVar +
+            '" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>' +
+            '<path d="' +
+            projPath +
+            '" fill="none" stroke="' +
+            provider.colorVar +
+            '" stroke-width="1.9" stroke-dasharray="5 4" stroke-opacity="0.82" stroke-linejoin="round" stroke-linecap="round"/>' +
+            '<line x1="' +
+            nowX +
+            '" y1="' +
+            (padT - 4) +
+            '" x2="' +
+            nowX +
+            '" y2="' +
+            (padT + plotH) +
+            '" stroke="var(--now-line)" stroke-width="1" stroke-dasharray="2 2"/>' +
+            '<text x="' +
+            nowX +
+            '" y="12" text-anchor="middle" fill="var(--text-secondary)" font-family="var(--font-sans)" font-size="10.5" font-weight="600">Now</text>' +
+            '<circle cx="' +
+            nowX +
+            '" cy="' +
+            nowY +
+            '" r="3.6" fill="var(--bg-card)" stroke="' +
+            provider.colorVar +
+            '" stroke-width="2.2"/>' +
+            '<line class="hover-line" x1="0" y1="' +
+            padT +
+            '" x2="0" y2="' +
+            (padT + plotH) +
+            '" stroke="var(--text-muted)" stroke-width="1" opacity="0"/>' +
+            '<circle class="hover-dot" cx="0" cy="0" r="4.2" fill="' +
+            provider.colorVar +
+            '" stroke="var(--bg-card)" stroke-width="2" opacity="0"/>' +
+            '<rect class="hover-capture" x="' +
+            padL +
+            '" y="' +
+            padT +
+            '" width="' +
+            plotW +
+            '" height="' +
+            plotH +
+            '" fill="transparent" style="cursor:crosshair;"/>' +
+            "</svg>"
+          )
+        }
+
+        function attachChartInteraction(cardEl, provider, series) {
+          const wrap = cardEl.querySelector(".chart-wrap")
+          const svg = wrap.querySelector(".chart-svg")
+          const capture = svg.querySelector(".hover-capture")
+          const hoverLine = svg.querySelector(".hover-line")
+          const hoverDot = svg.querySelector(".hover-dot")
+          const tooltip = wrap.querySelector(".chart-tooltip")
+
+          const W = Number(svg.dataset.w) || 880
+          const H = Number(svg.dataset.h) || 174
+          const padL = Number(svg.dataset.padl) || 52
+          const padR = 19
+          const padT = 22
+          const padB = 26
+          const plotW = W - padL - padR
+          const plotH = H - padT - padB
+          const isDrain = state.metric === "drain"
+          const allPts = series.history.concat(series.projected.slice(1))
+          const maxY = isDrain
+            ? Math.ceil(Math.max(...allPts.map((d) => d.drain), 0.5) * 1.35 * 2) / 2
+            : Math.max(series.cap, provider.kind === "cli" ? 100 : 50)
+
+          function updateAtClientX(clientX) {
+            const rect = svg.getBoundingClientRect()
+            const relX = ((clientX - rect.left) / rect.width) * W
+            const clamped = Math.max(padL, Math.min(W - padR, relX))
+            const frac = (clamped - padL) / plotW
+            const step = Math.round(frac * MAX_STEP)
+            const pt = allPts[Math.min(allPts.length - 1, Math.max(0, step))]
+            const val = isDrain ? pt.drain : pt.remaining
+            const cx = padL + (pt.step / MAX_STEP) * plotW
+            const cy = padT + plotH - (Math.max(0, Math.min(maxY, val)) / maxY) * plotH
+
+            hoverLine.setAttribute("x1", cx.toFixed(1))
+            hoverLine.setAttribute("x2", cx.toFixed(1))
+            hoverLine.setAttribute("opacity", "0.7")
+            hoverDot.setAttribute("cx", cx.toFixed(1))
+            hoverDot.setAttribute("cy", cy.toFixed(1))
+            hoverDot.setAttribute("opacity", "1")
+
+            const phase = pt.step <= NOW_STEP ? "Recorded" : "Projected"
+            const valText = isDrain ? formatBurn(provider, val) : formatMetricValue(provider, val)
+            const eventText = series.events[pt.step] || ""
+
+            tooltip.innerHTML =
+              '<div class="tooltip-head"><span>' +
+              stepToDateText(pt.step) +
+              "</span><span>" +
+              phase +
+              "</span></div>" +
+              '<div class="tooltip-val">' +
+              valText +
+              (isDrain ? " burn" : " remaining") +
+              "</div>" +
+              (eventText ? '<div class="tooltip-event">' + eventText + "</div>" : "")
+
+            tooltip.classList.add("visible")
+            const pxX = (cx / W) * rect.width
+            const tipW = tooltip.offsetWidth || 150
+            const left = Math.max(8, Math.min(rect.width - tipW - 8, pxX - tipW / 2))
+            tooltip.style.left = left + "px"
+          }
+
+          function hide() {
+            hoverLine.setAttribute("opacity", "0")
+            hoverDot.setAttribute("opacity", "0")
+            tooltip.classList.remove("visible")
+          }
+
+          capture.addEventListener("pointermove", (e) => updateAtClientX(e.clientX))
+          capture.addEventListener("pointerdown", (e) => updateAtClientX(e.clientX))
+          capture.addEventListener("pointerleave", hide)
+        }
+
+        function renderCards() {
+          const stack = document.getElementById("cardsStack")
+          const visible =
+            state.filterProvider === "all"
+              ? state.providers
+              : state.providers.filter((p) => p.id === state.filterProvider)
+
+          stack.innerHTML = ""
+
+          visible.forEach((provider) => {
+            const stats = computeProviderStats(provider)
+            const series = buildSeries(provider, stats)
+            const model = getModelObj(provider)
+            const expanded = Boolean(state.expandedCards[provider.id])
+            const isDrain = state.metric === "drain"
+
+            const card = document.createElement("article")
+            card.className = "provider-card" + (expanded ? " expanded" : "")
+
+            const modeBadge =
+              provider.kind === "cli"
+                ? '<span class="mode-tag cli"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 4 3-4 3M13 15h5"/></svg>Official CLI</span>'
+                : '<span class="mode-tag api"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5M9 8V2M15 8V2M18 8v5a6 6 0 0 1-12 0V8Z"/></svg>API</span>'
+
+            const countNoun =
+              provider.kind === "cli"
+                ? provider.accounts.length === 1
+                  ? "CLI profile"
+                  : "CLI profiles"
+                : provider.accounts.length === 1
+                  ? "endpoint"
+                  : "endpoints"
+
+            const heroMain = isDrain
+              ? formatBurn(provider, stats.burnRate)
+              : formatMetricValue(provider, stats.remaining)
+
+            const heroDenom = isDrain
+              ? "last " + state.window + ", " + stats.activeCount + " active"
+              : formatCap(provider, stats.totalCap)
+
+            const rightLabel = isDrain ? "Pool remaining" : "Burn, last " + state.window
+            const rightVal = isDrain
+              ? formatMetricValue(provider, stats.remaining)
+              : formatBurn(provider, stats.burnRate)
+
+            const projectedMin = Math.min(...series.projected.map((pt) => pt.remaining))
+            const depletesEarly =
+              stats.activeCount > 0 && projectedMin <= stats.totalCap * 0.05 && state.usageMult > 0
+            const statusPillText =
+              stats.activeCount === 0
+                ? "All routes paused"
+                : depletesEarly
+                  ? "Depletes before reset"
+                  : provider.nextResetText
+            const statusPillStyle = depletesEarly
+              ? ' style="background:var(--status-warn-bg); color:var(--status-warn); font-weight:600;"'
+              : ""
+
+            const modelOptions = provider.models
+              .map((m) => {
+                const sel = m.id === model.id ? " selected" : ""
+                return '<option value="' + m.id + '"' + sel + ">" + m.label + "</option>"
+              })
+              .join("")
+
+            const miniDots = provider.accounts
+              .map((a) => {
+                const pct = a.cap ? a.remaining / a.cap : 0
+                const col = !a.enabled
+                  ? "var(--status-off)"
+                  : pct < 0.25
+                    ? "var(--status-warn)"
+                    : "var(--status-ok)"
+                return (
+                  '<span class="mini-dot" style="background:' +
+                  col +
+                  '" title="' +
+                  escaped(a.label) +
+                  '"></span>'
+                )
+              })
+              .join("")
+
+            const accountRowsHtml = provider.accounts
+              .map((a) => {
+                const pct = a.cap ? Math.round((a.remaining / a.cap) * 100) : 0
+                const valDisplay = provider.unit === "$" ? "$" + a.remaining.toFixed(2) : a.remaining + "%"
+                const subText =
+                  provider.kind === "cli"
+                    ? maskEmail(a.email, "cli") + "  " + a.tier
+                    : maskEmail(a.email, "api") + (a.keyHint ? "  " + a.keyHint : "")
+
+                return (
+                  '<div class="account-row' +
+                  (a.enabled ? "" : " paused") +
+                  '">' +
+                  '<div class="account-main">' +
+                  '<div class="account-label">' +
+                  escaped(a.label) +
+                  "</div>" +
+                  '<div class="account-sub">' +
+                  escaped(subText) +
+                  "</div>" +
+                  "</div>" +
+                  '<div class="meter-wrap">' +
+                  '<div class="meter-track"><div class="meter-fill" style="width:' +
+                  pct +
+                  "%; background:" +
+                  provider.colorVar +
+                  '"></div></div>' +
+                  '<span class="meter-num tabular">' +
+                  valDisplay +
+                  "</span>" +
+                  "</div>" +
+                  '<div class="account-reset">' +
+                  a.reset +
+                  "</div>" +
+                  '<div class="account-toggle-cell">' +
+                  '<button class="switch' +
+                  (a.enabled ? " on" : "") +
+                  '" data-toggle-provider="' +
+                  provider.id +
+                  '" data-toggle-account="' +
+                  a.id +
+                  '" role="switch" aria-checked="' +
+                  a.enabled +
+                  '" aria-label="Toggle ' +
+                  escaped(a.label) +
+                  '"></button>' +
+                  "</div>" +
+                  "</div>"
+                )
+              })
+              .join("")
+
+            card.innerHTML =
+              '<div class="card-body">' +
+              '<div class="card-top">' +
+              '<div class="card-id">' +
+              '<span class="provider-badge-icon">' +
+              PROVIDER_ICONS[provider.id] +
+              "</span>" +
+              '<span class="provider-name">' +
+              provider.name +
+              "</span>" +
+              modeBadge +
+              '<span class="card-subcount tabular">' +
+              stats.activeCount +
+              " of " +
+              stats.totalCount +
+              " " +
+              countNoun +
+              "</span>" +
+              "</div>" +
+              '<div class="card-top-right">' +
+              '<select class="select-pill model-select" data-provider="' +
+              provider.id +
+              '" aria-label="Filter model for ' +
+              provider.name +
+              '">' +
+              modelOptions +
+              "</select>" +
+              "</div>" +
+              "</div>" +
+              '<div class="card-metrics">' +
+              '<div class="hero-stat">' +
+              '<span class="hero-value tabular">' +
+              heroMain +
+              "</span>" +
+              '<span class="hero-denom tabular">' +
+              heroDenom +
+              "</span>" +
+              '<span class="hero-note"' +
+              statusPillStyle +
+              ">" +
+              statusPillText +
+              "</span>" +
+              "</div>" +
+              '<div class="burn-block">' +
+              '<div class="burn-label">' +
+              rightLabel +
+              "</div>" +
+              '<div class="burn-value tabular">' +
+              rightVal +
+              "</div>" +
+              "</div>" +
+              "</div>" +
+              '<div class="chart-wrap">' +
+              buildChartSVG(provider, series) +
+              '<div class="chart-tooltip"></div>' +
+              "</div>" +
+              "</div>" +
+              '<div class="card-footer">' +
+              '<button class="expand-trigger" data-expand="' +
+              provider.id +
+              '" aria-expanded="' +
+              expanded +
+              '">' +
+              '<svg class="expand-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>' +
+              "<span>" +
+              (expanded ? "Hide " : "Inspect ") +
+              provider.accounts.length +
+              " " +
+              countNoun +
+              "</span>" +
+              '<span class="mini-dots">' +
+              miniDots +
+              "</span>" +
+              "</button>" +
+              '<span class="footer-transport">' +
+              provider.transportLabel +
+              "</span>" +
+              "</div>" +
+              '<div class="accounts-panel">' +
+              accountRowsHtml +
+              "</div>"
+
+            stack.appendChild(card)
+
+            // Events
+            attachChartInteraction(card, provider, series)
+
+            card.querySelector(".model-select").addEventListener("change", (e) => {
+              state.selectedModel[provider.id] = e.target.value
+              renderCards()
+            })
+
+            card.querySelector(".expand-trigger").addEventListener("click", () => {
+              state.expandedCards[provider.id] = !state.expandedCards[provider.id]
+              renderCards()
+            })
+
+            card.querySelectorAll(".switch").forEach((sw) => {
+              sw.addEventListener("click", () => {
+                const acc = provider.accounts.find((a) => a.id === sw.dataset.toggleAccount)
+                if (!acc) return
+                acc.enabled = !acc.enabled
+                renderSummaryCounts()
+                renderCards()
+                renderRouting()
+                showToast(acc.label + (acc.enabled ? " enabled" : " paused"))
+              })
+            })
+          })
+        }
+
+        function renderProvidersDir() {
+          const cliGrid = document.getElementById("cliDirGrid")
+          const apiGrid = document.getElementById("apiDirGrid")
+          cliGrid.innerHTML = ""
+          apiGrid.innerHTML = ""
+
+          state.providers.forEach((p) => {
+            const stats = computeProviderStats(p)
+            const card = document.createElement("div")
+            card.className = "dir-card"
+            const isCli = p.kind === "cli"
+
+            card.innerHTML =
+              '<div class="dir-card-head">' +
+              '<div class="card-id">' +
+              '<span class="provider-badge-icon">' +
+              PROVIDER_ICONS[p.id] +
+              "</span>" +
+              '<span class="provider-name" style="font-size:14.5px;">' +
+              p.name +
+              "</span>" +
+              "</div>" +
+              '<span class="status-chip ok">' +
+              p.health +
+              "</span>" +
+              "</div>" +
+              '<div class="dir-kv">' +
+              '<span class="dir-k">' +
+              (isCli ? "Binary" : "Endpoint") +
+              "</span>" +
+              '<span class="dir-v">' +
+              p.binaryPath +
+              "</span>" +
+              '<span class="dir-k">' +
+              (isCli ? "Version" : "Protocol") +
+              "</span>" +
+              '<span class="dir-v">' +
+              p.version +
+              "</span>" +
+              '<span class="dir-k">Auth</span>' +
+              '<span class="dir-v">' +
+              (isCli ? "Official CLI only" : p.authCmd) +
+              "</span>" +
+              '<span class="dir-k">Active pool</span>' +
+              '<span class="dir-v tabular">' +
+              stats.activeCount +
+              " of " +
+              stats.totalCount +
+              ", " +
+              formatMetricValue(p, stats.remaining) +
+              "</span>" +
+              "</div>" +
+              '<div class="dir-actions">' +
+              '<span class="page-meta tabular">Latency ' +
+              p.latencyMs +
+              " ms</span>" +
+              '<button class="btn" data-ping="' +
+              p.id +
+              '" style="height:28px; font-size:12px;">' +
+              (isCli ? "Check CLI" : "Ping API") +
+              "</button>" +
+              "</div>"
+
+            card.querySelector("[data-ping]").addEventListener("click", (btn) => {
+              const target = btn.currentTarget
+              target.disabled = true
+              target.textContent = "Checking..."
+              setTimeout(() => {
+                p.latencyMs = Math.max(24, p.latencyMs + Math.round((Math.random() - 0.5) * 18))
+                renderProvidersDir()
+                showToast(p.name + " responded in " + p.latencyMs + " ms")
+              }, 320)
+            })
+
+            ;(isCli ? cliGrid : apiGrid).appendChild(card)
+          })
+        }
+
+        function renderRouting() {
+          const list = document.getElementById("priorityList")
+          const select = document.getElementById("simAlias")
+          const account = document.getElementById("simPolicy")
+          const previous = account.value
+          list.replaceChildren()
+          for (const p of state.providers) {
+            const item = document.createElement("button")
+            item.className = "priority-item"
+            item.style.textAlign = "left"
+            item.innerHTML =
+              '<span class="provider-badge-icon">' +
+              PROVIDER_ICONS[p.id] +
+              "</span>" +
+              '<span class="priority-info">' +
+              p.name +
+              "</span>" +
+              '<span class="account-sub">' +
+              p.accounts.filter((a) => a.enabled).length +
+              " active</span>"
+            item.addEventListener("click", () => {
+              select.value = p.id
+              renderRouting()
+            })
+            item.setAttribute("aria-pressed", select.value === p.id)
+            list.appendChild(item)
+          }
+          const enabled = getProvider(select.value).accounts.filter((a) => a.enabled)
+          account.replaceChildren(...enabled.map((a) => new Option(a.label, a.id)))
+          if (enabled.some((a) => a.id === previous)) account.value = previous
+          runRouteSimulation()
+        }
+
+        function runRouteSimulation() {
+          const p = getProvider(document.getElementById("simAlias").value)
+          const account = p.accounts.find((a) => a.id === document.getElementById("simPolicy").value)
+          const out = document.getElementById("simOutput")
+          out.textContent = account
+            ? p.name + " · " + account.label + " · " + (p.kind === "cli" ? "Official CLI only" : "Direct API")
+            : "Enable an account for this provider in Quotas."
+        }
+
+        function renderLogs() {
+          const tbody = document.getElementById("logsTbody")
+          const provFilter = document.getElementById("logProviderFilter").value
+          const statusFilter = document.getElementById("logStatusFilter").value
+
+          const rows = state.logs.filter((l) => {
+            if (provFilter !== "all" && l.providerId !== provFilter) return false
+            if (statusFilter !== "all" && l.status !== statusFilter) return false
+            return true
+          })
+
+          tbody.innerHTML = ""
+          rows.forEach((log) => {
+            const p = getProvider(log.providerId)
+            const tr = document.createElement("tr")
+            tr.className = "log-row"
+            const statusChip =
+              log.status === "200"
+                ? '<span class="status-chip ok">200 OK</span>'
+                : '<span class="status-chip warn">503</span>'
+
+            tr.innerHTML =
+              '<td class="tabular" style="font-family:var(--font-mono); font-size:12px; color:var(--text-muted);">' +
+              log.time +
+              "</td>" +
+              '<td><span style="display:inline-flex; align-items:center; gap:7px;"><span class="pill-dot" style="background:' +
+              p.colorVar +
+              '"></span>' +
+              p.name +
+              "</span></td>" +
+              '<td><span class="mode-tag ' +
+              (p.kind === "cli" ? "cli" : "api") +
+              '">' +
+              log.access +
+              "</span></td>" +
+              '<td style="font-family:var(--font-mono); font-size:12px;">' +
+              log.model +
+              "</td>" +
+              '<td class="tabular" style="font-family:var(--font-mono); font-size:12px; color:var(--text-secondary);">' +
+              log.tokens +
+              "</td>" +
+              '<td class="tabular" style="font-family:var(--font-mono); font-size:12px;">' +
+              log.latency +
+              "</td>" +
+              "<td>" +
+              statusChip +
+              "</td>"
+
+            tr.addEventListener("click", () => {
+              state.expandedLogId = state.expandedLogId === log.id ? null : log.id
+              renderLogs()
+            })
+
+            tbody.appendChild(tr)
+
+            if (state.expandedLogId === log.id) {
+              const detail = document.createElement("tr")
+              detail.className = "log-detail-row"
+              detail.innerHTML = '<td colspan="7"><strong>Routing note.</strong> ' + log.reason + "</td>"
+              tbody.appendChild(detail)
+            }
+          })
+        }
+
+        /* Navigation & global controls */
+        function switchView(viewName) {
+          state.view = viewName
+          document.querySelectorAll(".view-section").forEach((sec) => {
+            sec.classList.toggle("active", sec.id === "view-" + viewName)
+          })
+          document.querySelectorAll(".nav-item").forEach((btn) => {
+            btn.classList.toggle("active", btn.dataset.view === viewName)
+          })
+          closeMobileDrawer()
+          if (viewName === "quotas") renderCards()
+          if (viewName === "providers") renderProvidersDir()
+          if (viewName === "routing") renderRouting()
+          if (viewName === "logs") renderLogs()
+        }
+
+        document.querySelectorAll(".nav-item").forEach((btn) => {
+          btn.addEventListener("click", () => switchView(btn.dataset.view))
+        })
+
+        document.getElementById("collapseBtn").addEventListener("click", () => {
+          const shell = document.getElementById("appShell")
+          const collapsed = shell.classList.toggle("collapsed")
+          const btn = document.getElementById("collapseBtn")
+          btn.title = collapsed ? "Expand sidebar" : "Collapse sidebar"
+          btn.querySelector("svg").style.transform = collapsed ? "rotate(180deg)" : ""
+          setTimeout(() => {
+            if (state.view === "quotas") renderCards()
+          }, 200)
+        })
+
+        let resizeTimer = null
+        window.addEventListener("resize", () => {
+          clearTimeout(resizeTimer)
+          resizeTimer = setTimeout(() => {
+            if (state.view === "quotas") renderCards()
+          }, 120)
+        })
+
+        function closeMobileDrawer() {
+          document.getElementById("sidebar").classList.remove("mobile-open")
+          document.getElementById("drawerBackdrop").classList.remove("open")
+        }
+
+        document.getElementById("mobileMenuBtn").addEventListener("click", () => {
+          document.getElementById("sidebar").classList.add("mobile-open")
+          document.getElementById("drawerBackdrop").classList.add("open")
+        })
+
+        document.getElementById("drawerBackdrop").addEventListener("click", closeMobileDrawer)
+
+        document.getElementById("copyProxyBtn").addEventListener("click", () => {
+          const value = "http://127.0.0.1:8317"
+          ;(navigator.clipboard?.writeText(value) ?? Promise.reject()).then(
+            () => showToast("Copied " + value),
+            () => showToast("Copy manually: " + value),
+          )
+        })
+
+        document.getElementById("themeToggleBtn").addEventListener("click", () => {
+          state.theme = state.theme === "light" ? "dark" : "light"
+          document.documentElement.setAttribute("data-theme", state.theme === "dark" ? "dark" : "")
+          document.getElementById("themeText").textContent =
+            state.theme === "light" ? "Dark theme" : "Light theme"
+          document.getElementById("themeIcon").innerHTML =
+            state.theme === "light"
+              ? '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>'
+              : '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>'
+        })
+
+        document.getElementById("toggleEmailsBtn").addEventListener("click", (e) => {
+          state.showEmails = !state.showEmails
+          const btn = e.currentTarget
+          btn.classList.toggle("active-toggle", state.showEmails)
+          btn.setAttribute("aria-pressed", String(state.showEmails))
+          document.getElementById("toggleEmailsLabel").textContent = state.showEmails
+            ? "Hide emails"
+            : "Show emails"
+          renderCards()
+        })
+
+        function triggerRefresh(btn) {
+          btn.classList.add("spin")
+          setTimeout(() => {
+            state.providers.forEach((p) => {
+              Object.keys(p.burnByWindow).forEach((k) => {
+                const delta = (Math.random() - 0.5) * 0.14
+                p.burnByWindow[k] = Number(Math.max(0.2, p.burnByWindow[k] + delta).toFixed(2))
+              })
+            })
+            const now = new Date()
+            const stamp =
+              String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0")
+            document.getElementById("updatedStamp").textContent = "Synced " + stamp
+            btn.classList.remove("spin")
+            renderCards()
+            showToast("Quota snapshots updated")
+          }, 360)
+        }
+
+        document
+          .getElementById("refreshBtn")
+          .addEventListener("click", (e) => triggerRefresh(e.currentTarget))
+        document
+          .getElementById("mobileRefreshBtn")
+          .addEventListener("click", (e) => triggerRefresh(e.currentTarget))
+
+        document.querySelectorAll("[data-metric]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.metric = btn.dataset.metric
+            document.querySelectorAll("[data-metric]").forEach((b) => b.classList.toggle("active", b === btn))
+            renderCards()
+          })
+        })
+
+        document.querySelectorAll("[data-window]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.window = btn.dataset.window
+            document.querySelectorAll("[data-window]").forEach((b) => b.classList.toggle("active", b === btn))
+            renderCards()
+          })
+        })
+
+        document.getElementById("usageSelect").addEventListener("change", (e) => {
+          state.usageMult = Number(e.target.value)
+          renderCards()
+        })
+
+        document.getElementById("checkAllBtn").addEventListener("click", () => {
+          state.providers.forEach((p) => {
+            p.latencyMs = Math.max(25, p.latencyMs + Math.round((Math.random() - 0.5) * 14))
+          })
+          renderProvidersDir()
+          showToast("Checked all 5 providers")
+        })
+
+        document.getElementById("runSimBtn").addEventListener("click", () => {
+          runRouteSimulation()
+          const account = document.getElementById("simPolicy").selectedOptions[0]
+          showToast(account ? account.text + " is available in this preview" : "No active account")
+        })
+        document.getElementById("simAlias").addEventListener("change", renderRouting)
+        document.getElementById("simPolicy").addEventListener("change", runRouteSimulation)
+        document.getElementById("logProviderFilter").addEventListener("change", renderLogs)
+        document.getElementById("logStatusFilter").addEventListener("change", renderLogs)
+
+        /* Add Route Modal */
+        const addModal = document.getElementById("addModal")
+        const cliCmdMap = {
+          claude: "claude auth login",
+          codex: "codex login",
+          antigravity: "agy",
+        }
+
+        function setAddKind(kind) {
+          state.addKind = kind
+          document
+            .querySelectorAll("[data-add-kind]")
+            .forEach((b) => b.classList.toggle("active", b.dataset.addKind === kind))
+          document.getElementById("addCliFields").style.display = kind === "cli" ? "flex" : "none"
+          document.getElementById("addApiFields").style.display = kind === "api" ? "flex" : "none"
+          document.getElementById("cliProfileLabel").required = kind === "cli"
+          document.getElementById("cliProfileEmail").required = kind === "cli"
+          document.getElementById("apiEndpointLabel").required = kind === "api"
+          document.getElementById("apiBaseUrl").required = kind === "api"
+        }
+
+        function openAddModal() {
+          setAddKind("cli")
+          addModal.classList.add("open")
+        }
+
+        function closeAddModal() {
+          addModal.classList.remove("open")
+          document.getElementById("addRouteForm").reset()
+          document.getElementById("cliAuthCmd").textContent = cliCmdMap.claude
+        }
+
+        document.getElementById("openAddModalBtn").addEventListener("click", openAddModal)
+        document.getElementById("providersAddBtn").addEventListener("click", openAddModal)
+        document.getElementById("closeModalBtn").addEventListener("click", closeAddModal)
+        document.getElementById("cancelModalBtn").addEventListener("click", closeAddModal)
+        addModal.addEventListener("click", (e) => {
+          if (e.target === addModal) closeAddModal()
+        })
+
+        document.addEventListener("keydown", (e) => {
+          if (e.key === "Escape") {
+            closeAddModal()
+            closeMobileDrawer()
+          }
+        })
+
+        document.querySelectorAll("[data-add-kind]").forEach((btn) => {
+          btn.addEventListener("click", () => setAddKind(btn.dataset.addKind))
+        })
+
+        document.getElementById("cliProviderSelect").addEventListener("change", (e) => {
+          document.getElementById("cliAuthCmd").textContent = cliCmdMap[e.target.value]
+        })
+
+        document.getElementById("copyCmdBtn").addEventListener("click", () => {
+          const cmd = document.getElementById("cliAuthCmd").textContent
+          const value = cmd
+          ;(navigator.clipboard?.writeText(value) ?? Promise.reject()).then(
+            () => showToast("Copied " + value),
+            () => showToast("Copy manually: " + value),
+          )
+        })
+
+        document.getElementById("addRouteForm").addEventListener("submit", (e) => {
+          e.preventDefault()
+          if (state.addKind === "cli") {
+            const pid = document.getElementById("cliProviderSelect").value
+            const label = document.getElementById("cliProfileLabel").value.trim()
+            const email = document.getElementById("cliProfileEmail").value.trim()
+            const provider = getProvider(pid)
+            provider.accounts.push({
+              id: pid + "-" + Date.now(),
+              label: label || "New CLI profile",
+              email: email || "user@studio.dev",
+              tier: "CLI session",
+              cap: 100,
+              remaining: 100,
+              reset: "Resets in 5h 00m",
+              enabled: true,
+            })
+            state.expandedCards[pid] = true
+            showToast("Added " + provider.name + " CLI profile")
+          } else {
+            const pid = document.getElementById("apiProviderSelect").value
+            const label = document.getElementById("apiEndpointLabel").value.trim()
+            const url = document.getElementById("apiBaseUrl").value.trim()
+            const budget = Math.max(10, Number(document.getElementById("apiBudget").value) || 100)
+            const provider = getProvider(pid)
+            provider.accounts.push({
+              id: pid + "-" + Date.now(),
+              label: label || "Custom endpoint",
+              email: url || "https://api.example.com/v1",
+              keyHint: "sk-...new",
+              tier: "Custom",
+              cap: budget,
+              remaining: budget,
+              reset: "Monthly cap Jan 1",
+              enabled: true,
+            })
+            provider.transportLabel =
+              (pid === "openai" ? "OpenAI" : "Anthropic") +
+              " wire protocol, " +
+              provider.accounts.length +
+              " endpoints"
+            state.expandedCards[pid] = true
+            showToast("Added " + provider.name + " endpoint")
+          }
+
+          closeAddModal()
+          renderSummaryCounts()
+          renderFilterStrip()
+          renderCards()
+          renderProvidersDir()
+          renderRouting()
+        })
+
+        /* Initial render */
+        renderSummaryCounts()
+        renderFilterStrip()
+        renderCards()
+        renderProvidersDir()
+        renderRouting()
+        renderLogs()
+      })()
+    </script>
+  </body>
+</html>
