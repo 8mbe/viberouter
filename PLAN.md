@@ -1,5 +1,7 @@
 # VibeRouter implementation plan
 
+**Current build** uses Rust with Axum and reqwest, React, and a local JSON configuration file. Compatible API requests stream through the server. Official CLI profiles are selected at launch. Quota readings are entered manually. The sections below include future work.
+
 **For Codex, Claude Code and Antigravity, the account is the only routing choice.** Users keep working in the vendor's official CLI. The proxy preserves the provider, model, method, path, query, request body, tool calls and response stream. It never converts an official request to a prompt or runs a second agent.
 
 OpenAI-compatible and Anthropic-compatible clients get separate HTTP routes. A generic API client cannot select an official account by changing a model name or user-agent string.

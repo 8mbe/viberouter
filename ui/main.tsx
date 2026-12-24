@@ -1,0 +1,660 @@
+import React, { useEffect, useState } from "react"
+import { createRoot } from "react-dom/client"
+import {
+  Gauge,
+  Server,
+  Logs,
+  Sun,
+  Moon,
+  Plus,
+  ChevronLeft,
+  ChevronRight,
+  Menu,
+  X,
+  Trash2,
+  Clock3,
+} from "lucide-react"
+import claude from "@lobehub/icons-static-svg/icons/claude-color.svg"
+import codex from "@lobehub/icons-static-svg/icons/codex-color.svg"
+import agy from "@lobehub/icons-static-svg/icons/antigravity-color.svg"
+import openai from "@lobehub/icons-static-svg/icons/openai.svg"
+import anthropic from "@lobehub/icons-static-svg/icons/anthropic.svg"
+import { timeline, hour, type Reading } from "./quota"
+import "./main.css"
+
+const brands = { claude, codex, agy, openai, anthropic }
+const names = {
+  claude: "Claude Code",
+  codex: "Codex",
+  agy: "Antigravity",
+  openai: "OpenAI",
+  anthropic: "Anthropic",
+}
+type Provider = keyof typeof names
+const providers = Object.keys(names) as Provider[]
+const official = (p: Provider) => providers.indexOf(p) < 3
+type Connection = {
+  id: string
+  label: string
+  provider: Provider
+  url: string
+  active: boolean
+  readings: Reading[]
+}
+type Snapshot = {
+  installed: string[]
+  connections: Connection[]
+  relay: boolean
+  logs: { time: number; provider: Provider; status: number; path: string; ms: number }[]
+}
+function Icon({ p }: { p: Provider }) {
+  return <img width="22" height="22" className={official(p) ? "" : "mono"} src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(brands[p])}`} alt="" />
+}
+const time = (t: number) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+const when = (t: number) =>
+  new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
+function Graph({ account }: { account: Connection }) {
+  const last = account.readings.at(-1)!
+  const { observed, forecast } = timeline(account.readings)
+  const start = last.time - 24 * hour,
+    end = last.time + 48 * hour
+  const x = (t: number) => (100 * (t - start)) / (end - start)
+  const path = (points: typeof observed) =>
+    points.map(({ time, left }, i) => (i ? "L" : "M") + x(time) + " " + (100 - left)).join(" ")
+  const [hover, setHover] = useState<number>()
+  const point =
+    hover === undefined
+      ? null
+      : [...observed, ...forecast].reduce((a, b) =>
+          Math.abs(x(a.time) - hover) < Math.abs(x(b.time) - hover) ? a : b,
+        )
+  const empty = forecast.find((p) => p.left === 0)
+  return (
+    <>
+      <div className="limit-heading">
+        <h3>Available quota</h3>
+        <span>
+          5h <b>{last.short}%</b> · resets {when(last.short_reset)}
+        </span>
+        <span>
+          Weekly <b>{last.week}%</b> · resets {when(last.week_reset)}
+        </span>
+      </div>
+      <div className="balance">
+        <strong>{Math.min(last.short, last.week)}%</strong> left{" "}
+        <span className="forecast-note">
+          {Date.now() >= Math.min(last.week_reset, last.short_reset)
+            ? "Reset passed · update reading"
+            : !forecast.length
+              ? "Record another reading to forecast"
+              : empty
+                ? "Estimated limit " + when(empty.time)
+                : "No limit expected in 48h"}
+        </span>
+      </div>
+      <div
+        className="plot"
+        onPointerLeave={() => setHover(undefined)}
+        onPointerMove={(e) => {
+          const r = e.currentTarget.getBoundingClientRect()
+          setHover((100 * (e.clientX - r.left)) / r.width)
+        }}
+      >
+        {[100, 50, 0].map((v) => (
+          <span className="tick" style={{ top: 100 - v + "%" }} key={v}>
+            {v}%
+          </span>
+        ))}
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none">
+          <path d={path(observed)} />
+          <path d={path(forecast)} strokeDasharray="5 4" />
+          <circle cx={x(last.time)} cy={100 - observed.at(-1)!.left} r=".6" />
+        </svg>
+        <div className="marker">Reading</div>
+        {point && (
+          <div className="chart-tooltip visible" style={{ left: Math.min(60, x(point.time)) + "%" }}>
+            {when(point.time)} · {point.left.toFixed(1)}%
+          </div>
+        )}
+      </div>
+      <div className="axis">
+        <span>24h before</span>
+        <span>{time(last.time)}</span>
+        <span>+24h</span>
+        <span>+48h</span>
+      </div>
+    </>
+  )
+}
+const pages = { Quotas: Gauge, Providers: Server, Logs }
+type Page = keyof typeof pages
+type Dialog = { action: "reading" | "add" | "delete"; provider: Provider; id?: string }
+function App() {
+  const [page, setPage] = useState<Page>("Quotas"),
+    [theme, setTheme] = useState(localStorage.theme || "light"),
+    [collapsed, collapse] = useState(false),
+    [mobile, drawer] = useState(false)
+  const [data, setData] = useState<Snapshot>(),
+    [error, setError] = useState(""),
+    [updated, stamp] = useState(0),
+    [filter, filterBy] = useState("all"),
+    [dialog, modal] = useState<Dialog>(),
+    [busy, setBusy] = useState(false),
+    [viewed, view] = useState<Record<string, string>>({})
+  async function request(url: string, body?: object) {
+    const response = await fetch(url, {
+      headers: { "X-VibeRouter": "dashboard", "Content-Type": "application/json" },
+      method: body ? "POST" : "GET",
+      body: body ? JSON.stringify(body) : undefined,
+      cache: "no-store",
+    })
+    if (!response.ok) throw Error(await response.text())
+    return response
+  }
+  async function refresh() {
+    try {
+      const result = await request("/api/state")
+      setData(await result.json())
+      stamp(Date.now())
+      setError("")
+    } catch (e) {
+      setError(String(e))
+    }
+  }
+  async function edit(body: object) {
+    setBusy(true)
+    try {
+      await request("/api/edit", body)
+      modal(undefined)
+      view({})
+      await refresh()
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  useEffect(() => {
+    const poll = () => {
+      if (!document.hidden) refresh()
+    }
+    refresh()
+    const id = setInterval(poll, 15000)
+    document.addEventListener("visibilitychange", poll)
+    return () => {
+      clearInterval(id)
+      document.removeEventListener("visibilitychange", poll)
+    }
+  }, [])
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    localStorage.theme = theme
+  }, [theme])
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        modal(undefined)
+        drawer(false)
+      }
+    }
+    window.addEventListener("keydown", esc)
+    return () => window.removeEventListener("keydown", esc)
+  }, [])
+  function go(next: Page) {
+    setPage(next)
+    filterBy("all")
+    drawer(false)
+    document.body.scrollTop = 0
+  }
+  const list = data?.connections || []
+  const connections = (p: Provider) => list.filter((c) => c.provider === p)
+  const installed = (p: Provider) => data?.installed.includes(p)
+  function add(p: Provider) {
+    setError("")
+    modal({ action: "add", provider: p })
+  }
+  const logo = (
+    <div className="brand-mark">
+      <b className="logo">V</b>
+      <span className="brand-name">VibeRouter</span>
+    </div>
+  )
+  const notice = error && <div role="alert">{error}</div>
+  return (
+    <>
+      <div className="mobile-bar">
+        <button
+          className="menu-btn"
+          aria-label="Menu"
+          onClick={() => {
+            collapse(false)
+            drawer(true)
+          }}
+        >
+          <Menu size={18} />
+        </button>
+        {logo}
+      </div>
+      {mobile && <div className="drawer-backdrop open" onClick={() => drawer(false)} />}
+      <div className={"shell " + (collapsed ? "collapsed" : "")}>
+        <aside className={"sidebar " + (mobile ? "mobile-open" : "")}>
+          <div className="brand-row">
+            {logo}
+            <button className="collapse-btn" aria-label="Toggle sidebar" onClick={() => collapse(!collapsed)}>
+              {collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
+            </button>
+          </div>
+          <div className="nav-section-title">Workspace</div>
+          <nav className="nav-list">
+            {(Object.keys(pages) as Page[]).map((k) => {
+              const I = pages[k]
+              return (
+                <button
+                  key={k}
+                  title={k}
+                  onClick={() => go(k)}
+                  className={"nav-item " + (k === page ? "active" : "")}
+                >
+                  <I />
+                  <span className="nav-label">{k}</span>
+                  <span className="nav-count">
+                    {k === "Logs" ? data?.logs.length : k === "Providers" ? 5 : list.length}
+                  </span>
+                </button>
+              )
+            })}
+          </nav>
+          <div className="sidebar-spacer" />
+          <div className="sidebar-footer">
+            <button
+              className="theme-btn"
+              aria-label="Change theme"
+              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+            >
+              {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+              <span className="theme-text">{theme === "dark" ? "Light" : "Dark"} theme</span>
+            </button>
+          </div>
+        </aside>
+        <main className="main">
+          <header className="page-header">
+            <div className="page-title-group">
+              <h1 className="page-title">
+                {page === "Quotas" ? "Provider quotas" : page === "Logs" ? "Request logs" : page}
+              </h1>
+              <span className="page-meta">
+                {page === "Logs" ? "Compatible API requests" : list.length + " connections"}
+              </span>
+            </div>
+            {page !== "Logs" && (
+              <button className="btn btn-primary" onClick={() => add("claude")}>
+                <Plus />
+                Add connection
+              </button>
+            )}
+          </header>
+          {!dialog && notice}
+          {!data ? (
+            <p>Connecting to VibeRouter…</p>
+          ) : page === "Quotas" ? (
+            <>
+              <div className="filter-strip">
+                {["all" as const, ...providers].map((p: Provider | "all") => (
+                  <button
+                    key={p}
+                    className={"pill " + (filter === p ? "active" : "")}
+                    onClick={() => filterBy(p)}
+                  >
+                    {p === "all" ? (
+                      "All"
+                    ) : (
+                      <>
+                        <Icon p={p} />
+                        {names[p]}
+                      </>
+                    )}
+                    <span className="pill-count">{p === "all" ? list.length : connections(p).length}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="toolbar">
+                <div className="legend">
+                  <span>Usage</span>
+                  <span>Forecast</span>
+                </div>
+                <div className="sync-time">
+                  <Clock3 size={14} />
+                  Checked {time(updated)}
+                </div>
+              </div>
+              <div className="cards-stack">
+                {providers
+                  .filter((p) => filter === "all" || filter === p)
+                  .map((p) => {
+                    const group = connections(p),
+                      c = group.find((c) => c.id === viewed[p]) || group.find((c) => c.active) || group[0]
+                    if (!c && filter === "all") return null
+                    return (
+                      <article
+                        className="provider-card"
+                        key={p}
+                        style={
+                          {
+                            "--tone": "var(--c-" + (p === "agy" ? "antigravity" : p) + ")",
+                          } as React.CSSProperties
+                        }
+                      >
+                        <div className="card-body">
+                          <div className="card-top">
+                            <div className="card-id">
+                              <Icon p={p} />
+                              <span className="provider-name">{names[p]}</span>
+                              <span className={"mode-tag " + (official(p) ? "cli" : "api")}>
+                                {official(p) ? "Official CLI" : "Compatible API"}
+                              </span>
+                            </div>
+                            {group.length > 1 ? (
+                              <select
+                                aria-label="Viewing profile"
+                                className="select-pill"
+                                value={c.id}
+                                onChange={(e) => view({ ...viewed, [p]: e.target.value })}
+                              >
+                                {group.map((a) => (
+                                  <option key={a.id} value={a.id}>
+                                    {a.label}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <span className="page-meta">{c?.label}</span>
+                            )}
+                          </div>
+                          {c?.readings.length ? (
+                            <Graph key={c.id} account={c} />
+                          ) : (
+                            <div className="empty">
+                              <span>
+                                {!c
+                                  ? "No endpoint configured"
+                                  : official(p)
+                                    ? "No readings yet. Enter the limits shown in " + names[p] + "."
+                                    : "Monthly quota unavailable. View requests in Logs."}
+                              </span>
+                              <button
+                                className="btn"
+                                onClick={() =>
+                                  !c
+                                    ? add(p)
+                                    : official(p)
+                                      ? modal({ action: "reading", provider: p, id: c.id })
+                                      : go("Logs")
+                                }
+                              >
+                                {!c ? "Add endpoint" : official(p) ? "Record limits" : "View logs"}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        <footer className="card-footer">
+                          <span>
+                            {official(p) ? (installed(p) ? p + " installed" : "CLI missing") : c?.url}
+                          </span>
+                          {c?.readings.length ? (
+                            <button
+                              className="btn"
+                              onClick={() => modal({ action: "reading", provider: p, id: c.id })}
+                            >
+                              Record limits
+                            </button>
+                          ) : (
+                            <button className="expand-trigger" onClick={() => go("Providers")}>
+                              Manage <ChevronRight size={14} />
+                            </button>
+                          )}
+                        </footer>
+                      </article>
+                    )
+                  })}
+              </div>
+            </>
+          ) : page === "Providers" ? (
+            <>
+              {["Official CLIs", "Compatible APIs"].map((heading, i) => (
+                <section className="connections" key={heading}>
+                  <div className="directory-head connection-grid">
+                    <h2>{heading}</h2>
+                    <span>{i ? "Selected endpoint" : "Next launch"}</span>
+                    <span>{i ? "Protocol" : "Launch command"}</span>
+                  </div>
+                  <div className="directory-list">
+                    {providers
+                      .filter((p) => official(p) === !i)
+                      .map((p) => {
+                        const group = connections(p),
+                          c = group.find((c) => c.active)
+                        return (
+                          <div key={p} className="connection connection-grid">
+                            <div className="connection-id">
+                              <Icon p={p} />
+                              <div>
+                                <div className="connection-name">{names[p]}</div>
+                                <span className="connection-note">
+                                  {i
+                                    ? group.length + " endpoints"
+                                    : installed(p)
+                                      ? "Installed"
+                                      : "CLI missing"}
+                                </span>
+                              </div>
+                            </div>
+                            <div>
+                              {p === "agy" ? (
+                                <span>Managed by agy</span>
+                              ) : (
+                                <select
+                                  className="select-pill"
+                                  aria-label={names[p]}
+                                  disabled={busy}
+                                  value={c?.id || ""}
+                                  onChange={(e) =>
+                                    e.target.value === "add"
+                                      ? add(p)
+                                      : edit({ action: "select", id: e.target.value })
+                                  }
+                                >
+                                  {!c && (
+                                    <option disabled value="">
+                                      Select connection
+                                    </option>
+                                  )}
+                                  {group.map((a) => (
+                                    <option value={a.id} key={a.id}>
+                                      {a.label}
+                                    </option>
+                                  ))}
+                                  <option value="add">+ Add {i ? "endpoint" : "profile"}</option>
+                                </select>
+                              )}
+                              <span className="connection-note">{c?.url}</span>
+                            </div>
+                            {i ? (
+                              <span className="connection-note">
+                                {p === "openai" ? "Chat / Responses" : "Messages"}
+                              </span>
+                            ) : (
+                              <code>viberouter launch {p}</code>
+                            )}
+                            {c && c.id !== p ? (
+                              <button
+                                className="quota-link"
+                                aria-label={"Remove " + c.label}
+                                onClick={() => modal({ action: "delete", provider: p, id: c.id })}
+                              >
+                                <Trash2 size={16} />
+                              </button>
+                            ) : (
+                              <button
+                                className="quota-link"
+                                title="View quotas"
+                                onClick={() => {
+                                  go("Quotas")
+                                  view({})
+                                  filterBy(p)
+                                }}
+                              >
+                                <Gauge size={17} />
+                              </button>
+                            )}
+                          </div>
+                        )
+                      })}
+                  </div>
+                </section>
+              ))}
+              <p className="help">
+                {data.relay
+                  ? "API forwarding enabled."
+                  : "API forwarding is off. Set VIBEROUTER_TOKEN before starting the server."}{" "}
+                Official sign-in stays in the CLI.
+              </p>
+            </>
+          ) : (
+            <div className="table-card table-scroll">
+              {!data.logs.length ? (
+                <div className="empty">No API requests yet.</div>
+              ) : (
+                <table className="log-table">
+                  <thead>
+                    <tr>
+                      {["Time", "Provider", "Path", "Status", "Headers in"].map((x) => (
+                        <th key={x}>{x}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.logs.map((log, i) => (
+                      <tr key={i}>
+                        <td>{when(log.time)}</td>
+                        <td>{names[log.provider]}</td>
+                        <td>{log.path}</td>
+                        <td>{log.status}</td>
+                        <td>{log.ms.toFixed(1)} ms</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
+        </main>
+      </div>
+      {dialog && (
+        <div className="modal-overlay open">
+          <form
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            onSubmit={(e) => {
+              e.preventDefault()
+              const fields = Object.fromEntries(new FormData(e.currentTarget))
+              if (dialog.action === "reading") for (const k in fields) fields[k] = Number(fields[k]) as any
+              edit({ ...dialog, ...fields })
+            }}
+          >
+            <div className="modal-head">
+              <h2 className="modal-title">
+                {dialog.action === "reading"
+                  ? "Record limits"
+                  : dialog.action === "delete"
+                    ? "Remove connection?"
+                    : "Add connection"}
+              </h2>
+              <button type="button" className="icon-sm-btn" onClick={() => modal(undefined)}>
+                <X size={15} />
+              </button>
+            </div>
+            <div className="modal-body">
+              {notice}
+              {dialog.action === "delete" ? (
+                <p>
+                  Remove {list.find((c) => c.id === dialog.id)?.label} and its quota history? CLI files will
+                  stay on disk.
+                </p>
+              ) : dialog.action === "reading" ? (
+                <>
+                  {[
+                    ["short", "5-hour remaining (%)", 100],
+                    ["hours", "Hours until reset", 5],
+                    ["week", "Weekly remaining (%)", 100],
+                    ["days", "Days until weekly reset", 7],
+                  ].map(([k, label, max]) => (
+                    <label key={k}>
+                      {label}
+                      <input
+                        className="field-input"
+                        type="number"
+                        step="any"
+                        min={k === "hours" || k === "days" ? 0.001 : 0}
+                        max={max}
+                        name={String(k)}
+                        required
+                      />
+                    </label>
+                  ))}
+                </>
+              ) : (
+                <>
+                  <select
+                    aria-label="Provider"
+                    className="field-select"
+                    value={dialog.provider}
+                    onChange={(e) => modal({ ...dialog, provider: e.target.value as Provider })}
+                  >
+                    {providers
+                      .filter((p) => p !== "agy")
+                      .map((p) => (
+                        <option key={p} value={p}>
+                          {names[p]} {official(p) ? "CLI" : "compatible API"}
+                        </option>
+                      ))}
+                  </select>
+                  <label>
+                    Name
+                    <input name="label" placeholder="Work" required maxLength={80} className="field-input" />
+                  </label>
+                  {official(dialog.provider) ? (
+                    <p>
+                      Sign in through the official CLI after selecting this profile in Providers. Antigravity
+                      manages its own account.
+                    </p>
+                  ) : (
+                    <label>
+                      Base URL
+                      <input
+                        className="field-input"
+                        type="url"
+                        required
+                        name="url"
+                        placeholder="https://api.example.com/v1"
+                      />
+                    </label>
+                  )}
+                </>
+              )}
+            </div>
+            <div className="modal-foot">
+              <button type="button" className="btn" onClick={() => modal(undefined)}>
+                Cancel
+              </button>
+              <button disabled={busy} className="btn btn-primary">
+                {dialog.action === "delete" ? "Remove" : "Save"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </>
+  )
+}
+createRoot(document.getElementById("root")!).render(<App />)

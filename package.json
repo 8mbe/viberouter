@@ -1,0 +1,18 @@
+{
+  "private": true,
+  "scripts": {
+    "build": "bun build ui/main.tsx --loader .svg:text --outdir dist --production",
+    "start": "bun run build && cargo run --release"
+  },
+  "dependencies": {
+    "@lobehub/icons-static-svg": "^1.107.0",
+    "lucide-react": "^1.96.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "^7.1.2"
+  }
+}

@@ -1,0 +1,399 @@
+use axum::{
+    body::Body,
+    extract::{Request, State},
+    http::{HeaderMap, StatusCode as Code},
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    env, fs,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+const CLIS: [&str; 3] = ["claude", "codex", "agy"];
+const PROVIDERS: [&str; 5] = ["claude", "codex", "agy", "openai", "anthropic"];
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+fn home() -> PathBuf {
+    env::var_os("VIBEROUTER_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env::var_os("HOME").expect("Set VIBEROUTER_HOME")).join(".viberouter")
+        })
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Reading {
+    time: u64,
+    short: f64,
+    week: f64,
+    short_reset: u64,
+    week_reset: u64,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Connection {
+    id: String,
+    provider: String,
+    label: String,
+    url: String,
+    active: bool,
+    readings: Vec<Reading>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Config {
+    connections: Vec<Connection>,
+}
+fn load() -> Config {
+    let path = home().join("config.json");
+    if path.exists() {
+        return serde_json::from_slice(&fs::read(path).expect("Read configuration"))
+            .expect("Invalid configuration");
+    }
+    Config {
+        connections: CLIS
+            .map(|p| Connection {
+                id: p.into(),
+                provider: p.into(),
+                label: "Default".into(),
+                url: String::new(),
+                active: true,
+                readings: vec![],
+            })
+            .into(),
+    }
+}
+fn launch(args: &[String]) {
+    let p = args.first().expect("Specify codex, claude or agy");
+    assert!(CLIS.contains(&p.as_str()), "Unknown CLI");
+    let c = load()
+        .connections
+        .into_iter()
+        .find(|c| c.provider == *p && c.active)
+        .expect("Select a profile in Providers");
+    let mut cmd = std::process::Command::new(p);
+    if c.id != *p {
+        let dir = home().join("profiles").join(c.id);
+        fs::create_dir_all(&dir).expect("Create profile");
+        cmd.env(
+            if p == "codex" {
+                "CODEX_HOME"
+            } else {
+                "CLAUDE_CONFIG_DIR"
+            },
+            dir,
+        );
+    }
+    cmd.env_remove("VIBEROUTER_TOKEN").args(&args[1..]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        panic!("{}", cmd.exec())
+    }
+    #[cfg(not(unix))]
+    std::process::exit(cmd.status().expect("Launch CLI").code().unwrap_or(1))
+}
+#[derive(Clone)]
+struct App {
+    config: Arc<Mutex<Config>>,
+    logs: Arc<Mutex<Vec<Value>>>,
+    client: reqwest::Client,
+    token: String,
+    edit: Arc<tokio::sync::Mutex<()>>,
+}
+type Failure = (Code, &'static str);
+const BAD: Failure = (Code::BAD_REQUEST, "Invalid connection or reading");
+fn management(h: &HeaderMap) -> Result<(), Failure> {
+    if h.get("x-viberouter").is_some_and(|x| x == "dashboard") {
+        Ok(())
+    } else {
+        Err((Code::FORBIDDEN, "Dashboard only"))
+    }
+}
+async fn status(State(s): State<App>, h: HeaderMap) -> Result<Json<Value>, Failure> {
+    management(&h)?;
+    let installed: Vec<_> = CLIS
+        .into_iter()
+        .filter(|p| {
+            env::split_paths(&env::var_os("PATH").unwrap_or_default())
+                .any(|dir| dir.join(p).is_file())
+        })
+        .collect();
+    Ok(Json(
+        json!({"connections":s.config.lock().unwrap().connections,"logs":*s.logs.lock().unwrap(),"installed":installed,"relay":!s.token.is_empty()}),
+    ))
+}
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Edit {
+    action: String,
+    id: String,
+    provider: String,
+    label: String,
+    url: String,
+    short: f64,
+    week: f64,
+    hours: f64,
+    days: f64,
+}
+async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result<Code, Failure> {
+    management(&h)?;
+    let _guard = s.edit.lock().await;
+    let mut cfg = s.config.lock().unwrap().clone();
+    let list = &mut cfg.connections;
+    if e.action == "add" {
+        let p = e.provider.as_str();
+        if !PROVIDERS.contains(&p)
+            || p == "agy"
+            || e.label.trim().is_empty()
+            || e.label.len() > 80
+            || list
+                .iter()
+                .any(|a| a.provider == p && a.label == e.label.trim())
+        {
+            return Err(BAD);
+        }
+        let mut url = String::new();
+        if !CLIS.contains(&p) {
+            let u = reqwest::Url::parse(&e.url).map_err(|_| BAD)?;
+            if !(u.scheme() == "https"
+                || u.scheme() == "http"
+                    && matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")))
+                || u.host().is_none()
+                || !u.username().is_empty()
+                || u.password().is_some()
+                || u.query().is_some()
+                || u.fragment().is_some()
+            {
+                return Err((
+                    Code::BAD_REQUEST,
+                    "Use HTTPS or a local HTTP endpoint without credentials, query or fragment",
+                ));
+            }
+            url = u.to_string().trim_end_matches('/').into();
+        }
+        let active = !list.iter().any(|a| a.provider == p);
+        list.push(Connection {
+            id: format!("{}-{}", p, now()),
+            provider: p.into(),
+            label: e.label.trim().into(),
+            active,
+            url,
+            readings: vec![],
+        });
+    } else {
+        let i = list.iter().position(|a| a.id == e.id).ok_or(BAD)?;
+        let p = list[i].provider.clone();
+        match e.action.as_str() {
+            "select" => {
+                for c in list.iter_mut().filter(|a| a.provider == p) {
+                    c.active = c.id == e.id
+                }
+            }
+            "delete" if list[i].id != p => {
+                list.remove(i);
+            }
+            "reading" if CLIS.contains(&p.as_str()) => {
+                if !(0.0..=100.0).contains(&e.short)
+                    || !(0.0..=100.0).contains(&e.week)
+                    || e.hours <= 0.
+                    || e.hours > 5.
+                    || e.days <= 0.
+                    || e.days > 7.
+                {
+                    return Err(BAD);
+                }
+                let time = now();
+                let readings = &mut list[i].readings;
+                readings.push(Reading {
+                    time,
+                    short: e.short,
+                    week: e.week,
+                    short_reset: time + (e.hours * 3600000.) as u64,
+                    week_reset: time + (e.days * 86400000.) as u64,
+                });
+                if readings.len() > 1000 {
+                    readings.remove(0);
+                }
+            }
+            _ => return Err(BAD),
+        }
+    }
+    let err = (Code::INTERNAL_SERVER_ERROR, "Could not save settings");
+    let tmp = home().join("config.tmp");
+    tokio::fs::write(&tmp, serde_json::to_vec_pretty(&cfg).unwrap())
+        .await
+        .map_err(|_| err)?;
+    tokio::fs::rename(tmp, home().join("config.json"))
+        .await
+        .map_err(|_| err)?;
+    *s.config.lock().unwrap() = cfg;
+    Ok(Code::NO_CONTENT)
+}
+async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> {
+    if s.token.is_empty() {
+        return Err((
+            Code::SERVICE_UNAVAILABLE,
+            "Set VIBEROUTER_TOKEN to enable forwarding",
+        ));
+    }
+    if req
+        .headers()
+        .get("x-viberouter-token")
+        .is_none_or(|v| v.as_bytes() != s.token.as_bytes())
+    {
+        return Err((Code::UNAUTHORIZED, "Local token required"));
+    }
+    let start = Instant::now();
+    let path = req.uri().path();
+    let provider = if path == "/v1/messages" {
+        "anthropic"
+    } else {
+        "openai"
+    };
+    let base = s
+        .config
+        .lock()
+        .unwrap()
+        .connections
+        .iter()
+        .find(|c| c.provider == provider && c.active)
+        .map(|c| c.url.clone())
+        .ok_or((Code::SERVICE_UNAVAILABLE, "Select an API endpoint"))?;
+    let uri = req.uri().clone();
+    let route = uri.path_and_query().unwrap().as_str();
+    let url = base.clone()
+        + if base.ends_with("/v1") {
+            &route[3..]
+        } else {
+            route
+        };
+    let mut out = s.client.post(url);
+    for name in [
+        "authorization",
+        "x-api-key",
+        "anthropic-version",
+        "anthropic-beta",
+        "openai-organization",
+        "openai-project",
+        "content-type",
+        "content-encoding",
+        "accept",
+    ] {
+        if let Some(value) = req.headers().get(name) {
+            out = out.header(name, value)
+        }
+    }
+    let response = out
+        .body(reqwest::Body::wrap_stream(
+            req.into_body().into_data_stream(),
+        ))
+        .send()
+        .await;
+    let code = response
+        .as_ref()
+        .map(|r| r.status())
+        .unwrap_or(Code::BAD_GATEWAY);
+    {
+        let mut logs = s.logs.lock().unwrap();
+        logs.insert(0,json!({"time":now(),"provider":provider,"path":path_for_log(route),"status":code.as_u16(),"ms":start.elapsed().as_micros() as f64/1000.}));
+        logs.truncate(200);
+    }
+    let response = response.map_err(|_| (Code::BAD_GATEWAY, "Upstream connection failed"))?;
+    let mut result = Response::builder().status(code);
+    for name in [
+        "content-type",
+        "content-encoding",
+        "cache-control",
+        "retry-after",
+        "x-request-id",
+        "request-id",
+    ] {
+        if let Some(value) = response.headers().get(name) {
+            result = result.header(name, value)
+        }
+    }
+    Ok(result
+        .body(Body::from_stream(response.bytes_stream()))
+        .unwrap())
+}
+fn path_for_log(route: &str) -> &str {
+    route.split('?').next().unwrap()
+}
+#[tokio::main]
+async fn main() {
+    let args: Vec<_> = env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "launch") {
+        return launch(&args[1..]);
+    }
+    fs::create_dir_all(home()).unwrap();
+    let port = env::var("VIBEROUTER_PORT")
+        .unwrap_or("8317".into())
+        .parse::<u16>()
+        .unwrap();
+    let app = App {
+        config: Arc::new(Mutex::new(load())),
+        logs: Default::default(),
+        edit: Default::default(),
+        token: env::var("VIBEROUTER_TOKEN").unwrap_or_default(),
+        client: reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .build()
+            .unwrap(),
+    };
+    let router = Router::new()
+        .route("/", get(|| async { Html(include_str!("../index.html")) }))
+        .route(
+            "/main.js",
+            get(|| async {
+                (
+                    [("content-type", "application/javascript")],
+                    include_str!("../dist/main.js"),
+                )
+            }),
+        )
+        .route(
+            "/main.css",
+            get(|| async {
+                (
+                    [("content-type", "text/css")],
+                    include_str!("../dist/main.css"),
+                )
+            }),
+        )
+        .route("/api/state", get(status))
+        .route("/api/edit", post(edit))
+        .route("/v1/chat/completions", post(relay))
+        .route("/v1/messages", post(relay))
+        .route("/v1/responses", post(relay))
+        .layer(axum::middleware::from_fn(
+            move |req: Request, next: axum::middleware::Next| async move {
+                let host = req
+                    .headers()
+                    .get("host")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if host != format!("127.0.0.1:{port}") && host != format!("localhost:{port}") {
+                    return Code::FORBIDDEN.into_response();
+                }
+                let mut response = next.run(req).await;
+                response
+                    .headers_mut()
+                    .insert("x-frame-options", "DENY".parse().unwrap());
+                response
+            },
+        ))
+        .with_state(app);
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .unwrap();
+    println!("VibeRouter http://127.0.0.1:{port}");
+    axum::serve(listener, router).await.unwrap()
+}

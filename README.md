@@ -1,17 +1,43 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
-
 # VibeRouter
 
-[Open VibeRouter](index.html) · [Implementation plan](PLAN.md) · [Compare the designs](opendesign/mockups/provider-comparison/index.html)
+VibeRouter runs a local Rust server with an embedded React dashboard. Install Bun and stable Rust, then run these commands from the project directory.
 
-The standalone prototype uses the Neon design. Open `index.html` in a browser. It works offline with sample data. Reload the page to reset the examples.
+```sh
+bun install --frozen-lockfile
+bun run start
+```
 
-Quotas plots the lower of the five-hour and weekly balances for a single CLI profile. Solid lines show sample usage. Dashed lines estimate what remains before each reset. The page updates every minute while visible. Viewing a profile here does not switch accounts. In Providers, select a CLI profile or API endpoint. The chart button opens that provider's quota breakdown. Logs shows sample requests.
+Open [the dashboard](http://127.0.0.1:8317). The build bundles React, CSS and provider icons into the binary. After the first build you can run `./target/release/viberouter` directly. Run `bun run start` again after UI changes.
 
-## Editing the prototype
+## Official CLIs
 
-Edit the root `index.html` directly. The [comparison gallery](opendesign/mockups/provider-comparison/) reads this file for the Neon design. Run `bun opendesign/mockups/provider-comparison/build.ts` to refresh the gallery after an edit.
+Choose a profile in Providers and launch the installed vendor CLI through VibeRouter.
 
-## Measuring latency
+```sh
+./target/release/viberouter launch codex
+./target/release/viberouter launch claude
+./target/release/viberouter launch agy
+```
 
-Run `bash bench/compare.sh /absolute/path/to/image.png` to compare direct requests with a streaming relay on loopback. The benchmark uses a local test provider and requires no API keys. The [plan](PLAN.md#latency-budget-and-local-results) records the Bun, Go and Rust comparison and the proposed latency targets.
+Default profiles inherit the CLI environment. Additional Codex and Claude Code profiles get separate configuration directories. Sign in through the CLI for each new profile. Antigravity uses its native account selection. Changes apply on the next launch. CLI traffic goes directly to the provider and stays out of the relay logs.
+
+## Compatible APIs
+
+Use a trusted single-user machine. Local processes can edit dashboard settings, including upstream destinations. Set a private `VIBEROUTER_TOKEN` in the server environment before starting to enable API forwarding. Leave it unset for dashboard and CLI use only.
+
+In Providers, add and select an HTTPS base URL for each API family. A trailing `/v1` is optional. Loopback HTTP works for local servers. Send POST requests to the local server with `X-VibeRouter-Token` set to the local token and the upstream's usual API credentials in separate headers. The relay strips the local token.
+
+- OpenAI-compatible endpoints accept `/v1/chat/completions` and `/v1/responses`.
+- Anthropic-compatible endpoints accept `/v1/messages`.
+
+The server keeps the latest 200 request metadata entries in memory. Change the port with `VIBEROUTER_PORT` and the data directory with `VIBEROUTER_HOME` (default `~/.viberouter`).
+
+## Quotas
+
+Use Record limits to enter remaining percentages and reset times from the CLI. The dashboard checks saved data every 15 seconds. It cannot retrieve live provider balances yet. The chart takes the lower of the five-hour and weekly balances. Multiple readings let it estimate future usage.
+
+## Verification
+
+Run `bunx --bun tsc`, `cargo fmt --check` and, after a release build, `bun tests/smoke.ts`. The smoke test uses an isolated configuration and a loopback provider.
+
+See the [plan and benchmark results](PLAN.md) and [original design gallery](opendesign/mockups/provider-comparison/index.html). Provider artwork comes from [Lobe Icons](https://github.com/lobehub/lobe-icons). Interface icons come from [Lucide](https://lucide.dev).
