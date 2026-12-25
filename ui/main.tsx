@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react"
+import React, { useEffect, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import {
   Gauge,
@@ -173,20 +173,28 @@ function App() {
     [setupStatus, setSetupStatus] = useState(""),
     [busy, setBusy] = useState(false),
     [viewed, view] = useState<Record<string, string>>({})
-  async function request(url: string, body?: object) {
+  const stateTag = useRef("")
+  async function request(url: string, body?: object, tag?: string) {
     const response = await fetch(url, {
-      headers: { "X-VibeRouter": "dashboard", "Content-Type": "application/json" },
+      headers: {
+        "X-VibeRouter": "dashboard",
+        "Content-Type": "application/json",
+        ...(tag ? { "If-None-Match": tag } : {}),
+      },
       method: body ? "POST" : "GET",
       body: body ? JSON.stringify(body) : undefined,
       cache: "no-store",
     })
-    if (!response.ok) throw Error(await response.text())
+    if (!response.ok && response.status !== 304) throw Error(await response.text())
     return response
   }
   async function refresh() {
     try {
-      const result = await request("/api/state")
-      setData(await result.json())
+      const result = await request("/api/state", undefined, stateTag.current)
+      if (result.status !== 304) {
+        setData(await result.json())
+        stateTag.current = result.headers.get("etag") ?? ""
+      }
       stamp(Date.now())
       setError("")
     } catch (e) {

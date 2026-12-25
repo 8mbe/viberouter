@@ -54,10 +54,10 @@ The server keeps the latest 200 request metadata entries in memory. Change the p
 
 ## Quotas
 
-Every minute VibeRouter checks each Codex profile through the official app server. Charts require both five-hour and weekly windows. If monitoring fails, the graph retains the last reading. The dashboard checks saved data every 15 seconds. For other CLIs, use Record limits to enter percentages and reset times. The chart converts weekly quota into five-hour equivalents using the measured usage rates and shows the lower balance. Use the zoom controls to view an hour, six hours, a day or the full forecast. The forecast estimates usage from changes in the reported percentages and simulates continued use until the next weekly reset. Weekly usage pauses during five-hour lockouts.
+Every minute VibeRouter checks each Codex profile through the official app server. New Codex readings go to `readings.jsonl` in the data directory. VibeRouter merges them into `config.json` at startup, when you save a setting, or when the journal reaches 1 MiB. Back up both files together. Charts require both five-hour and weekly windows. If monitoring fails, the graph retains the last reading. The dashboard checks saved data every 15 seconds. For other CLIs, use Record limits to enter percentages and reset times. The chart converts weekly quota into five-hour equivalents using the measured usage rates and shows the lower balance. Use the zoom controls to view an hour, six hours, a day or the full forecast. The forecast estimates usage from changes in the reported percentages and simulates continued use until the next weekly reset. Weekly usage pauses during five-hour lockouts.
 
 ## Verification
 
-Run `bunx --bun tsc`, `cargo fmt --check` and, after a release build, `bun tests/smoke.ts`. The smoke test uses an isolated configuration and a loopback provider.
+Run `bunx --bun tsc`, `cargo fmt --check` and, after a release build, `bun tests/smoke.ts` and `bun tests/history.ts`. Both use an isolated configuration. The smoke test uses a loopback provider. The history test uses a stub Codex to check the quota journal and restart recovery.
 
 See the [plan and benchmark results](PLAN.md) and [original design gallery](opendesign/mockups/provider-comparison/index.html). Provider artwork comes from [Lobe Icons](https://github.com/lobehub/lobe-icons). Interface icons come from [Lucide](https://lucide.dev).

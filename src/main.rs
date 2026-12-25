@@ -1,10 +1,11 @@
 mod client_setup;
 mod codex;
+mod history;
 mod models;
 use axum::{
     body::Body,
     extract::{Request, State},
-    http::{HeaderMap, StatusCode as Code},
+    http::{header, HeaderMap, StatusCode as Code},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -12,9 +13,13 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    collections::{HashMap, VecDeque},
     env, fs,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 const CLIS: [&str; 3] = ["claude", "codex", "agy"];
@@ -55,7 +60,7 @@ struct Connection {
 struct Config {
     connections: Vec<Connection>,
     #[serde(default)]
-    api_keys: std::collections::HashMap<String, String>,
+    api_keys: HashMap<String, String>,
 }
 fn load() -> Config {
     let path = home().join("config.json");
@@ -140,13 +145,53 @@ fn launch(args: &[String]) {
 struct App {
     local_setup: bool,
     port: u16,
-    codex: Arc<Mutex<std::collections::HashMap<String, &'static str>>>,
+    codex: Arc<Mutex<HashMap<String, &'static str>>>,
     wake: Arc<tokio::sync::Notify>,
-    config: Arc<Mutex<Config>>,
-    logs: Arc<Mutex<Vec<Value>>>,
+    config: Arc<Mutex<Arc<Config>>>,
+    logs: Arc<Mutex<VecDeque<Log>>>,
+    started: u64,
+    revision: Arc<AtomicU64>,
     client: reqwest::Client,
     token: String,
     edit: Arc<tokio::sync::Mutex<()>>,
+}
+impl App {
+    /// Marks dashboard state as changed. Call it after the change is visible.
+    fn touch(&self) {
+        self.revision.fetch_add(1, Ordering::Release);
+    }
+    fn set_codex(&self, id: String, status: &'static str) {
+        if self.codex.lock().unwrap().insert(id, status) != Some(status) {
+            self.touch();
+        }
+    }
+}
+#[derive(Clone, Serialize)]
+struct Log {
+    time: u64,
+    provider: &'static str,
+    label: String,
+    path: String,
+    status: u16,
+    ms: f64,
+}
+#[derive(Serialize)]
+struct ConnectionView<'a> {
+    #[serde(flatten)]
+    connection: &'a Connection,
+    #[serde(rename = "hasKey")]
+    has_key: bool,
+}
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Snapshot<'a> {
+    codex: HashMap<String, &'static str>,
+    connections: Vec<ConnectionView<'a>>,
+    logs: VecDeque<Log>,
+    installed: Vec<&'static str>,
+    relay: bool,
+    local_setup: bool,
+    port: u16,
 }
 type Failure = (Code, &'static str);
 const BAD: Failure = (Code::BAD_REQUEST, "Invalid connection or reading");
@@ -157,30 +202,39 @@ fn management(h: &HeaderMap) -> Result<(), Failure> {
         Err((Code::FORBIDDEN, "Dashboard only"))
     }
 }
-async fn status(State(s): State<App>, h: HeaderMap) -> Result<Json<Value>, Failure> {
+async fn status(State(s): State<App>, h: HeaderMap) -> Result<Response, Failure> {
     management(&h)?;
+    // Read the revision first so that a concurrent change invalidates this tag.
+    let revision = s.revision.load(Ordering::Acquire);
+    let path = env::var_os("PATH").unwrap_or_default();
     let installed: Vec<_> = CLIS
         .into_iter()
-        .filter(|p| {
-            env::split_paths(&env::var_os("PATH").unwrap_or_default())
-                .any(|dir| dir.join(p).is_file())
-        })
+        .filter(|p| env::split_paths(&path).any(|dir| dir.join(p).is_file()))
         .collect();
-    let connections = {
-        let config = s.config.lock().unwrap();
-        config
+    let tag = format!("\"{:x}-{revision:x}-{}\"", s.started, installed.join("-"));
+    if h.get(header::IF_NONE_MATCH)
+        .is_some_and(|v| v.as_bytes() == tag.as_bytes())
+    {
+        return Ok((Code::NOT_MODIFIED, [(header::ETAG, tag)]).into_response());
+    }
+    let config = s.config.lock().unwrap().clone();
+    let snapshot = Snapshot {
+        codex: s.codex.lock().unwrap().clone(),
+        connections: config
             .connections
             .iter()
-            .map(|c| {
-                let mut item = json!(c);
-                item["hasKey"] = json!(config.api_keys.contains_key(&c.id));
-                item
+            .map(|connection| ConnectionView {
+                connection,
+                has_key: config.api_keys.contains_key(&connection.id),
             })
-            .collect::<Vec<_>>()
+            .collect(),
+        logs: s.logs.lock().unwrap().clone(),
+        installed,
+        relay: !s.token.is_empty(),
+        local_setup: s.local_setup,
+        port: s.port,
     };
-    Ok(Json(
-        json!({"codex":*s.codex.lock().unwrap(),"connections":connections,"logs":*s.logs.lock().unwrap(),"installed":installed,"relay":!s.token.is_empty(),"localSetup":s.local_setup,"port":s.port}),
-    ))
+    Ok(([(header::ETAG, tag)], Json(snapshot)).into_response())
 }
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -229,7 +283,7 @@ fn endpoint_urls(e: &Edit) -> Result<(String, String), Failure> {
 async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result<Code, Failure> {
     management(&h)?;
     let _guard = s.edit.lock().await;
-    let mut cfg = s.config.lock().unwrap().clone();
+    let mut cfg = Config::clone(&s.config.lock().unwrap());
     let list = &mut cfg.connections;
     let key = e.api_key.trim();
     if key.len() > 8192 || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
@@ -288,6 +342,7 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
                     return Err((Code::CONFLICT, "Finish the current Codex sign-in first"));
                 }
                 states.insert(e.id.clone(), "Signing in");
+                s.touch();
                 tokio::spawn(codex::login(s.clone(), e.id));
                 return Ok(Code::NO_CONTENT);
             }
@@ -351,27 +406,28 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
             _ => return Err(BAD),
         }
     }
-    save(&s, cfg).await?;
+    save(&s, Arc::new(cfg)).await?;
     if e.provider == "codex" {
         s.wake.notify_one();
     }
     Ok(Code::NO_CONTENT)
 }
-async fn save(s: &App, cfg: Config) -> Result<(), Failure> {
+async fn save(s: &App, cfg: Arc<Config>) -> Result<(), Failure> {
     let err = (Code::INTERNAL_SERVER_ERROR, "Could not save settings");
-    let bytes = serde_json::to_vec_pretty(&cfg).map_err(|_| err)?;
+    let bytes = serde_json::to_vec_pretty(&*cfg).map_err(|_| err)?;
     tokio::task::spawn_blocking(move || -> std::io::Result<()> {
         use std::io::Write;
         let dir = home();
         let mut temp = tempfile::NamedTempFile::new_in(&dir)?;
         temp.write_all(&bytes)?;
         temp.persist(dir.join("config.json"))?;
-        Ok(())
+        history::clear()
     })
     .await
     .map_err(|_| err)?
     .map_err(|_| err)?;
     *s.config.lock().unwrap() = cfg;
+    s.touch();
     Ok(())
 }
 async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> {
@@ -470,9 +526,17 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
         .unwrap_or(Code::BAD_GATEWAY);
     {
         let mut logs = s.logs.lock().unwrap();
-        logs.insert(0,json!({"time":now(),"provider":provider,"label":label,"path":path_for_log(route),"status":code.as_u16(),"ms":start.elapsed().as_micros() as f64/1000.}));
-        logs.truncate(200);
+        logs.truncate(199);
+        logs.push_front(Log {
+            time: now(),
+            provider,
+            label,
+            path: path_for_log(route).into(),
+            status: code.as_u16(),
+            ms: start.elapsed().as_micros() as f64 / 1000.,
+        });
     }
+    s.touch();
     let response = response.map_err(|_| (Code::BAD_GATEWAY, "Upstream connection failed"))?;
     let mut result = Response::builder().status(code);
     for name in [
@@ -494,24 +558,41 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
 fn path_for_log(route: &str) -> &str {
     route.split('?').next().unwrap()
 }
-#[tokio::main]
-async fn main() {
+fn main() {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "launch") {
         return launch(&args[1..]);
     }
+    // The relay is I/O bound, so a few workers cover it on machines with many cores.
+    let workers = std::thread::available_parallelism().map_or(2, |n| n.get().min(4));
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(serve())
+}
+async fn serve() {
     fs::create_dir_all(home()).unwrap();
     let port = env::var("VIBEROUTER_PORT")
         .unwrap_or("8317".into())
         .parse::<u16>()
         .unwrap();
+    // Bind first so that a duplicate instance exits before it touches saved data.
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let mut config = load();
+    let journaled = history::replay(&mut config);
     let app = App {
         local_setup: env::var("VIBEROUTER_LOCAL_SETUP").as_deref() == Ok("1"),
         port,
         codex: Default::default(),
         wake: Default::default(),
-        config: Arc::new(Mutex::new(load())),
+        config: Arc::new(Mutex::new(Arc::new(config))),
         logs: Default::default(),
+        started: now(),
+        revision: Default::default(),
         edit: Default::default(),
         token: env::var("VIBEROUTER_TOKEN").unwrap_or_default(),
         client: reqwest::Client::builder()
@@ -520,6 +601,12 @@ async fn main() {
             .build()
             .unwrap(),
     };
+    if journaled {
+        let config = app.config.lock().unwrap().clone();
+        if save(&app, config).await.is_err() {
+            eprintln!("Could not merge the quota journal into config.json");
+        }
+    }
     tokio::spawn(codex::monitor(app.clone()));
     let router = Router::new()
         .route("/", get(|| async { Html(include_str!("../index.html")) }))
@@ -568,9 +655,6 @@ async fn main() {
             },
         ))
         .with_state(app);
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-        .await
-        .unwrap();
     println!("VibeRouter http://127.0.0.1:{port}");
     axum::serve(listener, router).await.unwrap()
 }

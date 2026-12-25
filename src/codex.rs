@@ -1,5 +1,5 @@
 use super::*;
-use std::{process::Stdio, time::Duration};
+use std::{process::Stdio, sync::atomic::AtomicBool, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
@@ -30,7 +30,7 @@ pub async fn login(s: App, id: String) {
     } else {
         "Sign-in failed"
     };
-    s.codex.lock().unwrap().insert(id, message);
+    s.set_codex(id, message);
     s.wake.notify_one();
 }
 fn reading(v: &Value) -> Option<Reading> {
@@ -67,69 +67,119 @@ fn reading(v: &Value) -> Option<Reading> {
         week_reset,
     })
 }
-async fn probe(id: &str) -> std::io::Result<(&'static str, Option<Reading>)> {
+type Probe = (&'static str, Option<Reading>);
+/// Older Codex versions exit when asked to disable a feature they don't know.
+static PLUGIN_FLAG: AtomicBool = AtomicBool::new(true);
+
+async fn probe(id: &str) -> std::io::Result<Probe> {
+    const UNAVAILABLE: Probe = ("Codex unavailable", None);
+    // Reading limits needs no plugins, and loading them dominates startup.
+    if PLUGIN_FLAG.load(Ordering::Relaxed) {
+        if let Some(result) = query(id, &["app-server", "--disable", "plugins"]).await? {
+            return Ok(result);
+        }
+        let result = query(id, &["app-server"]).await?;
+        if result.is_some() {
+            PLUGIN_FLAG.store(false, Ordering::Relaxed);
+        }
+        return Ok(result.unwrap_or(UNAVAILABLE));
+    }
+    Ok(query(id, &["app-server"]).await?.unwrap_or(UNAVAILABLE))
+}
+/// Returns None if the app server exits before answering.
+async fn query(id: &str, args: &[&str]) -> std::io::Result<Option<Probe>> {
     let mut child = command(id)?
-        .arg("app-server")
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
     let mut input = child.stdin.take().unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    for (i,msg) in [
- json!({"method":"initialize","params":{"clientInfo":{"name":"viberouter","version":"0.1.0"}},"id":1}),
- json!({"method":"account/read","params":{"refreshToken":false},"id":2}),
- json!({"method":"account/rateLimits/read","id":3})
- ].iter().enumerate(){
- input.write_all(format!("{msg}\n").as_bytes()).await?;
- while let Some(line)=lines.next_line().await?{
- let Ok(v)=serde_json::from_str::<Value>(&line) else{continue};
- if v["id"]!=i+1 || v.get("method").is_some(){continue}
- if v.get("error").is_some(){return Ok(("Limits unavailable",None))}
- let result=&v["result"];
- match i{
- 0=>input.write_all(b"{\"method\":\"initialized\"}\n").await?,
- 1=>match result["account"]["type"].as_str(){
- None=>return Ok(("Signed out",None)),
- Some("apiKey")=>return Ok(("API key · no plan limits",None)),
- _=>{}
- },
- _=>return Ok(match reading(result){Some(r)=>("Monitoring",Some(r)),None=>("5h and weekly limits unavailable",None)})
- }
- break
- }
- }
-    Ok(("Codex unavailable", None))
+    for (i, msg) in [
+        json!({"method":"initialize","params":{"clientInfo":{"name":"viberouter","version":"0.1.0"}},"id":1}),
+        json!({"method":"account/read","params":{"refreshToken":false},"id":2}),
+        json!({"method":"account/rateLimits/read","id":3}),
+    ]
+    .iter()
+    .enumerate()
+    {
+        // A failed write means the process exited.
+        if input.write_all(format!("{msg}\n").as_bytes()).await.is_err() {
+            return Ok(None);
+        }
+        loop {
+            let Some(line) = lines.next_line().await? else {
+                return Ok(None);
+            };
+            let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if v["id"] != i + 1 || v.get("method").is_some() {
+                continue;
+            }
+            if v.get("error").is_some() {
+                return Ok(Some(("Limits unavailable", None)));
+            }
+            let result = &v["result"];
+            match i {
+                0 => input.write_all(b"{\"method\":\"initialized\"}\n").await?,
+                1 => match result["account"]["type"].as_str() {
+                    None => return Ok(Some(("Signed out", None))),
+                    Some("apiKey") => return Ok(Some(("API key · no plan limits", None))),
+                    _ => {}
+                },
+                _ => {
+                    return Ok(Some(match reading(result) {
+                        Some(r) => ("Monitoring", Some(r)),
+                        None => ("5h and weekly limits unavailable", None),
+                    }))
+                }
+            }
+            break;
+        }
+    }
+    Ok(None)
 }
 pub async fn monitor(s: App) {
     loop {
-        let accounts = s.config.lock().unwrap().connections.clone();
-        for c in accounts.into_iter().filter(|c| c.provider == "codex") {
-            if s.codex.lock().unwrap().get(&c.id) == Some(&"Signing in") {
+        let accounts: Vec<String> = s
+            .config
+            .lock()
+            .unwrap()
+            .connections
+            .iter()
+            .filter(|c| c.provider == "codex")
+            .map(|c| c.id.clone())
+            .collect();
+        for id in accounts {
+            if s.codex.lock().unwrap().get(&id) == Some(&"Signing in") {
                 continue;
             }
-            let (mut status, r) = timeout(Duration::from_secs(15), probe(&c.id))
+            let (mut status, r) = timeout(Duration::from_secs(15), probe(&id))
                 .await
                 .ok()
                 .and_then(Result::ok)
                 .unwrap_or(("Codex unavailable", None));
             let _guard = s.edit.lock().await;
-            if s.codex.lock().unwrap().get(&c.id) == Some(&"Signing in") {
+            if s.codex.lock().unwrap().get(&id) == Some(&"Signing in") {
                 continue;
             }
-            let mut cfg = s.config.lock().unwrap().clone();
-            let Some(account) = cfg.connections.iter_mut().find(|a| a.id == c.id) else {
+            if !s
+                .config
+                .lock()
+                .unwrap()
+                .connections
+                .iter()
+                .any(|c| c.id == id)
+            {
                 continue;
-            };
+            }
             if let Some(r) = r {
-                account.readings.push(r);
-                if account.readings.len() > 10080 {
-                    account.readings.remove(0);
-                }
-                if save(&s, cfg).await.is_err() {
+                if history::record(&s, &id, r).await.is_err() {
                     status = "Could not save limits"
                 }
             }
-            s.codex.lock().unwrap().insert(c.id, status);
+            s.set_codex(id, status);
         }
         tokio::select! {_=tokio::time::sleep(Duration::from_secs(60))=>{},_=s.wake.notified()=>{}}
     }
