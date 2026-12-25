@@ -1,5 +1,6 @@
 const root=(await Bun.$`mktemp -d`.text()).trim()
-const env={HOME:root,PATH:process.env.PATH,CODEX_HOME:root,VIBEROUTER_HOME:root,VIBEROUTER_PORT:"18732",VIBEROUTER_LOCAL_SETUP:"1",VIBEROUTER_TOKEN:"test-local",OPENAI_API_KEY:"test-upstream",CLAUDE_CONFIG_DIR:root+"/claude"}
+const tokenRequired = !Bun.argv.includes("--no-token")
+const env={HOME:root,PATH:process.env.PATH,CODEX_HOME:root,VIBEROUTER_HOME:root,VIBEROUTER_PORT:"18732",VIBEROUTER_LOCAL_SETUP:"1",...(tokenRequired ? {VIBEROUTER_TOKEN:"test-local"} : {}),OPENAI_API_KEY:"test-upstream",CLAUDE_CONFIG_DIR:root+"/claude"}
 let seen=false
 let claudeSeen=false
 let allowSockets = true
@@ -58,6 +59,13 @@ try{
  const added=await fetch(host+"edit",{headers,method:"POST",body:JSON.stringify({action:"add",provider:"codex",label:"Work"})})
  if(!added.ok)throw Error("Add account")
  const state=async()=>await (await fetch(host+"state",{headers})).json()
+ if ((await state()).relayTokenRequired !== tokenRequired) throw Error("Relay token mode")
+ const invalid: Record<string,string>[] = [{}, {authorization:"Bearer "}, {"x-api-key":" "}, {authorization:"Basic value"}]
+ if(tokenRequired) invalid.push({authorization:"Bearer test-upstream","x-viberouter-token":"wrong"}, {"x-api-key":"test-upstream"})
+ for (const headers of invalid) {
+  const denied = await fetch(host.replace("/api/","/v1/responses"),{method:"POST",headers})
+  if(denied.status!==401)throw Error("Invalid credentials accepted")
+ }
  const work=(await state()).connections.find((a:any)=>a.label==="Work")
  if(!work.active)throw Error("Work should be selected")
  for(let i=0;i<60 && !(await state()).codex[work.id];i++)await Bun.sleep(100)
@@ -79,6 +87,7 @@ try{
  const setup=await fetch(host+"client-setup",{headers,method:"POST",body:JSON.stringify({client:"codex"})})
  if(!setup.ok)throw Error(await setup.text())
  const {path,backup}=await setup.json()
+ if((await Bun.file(path).text()).includes("X-VibeRouter-Token") !== tokenRequired)throw Error("Client token config")
  if(!(await Bun.file(path).text()).includes('approval_policy = "never"') || !(await Bun.file(backup).exists()))throw Error("Preserve and back up config")
  seen=false
  const direct=Bun.spawn(["timeout","18","codex","exec","--skip-git-repo-check","--ephemeral","-m","gpt-5.4","Say hello"],{env,cwd:root,stdout:"pipe",stderr:"pipe"})
@@ -91,7 +100,7 @@ try{
  if (denied.status !== 401) throw Error("GET needs the local token")
  await new Promise<void>((resolve, reject) => {
   const socket = new WebSocket(wsUrl, { headers: {
-   "X-VibeRouter-Token": "test-local", Authorization: "Bearer test-upstream",
+   ...(tokenRequired ? {"X-VibeRouter-Token": "test-local"} : {}), Authorization: "Bearer test-upstream",
   }})
   let completed = 0
   const timer = setTimeout(() => { socket.close(); reject(Error("Socket timeout")) }, 5000)
@@ -121,7 +130,7 @@ try{
   const {path,backup}=await setup.json()
   if((await Bun.file(path).json()).env.DISABLE_TELEMETRY!=="1" || !(await Bun.file(backup).exists()))throw Error("Preserve and back up Claude settings")
   const run=Bun.spawn(["timeout","18","claude","-p","--model","claude-sonnet-4-6","Say hello"],{
-   env:{...env,ANTHROPIC_API_KEY:"test-claude",ANTHROPIC_CUSTOM_HEADERS:"X-VibeRouter-Token: test-local",CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:"1"},
+   env:{...env,ANTHROPIC_API_KEY:"test-claude",...(tokenRequired ? {ANTHROPIC_CUSTOM_HEADERS:"X-VibeRouter-Token: test-local"} : {}),CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:"1"},
    cwd:root,stdout:"pipe",stderr:"pipe",
   })
   const [code,out,err]=await Promise.all([run.exited,new Response(run.stdout).text(),new Response(run.stderr).text()])
@@ -138,6 +147,11 @@ try{
   const codex=api.provider==="openai"
   await edit({action:"update",id:api.id,label:api.label,url:api.url,api_key:codex?"test-upstream":"test-claude"})
   rules.push({client:codex?"codex":"claude",endpoint:api.id,subscription:codex?"gpt-5-4":"claude-sonnet-4.6",api:codex?"gpt-5.4":"claude-sonnet-4-6",apiFirst:true,defaultModel:false})
+ }
+ if (!tokenRequired) {
+  seen=false
+  const saved=await fetch(host.replace("/api/","/v1/responses"),{method:"POST",headers:{authorization:"Bearer arbitrary"},body:"{}"})
+  if(!saved.ok || !seen)throw Error("Saved key should replace arbitrary client key")
  }
  const autoRules=rules.map(rule => ({...rule, catalog:[rule.api], api:"", subscription:""}))
  await edit({action:"routing",rules:autoRules})

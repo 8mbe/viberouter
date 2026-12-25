@@ -39,15 +39,15 @@ Sign in opens the browser on the server machine. If the selected profile has rea
 ./target/release/viberouter launch codex --account "Default"
 ```
 
-The account override affects only that invocation. Codex handles ChatGPT requests directly. For API traffic, configure an OpenAI-compatible endpoint below, set the same VIBEROUTER_TOKEN in the server and client environments, and set OPENAI_API_KEY in the client. Run `./target/release/viberouter launch codex --relay` to send Responses requests through VibeRouter. This uses the API key and the selected API endpoint independently of ChatGPT subscriptions.
+The account override affects only that invocation. Codex handles ChatGPT requests directly. For API traffic, configure an OpenAI-compatible endpoint below and set `OPENAI_API_KEY` in the client. If the server sets `VIBEROUTER_TOKEN`, set the same value in the client. Run `./target/release/viberouter launch codex --relay` to send Responses requests through VibeRouter. This uses the API key and the selected API endpoint independently of ChatGPT subscriptions.
 
-Run `bun tests/codex.ts` with Codex installed to check profile selection and streaming against a local provider.
+Run `bun tests/codex.ts` and `bun tests/codex.ts --no-token` with Codex installed to check profile selection and streaming against a local provider.
 
 ## Set up the usual Codex and Claude Code commands
 
-When VibeRouter runs on your computer, start it with `VIBEROUTER_LOCAL_SETUP=1` and your existing relay token. Select a compatible endpoint in APIs, then open Set up proxy and click Apply. VibeRouter updates your user-level client config and saves a backup beside it. Reopen the client to load the new settings. To undo the change, restore the backup or remove the added provider settings if the file was new.
+When VibeRouter runs on your computer, start it with `VIBEROUTER_LOCAL_SETUP=1`. Select a compatible endpoint in APIs, then open Set up proxy and click Apply. VibeRouter updates your user-level client config and saves a backup beside it. Reopen the client to load the new settings. To undo the change, restore the backup or remove the added provider settings if the file was new.
 
-On a server, leave local setup off and use Setup instructions in Providers. The instructions show an SSH tunnel and the config to apply on your computer. The clients need `VIBEROUTER_TOKEN` and the selected API endpoint's key in their environment. Claude Code also needs its custom header as shown in the setup dialog. Proxy requests use the compatible endpoint's billing.
+On a server, leave local setup off and use Setup instructions in Providers. The instructions show an SSH tunnel and the config to apply on your computer. Set the client API key as shown in the setup dialog. When the server requires a relay token, the dialog also shows how to configure it. Proxy requests use the compatible endpoint's billing.
 
 ## Model priority
 
@@ -58,13 +58,15 @@ Save keys in APIs, then choose a priority for Codex and Claude Code independentl
 
 VibeRouter refreshes catalogs in the background on startup, after configuration changes and every 15 minutes. Exact IDs win over unique punctuation variants such as `gpt-6.3-astra` and `gpt-6-3-astra`. The active endpoint wins ties. Existing custom aliases still apply.
 
-Run `viberouter launch codex -m gpt-6.3-astra` or `viberouter launch claude --model MODEL`. Without a model flag, VibeRouter looks for a configured model in the client profile. Explicit account selection, resume and manual relay commands bypass these rules. Model preferences apply at launch. Provider errors return to the client without replaying requests. The launcher authenticates its endpoint-specific requests using the local user’s private `launcher.token` file. General API clients still require `VIBEROUTER_TOKEN`.
+Run `viberouter launch codex -m gpt-6.3-astra` or `viberouter launch claude --model MODEL`. Without a model flag, VibeRouter looks for a configured model in the client profile. Explicit account selection, resume and manual relay commands bypass these rules. Model preferences apply at launch. Provider errors return to the client without replaying requests. The launcher authenticates its endpoint-specific requests using the local user’s private `launcher.token` file.
 
 ## Compatible APIs
 
-Use a trusted single-user machine. Local processes can edit dashboard settings, including upstream destinations. Set a private `VIBEROUTER_TOKEN` in the server environment before starting to enable API forwarding. Leave it unset for dashboard and CLI use only.
+Use a trusted single-user machine. Local processes can edit dashboard settings, including upstream destinations. When `VIBEROUTER_TOKEN` is unset or empty, the relay accepts any nonempty key in `Authorization: Bearer <key>` or `X-API-Key`. Anyone who can reach the relay can use a saved endpoint key and incur charges. Without a saved key, the upstream provider validates the key you supply. Claude Code uses `X-API-Key` for its dedicated routes.
 
-In APIs, add and select an HTTPS base URL for each API family. Save an optional endpoint API key and choose View models to query its catalog. VibeRouter encrypts saved keys using Linux `systemd-creds --user` and verifies decryption before saving. Existing plaintext keys migrate at startup. Keep your original keys available when changing machines or users. Saved keys take precedence over client credentials during forwarding. A trailing `/v1` is optional. Loopback HTTP works for local servers. Send POST requests to the local server with `X-VibeRouter-Token` set to the local token. If the endpoint has no saved key, supply the upstream credentials in their usual headers. The relay strips the local token.
+To restrict access, set `VIBEROUTER_TOKEN` in the server environment and restart VibeRouter. Clients must then send the matching `X-VibeRouter-Token` header for HTTP and WebSocket requests.
+
+In APIs, add and select an HTTPS base URL for each API family. Save an optional endpoint API key and choose View models to query its catalog. VibeRouter encrypts saved keys using Linux `systemd-creds --user` and verifies decryption before saving. Existing plaintext keys migrate at startup. Keep your original keys available when changing machines or users. Saved keys take precedence over client credentials during forwarding. A trailing `/v1` is optional. Loopback HTTP works for local servers. If the endpoint has no saved key, supply the upstream credentials in their usual headers. The relay strips the local token.
 
 - OpenAI-compatible endpoints accept `/v1/chat/completions` and `/v1/responses`. The latter also accepts WebSocket upgrades. Codex launches through the relay and new client setups enable [Responses WebSocket mode](https://developers.openai.com/api/docs/guides/websocket-mode). For an existing manual setup, set `supports_websockets = true` under `[model_providers.viberouter]` and restart Codex.
 - The relay uses the same endpoint, proxy and API key for both transports. It opens one upstream connection per WebSocket and logs the handshake. If an endpoint rejects the upgrade with HTTP 404, 405, 426 or 501, VibeRouter returns 426 so Codex can fall back to HTTP. VibeRouter never replays a turn.

@@ -67,7 +67,7 @@ type Snapshot = {
   accountGroups: Record<string, { name: string; buckets: Bucket[] }[]>
   installed: string[]
   connections: Connection[]
-  relay: boolean
+  relayTokenRequired: boolean
   localSetup: boolean
   port: number
   logs: { time: number; provider: Provider; label?: string; status: number; path: string; ms: number }[]
@@ -748,8 +748,9 @@ function App() {
                   ))}
                 </div>
                 <p className="provider-help api-forwarding-help">
-                  {data.relay ? "API forwarding is on." : <>
-                    API forwarding is off. Set <code>VIBEROUTER_TOKEN</code> before starting VibeRouter.
+                  {data.relayTokenRequired ? "API forwarding requires the relay token." : <>
+                    The relay accepts any nonempty API key. Anyone who can reach it can use saved endpoint keys.
+                    Set <code>VIBEROUTER_TOKEN</code> to restrict access.
                   </>}
                 </p>
               </section>
@@ -1036,7 +1037,8 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
   const port = data.port
   const family = codex ? "openai" : "anthropic"
   const key = codex ? "OPENAI_API_KEY" : "ANTHROPIC_API_KEY"
-  const ready = data.relay && data.connections.some(c => c.active && c.provider === family)
+  const endpoint = data.connections.find(c => c.active && c.provider === family)
+  const ready = !!endpoint
   const codexSnippet = [
     'model_provider = "viberouter"',
     '',
@@ -1046,7 +1048,7 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
     'wire_api = "responses"',
     'env_key = "OPENAI_API_KEY"',
     'supports_websockets = true',
-    'env_http_headers = { "X-VibeRouter-Token" = "VIBEROUTER_TOKEN" }',
+    ...(data.relayTokenRequired ? ['env_http_headers = { "X-VibeRouter-Token" = "VIBEROUTER_TOKEN" }'] : []),
   ].join("\n")
   const claudeSnippet = JSON.stringify({ env: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}/claude` } }, null, 2)
   return (
@@ -1058,10 +1060,11 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
           <button type="button" className="icon-sm-btn" aria-label="Close setup" onClick={onClose}><X size={15} /></button>
         </div>
         <div className="modal-body">
-          {!ready && <p role="status">Enable API forwarding and select an {names[family]}-compatible endpoint in APIs first.</p>}
-          <p>Set <code>{key}</code> to the endpoint's API key and <code>VIBEROUTER_TOKEN</code> to your server's relay token in the client environment.</p>
-          {!codex && <p>Also set Claude Code's request header before starting it.</p>}
-          {!codex && <pre>{'export ANTHROPIC_CUSTOM_HEADERS="X-VibeRouter-Token: $VIBEROUTER_TOKEN"'}</pre>}
+          {!ready && <p role="status">Select an {names[family]}-compatible endpoint in APIs first.</p>}
+          <p>Set <code>{key}</code> to {endpoint?.hasKey ? "any nonempty value. VibeRouter uses the saved endpoint key." : "the endpoint's API key."}</p>
+          {data.relayTokenRequired && <p>Set <code>VIBEROUTER_TOKEN</code> to your server's relay token.</p>}
+          {!codex && data.relayTokenRequired && <p>Also set Claude Code's request header before starting it.</p>}
+          {!codex && data.relayTokenRequired && <pre>{'export ANTHROPIC_CUSTOM_HEADERS="X-VibeRouter-Token: $VIBEROUTER_TOKEN"'}</pre>}
           {data.localSetup ? (
             <p>Apply updates the existing user config and saves a backup. Reopen <code>{client}</code> to use the proxy.</p>
           ) : (

@@ -194,13 +194,22 @@ fn launch(args: &[String]) {
             .unwrap_or("8317".into())
             .parse::<u16>()
             .expect("Invalid port");
-        for key in ["VIBEROUTER_TOKEN", "OPENAI_API_KEY"] {
-            if env::var(key).unwrap_or_default().is_empty() {
-                eprintln!("Set {key} for Codex API relay mode");
-                std::process::exit(2)
-            }
+        if env::var("OPENAI_API_KEY")
+            .unwrap_or_default()
+            .trim()
+            .is_empty()
+        {
+            eprintln!("Set OPENAI_API_KEY for Codex API relay mode");
+            std::process::exit(2)
         }
-        cmd.args(["-c","model_provider=\"viberouter\"","-c",&format!(r#"model_providers.viberouter={{name="VibeRouter",base_url="http://127.0.0.1:{port}/v1",wire_api="responses",env_key="OPENAI_API_KEY",env_http_headers={{"X-VibeRouter-Token"="VIBEROUTER_TOKEN"}},supports_websockets=true}}"#)]).args(&tail[1..]);
+        let headers = if env::var("VIBEROUTER_TOKEN").unwrap_or_default().is_empty() {
+            ""
+        } else {
+            r#",env_http_headers={"X-VibeRouter-Token"="VIBEROUTER_TOKEN"}"#
+        };
+        cmd.args(["-c", "model_provider=\"viberouter\"", "-c", &format!(
+            r#"model_providers.viberouter={{name="VibeRouter",base_url="http://127.0.0.1:{port}/v1",wire_api="responses",env_key="OPENAI_API_KEY",supports_websockets=true{headers}}}"#
+        )]).args(&tail[1..]);
     } else {
         cmd.env_remove("VIBEROUTER_TOKEN").args(tail);
     }
@@ -273,6 +282,7 @@ struct Snapshot<'a> {
     logs: VecDeque<Log>,
     installed: Vec<&'static str>,
     relay: bool,
+    relay_token_required: bool,
     local_setup: bool,
     port: u16,
 }
@@ -321,7 +331,8 @@ async fn status(State(s): State<App>, h: HeaderMap) -> Result<Response, Failure>
             .collect(),
         logs: s.logs.lock().unwrap().clone(),
         installed,
-        relay: !s.token.is_empty(),
+        relay: true,
+        relay_token_required: !s.token.is_empty(),
         local_setup: s.local_setup,
         port: s.port,
     };
@@ -635,6 +646,21 @@ async fn save(s: &App, cfg: Arc<Config>) -> Result<(), Failure> {
     s.touch();
     Ok(())
 }
+fn has_api_key(headers: &HeaderMap) -> bool {
+    let get = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+    };
+    get("x-api-key").is_some_and(|key| !key.is_empty())
+        || get("authorization")
+            .and_then(|value| value.split_once(' '))
+            .is_some_and(|(scheme, key)| {
+                scheme.eq_ignore_ascii_case("bearer") && !key.trim().is_empty()
+            })
+}
+
 async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> {
     let session = req
         .headers()
@@ -650,19 +676,18 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
     } else {
         None
     };
-    if !session && s.token.is_empty() {
-        return Err((
-            Code::SERVICE_UNAVAILABLE,
-            "Set VIBEROUTER_TOKEN to enable forwarding",
-        ));
-    }
-    if !session
-        && req
+    if !session {
+        if s.token.is_empty() {
+            if !has_api_key(req.headers()) {
+                return Err((Code::UNAUTHORIZED, "Supply a bearer token or X-API-Key"));
+            }
+        } else if req
             .headers()
             .get("x-viberouter-token")
             .is_none_or(|v| v.as_bytes() != s.token.as_bytes())
-    {
-        return Err((Code::UNAUTHORIZED, "Local token required"));
+        {
+            return Err((Code::UNAUTHORIZED, "Local token required"));
+        }
     }
     let start = Instant::now();
     let path = req.uri().path();

@@ -25,22 +25,18 @@ pub async fn apply(
         "claude" => "anthropic",
         _ => return Err(BAD),
     };
-    if s.token.is_empty()
-        || !s
-            .config
-            .lock()
-            .unwrap()
-            .connections
-            .iter()
-            .any(|c| c.provider == family && c.active)
+    if !s
+        .config
+        .lock()
+        .unwrap()
+        .connections
+        .iter()
+        .any(|c| c.provider == family && c.active)
     {
-        return Err((
-            Code::CONFLICT,
-            "Enable forwarding and select a compatible endpoint first",
-        ));
+        return Err((Code::CONFLICT, "Select a compatible endpoint first"));
     }
     let _guard = s.edit.lock().await;
-    tokio::task::spawn_blocking(move || update(&input.client, s.port))
+    tokio::task::spawn_blocking(move || update(&input.client, s.port, !s.token.is_empty()))
         .await
         .map_err(|_| {
             (
@@ -50,7 +46,7 @@ pub async fn apply(
         })?
 }
 
-fn update(client: &str, port: u16) -> Result<Json<Value>, Failure> {
+fn update(client: &str, port: u16, token_required: bool) -> Result<Json<Value>, Failure> {
     let (env_name, dir, file) = if client == "codex" {
         ("CODEX_HOME", ".codex", "config.toml")
     } else {
@@ -86,7 +82,7 @@ fn update(client: &str, port: u16) -> Result<Json<Value>, Failure> {
     let old = original.as_ref().map(|(bytes, _)| bytes.as_str());
     let base = format!("http://127.0.0.1:{port}");
     let updated = if client == "codex" {
-        codex_config(old.unwrap_or(""), &base)?
+        codex_config(old.unwrap_or(""), &base, token_required)?
     } else {
         claude_config(old.unwrap_or("{}"), &base)?
     };
@@ -126,7 +122,7 @@ const INVALID: Failure = (
     "Client config has an incompatible format. Use the manual instructions.",
 );
 
-fn codex_config(old: &str, base: &str) -> Result<String, Failure> {
+fn codex_config(old: &str, base: &str, token_required: bool) -> Result<String, Failure> {
     let mut config = old.parse::<DocumentMut>().map_err(|_| INVALID)?;
     let providers = config
         .entry("model_providers")
@@ -138,9 +134,11 @@ fn codex_config(old: &str, base: &str) -> Result<String, Failure> {
     provider["wire_api"] = value("responses");
     provider["env_key"] = value("OPENAI_API_KEY");
     provider["supports_websockets"] = value(true);
-    let mut headers = Table::new();
-    headers["X-VibeRouter-Token"] = value("VIBEROUTER_TOKEN");
-    provider["env_http_headers"] = Item::Table(headers);
+    if token_required {
+        let mut headers = Table::new();
+        headers["X-VibeRouter-Token"] = value("VIBEROUTER_TOKEN");
+        provider["env_http_headers"] = Item::Table(headers);
+    }
     providers.insert("viberouter", Item::Table(provider));
     config["model_provider"] = value("viberouter");
     Ok(config.to_string())
