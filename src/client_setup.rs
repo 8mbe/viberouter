@@ -6,6 +6,8 @@ use toml_edit::{value, DocumentMut, Item, Table};
 #[derive(Deserialize)]
 pub struct Setup {
     client: String,
+    #[serde(default)]
+    base_url: Option<String>,
 }
 
 pub async fn apply(
@@ -20,23 +22,12 @@ pub async fn apply(
             "Use the setup instructions on your computer",
         ));
     }
-    let family = match input.client.as_str() {
-        "codex" => "openai",
-        "claude" => "anthropic",
-        _ => return Err(BAD),
-    };
-    if !s
-        .config
-        .lock()
-        .unwrap()
-        .connections
-        .iter()
-        .any(|c| c.provider == family && c.active)
-    {
-        return Err((Code::CONFLICT, "Select a compatible endpoint first"));
+    if !matches!(input.client.as_str(), "codex" | "claude") {
+        return Err(BAD);
     }
+    let base = resolve_base_url(input.base_url.as_deref(), s.port)?;
     let _guard = s.edit.lock().await;
-    tokio::task::spawn_blocking(move || update(&input.client, s.port, !s.token.is_empty()))
+    tokio::task::spawn_blocking(move || update(&input.client, &base, !s.token.is_empty()))
         .await
         .map_err(|_| {
             (
@@ -46,7 +37,25 @@ pub async fn apply(
         })?
 }
 
-fn update(client: &str, port: u16, token_required: bool) -> Result<Json<Value>, Failure> {
+fn resolve_base_url(requested: Option<&str>, port: u16) -> Result<String, Failure> {
+    let Some(raw) = requested.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(format!("http://127.0.0.1:{port}"));
+    };
+    let parsed = reqwest::Url::parse(raw).map_err(|_| BAD)?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || parsed.path() != "/"
+    {
+        return Err(BAD);
+    }
+    Ok(parsed.origin().ascii_serialization())
+}
+
+fn update(client: &str, base: &str, token_required: bool) -> Result<Json<Value>, Failure> {
     let (env_name, dir, file) = if client == "codex" {
         ("CODEX_HOME", ".codex", "config.toml")
     } else {
@@ -80,11 +89,10 @@ fn update(client: &str, port: u16, token_required: bool) -> Result<Json<Value>, 
         Err(_) => return Err(fs_error),
     };
     let old = original.as_ref().map(|(bytes, _)| bytes.as_str());
-    let base = format!("http://127.0.0.1:{port}");
     let updated = if client == "codex" {
-        codex_config(old.unwrap_or(""), &base, token_required)?
+        codex_config(old.unwrap_or(""), base, token_required)?
     } else {
-        claude_config(old.unwrap_or("{}"), &base)?
+        claude_config(old.unwrap_or("{}"), base)?
     };
     let backup = if Some(updated.as_str()) != old {
         fs::create_dir_all(&folder).map_err(|_| fs_error)?;

@@ -294,7 +294,7 @@ function App() {
     setBusy(true)
     setSetupStatus(undefined)
     try {
-      const result = await request("/api/client-setup", { client })
+      const result = await request("/api/client-setup", { client, base_url: location.origin })
       const { path, backup } = await result.json()
       setSetupStatus({ text: `Saved ${path}. Restart the client.${backup ? ` Backup saved to ${backup}.` : ""}`, ok: true })
     } catch (e) {
@@ -1047,6 +1047,7 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
 }) {
   const codex = client === "codex"
   const port = data.port
+  const baseUrl = location.origin
   const family = codex ? "openai" : "anthropic"
   const key = codex ? "OPENAI_API_KEY" : "ANTHROPIC_API_KEY"
   const endpoint = data.connections.find(c => c.active && c.provider === family)
@@ -1056,13 +1057,13 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
     '',
     '[model_providers.viberouter]',
     'name = "VibeRouter"',
-    `base_url = "http://127.0.0.1:${port}/v1"`,
+    `base_url = "${baseUrl}/v1"`,
     'wire_api = "responses"',
     'env_key = "OPENAI_API_KEY"',
     'supports_websockets = true',
     ...(data.relayTokenRequired ? ['env_http_headers = { "X-VibeRouter-Token" = "VIBEROUTER_TOKEN" }'] : []),
   ].join("\n")
-  const claudeSnippet = JSON.stringify({ env: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}/claude` } }, null, 2)
+  const claudeSnippet = JSON.stringify({ env: { ANTHROPIC_BASE_URL: `${baseUrl}/claude` } }, null, 2)
   return (
     <div className="modal-overlay open" onClick={onClose}>
       <section className="modal client-setup" role="dialog" aria-modal="true" aria-labelledby="client-setup-title"
@@ -1072,7 +1073,8 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
           <button type="button" className="icon-sm-btn" aria-label="Close setup" onClick={onClose}><X size={15} /></button>
         </div>
         <div className="modal-body">
-          {!ready && <p className="client-setup-notice warn" role="status">Select an {names[family]}-compatible endpoint in APIs first.</p>}
+          {!ready && <p className="client-setup-notice warn" role="status">No {names[family]}-compatible endpoint is active yet. Select one in APIs so routed requests can succeed.</p>}
+          <p>Target URL: <code>{codex ? `${baseUrl}/v1` : `${baseUrl}/claude`}</code></p>
           <p>Set <code>{key}</code> to {endpoint?.hasKey ? "any nonempty value. VibeRouter uses the saved endpoint key." : "the endpoint's API key."}</p>
           {data.relayTokenRequired && <p>Set <code>VIBEROUTER_TOKEN</code> to your server's relay token.</p>}
           {!codex && data.relayTokenRequired && <p>Also set Claude Code's request header before starting it.</p>}
@@ -1100,8 +1102,7 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
           {data.localSetup && (
             <button
               className="btn btn-primary"
-              disabled={busy || !ready}
-              title={!ready ? `Select an ${names[family]}-compatible endpoint in APIs first` : undefined}
+              disabled={busy}
               onClick={onApply}
             >
               {busy ? "Applying…" : `Apply to ${names[client]}`}
