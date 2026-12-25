@@ -8,6 +8,8 @@ pub struct Setup {
     client: String,
     #[serde(default)]
     base_url: Option<String>,
+    #[serde(default)]
+    claude_api_only: bool,
 }
 
 pub async fn apply(
@@ -30,14 +32,16 @@ pub async fn apply(
     }
     let base = resolve_base_url(input.base_url.as_deref(), s.port)?;
     let _guard = s.edit.lock().await;
-    tokio::task::spawn_blocking(move || update(&input.client, &base, !s.token.is_empty()))
-        .await
-        .map_err(|_| {
-            fail(
-                Code::INTERNAL_SERVER_ERROR,
-                "Could not update client config. Try again or use the manual setup instructions.",
-            )
-        })?
+    tokio::task::spawn_blocking(move || {
+        update(&input.client, &base, &s.token, input.claude_api_only)
+    })
+    .await
+    .map_err(|_| {
+        fail(
+            Code::INTERNAL_SERVER_ERROR,
+            "Could not update client config. Try again or use the manual setup instructions.",
+        )
+    })?
 }
 
 fn resolve_base_url(requested: Option<&str>, port: u16) -> Result<String, Failure> {
@@ -85,7 +89,12 @@ fn fs_failure(action: &str, err: io::Error) -> Failure {
     }
 }
 
-fn update(client: &str, base: &str, token_required: bool) -> Result<Json<Value>, Failure> {
+fn update(
+    client: &str,
+    base: &str,
+    token: &str,
+    claude_api_only: bool,
+) -> Result<Json<Value>, Failure> {
     let (env_name, dir, file) = if client == "codex" {
         ("CODEX_HOME", ".codex", "config.toml")
     } else {
@@ -116,9 +125,9 @@ fn update(client: &str, base: &str, token_required: bool) -> Result<Json<Value>,
     };
     let old = original.as_ref().map(|(bytes, _)| bytes.as_str());
     let updated = if client == "codex" {
-        codex_config(old.unwrap_or(""), base, token_required)?
+        codex_config(old.unwrap_or(""), base, !token.is_empty())?
     } else {
-        claude_config(old.unwrap_or("{}"), base)?
+        claude_config(old.unwrap_or("{}"), base, token, claude_api_only)?
     };
     let backup = if Some(updated.as_str()) != old {
         fs::create_dir_all(&folder)
@@ -131,10 +140,12 @@ fn update(client: &str, base: &str, token_required: bool) -> Result<Json<Value>,
             .map_err(|e| fs_failure("creating a temporary client config", e))?;
         temp.write_all(updated.as_bytes())
             .map_err(|e| fs_failure("writing the client config", e))?;
-        if let Some((_, permissions)) = original {
-            temp.as_file()
-                .set_permissions(permissions)
-                .map_err(|e| fs_failure("preserving client config permissions", e))?;
+        if client != "claude" || token.is_empty() {
+            if let Some((_, permissions)) = original {
+                temp.as_file()
+                    .set_permissions(permissions)
+                    .map_err(|e| fs_failure("preserving client config permissions", e))?;
+            }
         }
         temp.persist(&path)
             .map_err(|e| fs_failure("saving the client config", e.error))?;
@@ -184,7 +195,7 @@ fn codex_config(old: &str, base: &str, token_required: bool) -> Result<String, F
     Ok(config.to_string())
 }
 
-fn claude_config(old: &str, base: &str) -> Result<String, Failure> {
+fn claude_config(old: &str, base: &str, token: &str, api_only: bool) -> Result<String, Failure> {
     let mut config: Value = serde_json::from_str(old).map_err(|_| invalid_config())?;
     let config_obj = config.as_object_mut().ok_or_else(invalid_config)?;
     let vars = config_obj
@@ -193,5 +204,30 @@ fn claude_config(old: &str, base: &str) -> Result<String, Failure> {
         .as_object_mut()
         .ok_or_else(invalid_config)?;
     vars.insert("ANTHROPIC_BASE_URL".into(), json!(format!("{base}/claude")));
+    if api_only {
+        vars.insert("ANTHROPIC_AUTH_TOKEN".into(), json!("viberouter-local"));
+    } else if vars.get("ANTHROPIC_AUTH_TOKEN").and_then(Value::as_str) == Some("viberouter-local") {
+        vars.remove("ANTHROPIC_AUTH_TOKEN");
+    }
+    let mut headers: Vec<&str> = vars
+        .get("ANTHROPIC_CUSTOM_HEADERS")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| {
+            !line
+                .split_once(':')
+                .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case("x-viberouter-token"))
+        })
+        .collect();
+    let relay_header = format!("X-VibeRouter-Token: {token}");
+    if !token.is_empty() {
+        headers.push(&relay_header);
+    }
+    if headers.is_empty() {
+        vars.remove("ANTHROPIC_CUSTOM_HEADERS");
+    } else {
+        vars.insert("ANTHROPIC_CUSTOM_HEADERS".into(), json!(headers.join("\n")));
+    }
     Ok(serde_json::to_string_pretty(&config).unwrap() + "\n")
 }

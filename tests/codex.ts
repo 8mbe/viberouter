@@ -122,20 +122,38 @@ try{
  console.log("Two responses on one connection passed")
  const manualRequests = socketRequests
  if(Bun.which("claude")) {
-  const endpoint=await fetch(host+"edit",{headers,method:"POST",body:JSON.stringify({action:"add",provider:"anthropic",label:"test",url:server.url.origin})})
+  const endpoint=await fetch(host+"edit",{headers,method:"POST",body:JSON.stringify({action:"add",provider:"anthropic",label:"test",url:server.url.origin,api_key:"test-claude"})})
   if(!endpoint.ok)throw Error(await endpoint.text())
+  const priority=await fetch(host+"edit",{headers,method:"POST",body:JSON.stringify({action:"priorities",priorities:{claude:true}})})
+  if(!priority.ok)throw Error(await priority.text())
   await Bun.write(root+"/claude/settings.json",JSON.stringify({env:{DISABLE_TELEMETRY:"1"}}))
-  const setup=await fetch(host+"client-setup",{headers,method:"POST",body:JSON.stringify({client:"claude"})})
+  const baseUrl="http://localhost:18732"
+  const setup=await fetch(host+"client-setup",{headers,method:"POST",body:JSON.stringify({client:"claude",base_url:baseUrl})})
   if(!setup.ok)throw Error(await setup.text())
   const {path,backup}=await setup.json()
-  if((await Bun.file(path).json()).env.DISABLE_TELEMETRY!=="1" || !(await Bun.file(backup).exists()))throw Error("Preserve and back up Claude settings")
+  const settings=(await Bun.file(path).json()).env
+  if(settings.DISABLE_TELEMETRY!=="1" || !(await Bun.file(backup).exists()))throw Error("Preserve and back up Claude settings")
+  if(settings.ANTHROPIC_BASE_URL!==baseUrl+"/claude" || settings.ANTHROPIC_AUTH_TOKEN || settings.ANTHROPIC_CUSTOM_HEADERS!==(tokenRequired ? "X-VibeRouter-Token: test-local" : undefined))throw Error("Claude gateway settings")
   const run=Bun.spawn(["timeout","18","claude","-p","--model","claude-sonnet-4-6","Say hello"],{
-   env:{...env,ANTHROPIC_API_KEY:"test-claude",...(tokenRequired ? {ANTHROPIC_CUSTOM_HEADERS:"X-VibeRouter-Token: test-local"} : {}),CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:"1"},
+   env:{...env,CLAUDE_CODE_OAUTH_TOKEN:"test-subscription",CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:"1"},
    cwd:root,stdout:"pipe",stderr:"pipe",
   })
   const [code,out,err]=await Promise.all([run.exited,new Response(run.stdout).text(),new Response(run.stderr).text()])
   if(code || !claudeSeen || !out.includes("claude-relay-ok"))throw Error(err.slice(-900)+out.slice(-500))
   console.log("Plain Claude Code received claude-relay-ok")
+  const apiOnly=await fetch(host+"client-setup",{headers,method:"POST",body:JSON.stringify({client:"claude",base_url:baseUrl,claude_api_only:true})})
+  if(!apiOnly.ok)throw Error(await apiOnly.text())
+  claudeSeen=false
+  const withoutAccount=Bun.spawn(["timeout","18","claude","-p","--model","claude-sonnet-4-6","Say hello"],{
+   env:{...env,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:"1"},cwd:root,stdout:"pipe",stderr:"pipe",
+  })
+  const [apiCode,apiOut,apiErr]=await Promise.all([withoutAccount.exited,new Response(withoutAccount.stdout).text(),new Response(withoutAccount.stderr).text()])
+  if(apiCode || !claudeSeen || !apiOut.includes("claude-relay-ok"))throw Error(apiErr.slice(-900)+apiOut.slice(-500))
+  const restore=await fetch(host+"client-setup",{headers,method:"POST",body:JSON.stringify({client:"claude",base_url:baseUrl})})
+  if(!restore.ok || (await Bun.file(path).json()).env.ANTHROPIC_AUTH_TOKEN)throw Error("Restore Claude subscription setup")
+  console.log("Claude Code API-only setup passed without account credentials")
+  const reset=await fetch(host+"edit",{headers,method:"POST",body:JSON.stringify({action:"priorities",priorities:{}})})
+  if(!reset.ok)throw Error(await reset.text())
  }
  const edit = async (data:object) => {
   const r=await fetch(host+"edit",{headers,method:"POST",body:JSON.stringify(data)})

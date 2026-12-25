@@ -668,10 +668,7 @@ async fn edit(
         }
         let label = e.label.trim();
         if label.is_empty() {
-            return Err(fail(
-                Code::BAD_REQUEST,
-                "Enter a name for this connection.",
-            ));
+            return Err(fail(Code::BAD_REQUEST, "Enter a name for this connection."));
         }
         if label.chars().count() > 80 {
             return Err(fail(
@@ -945,22 +942,39 @@ async fn save(s: &App, cfg: Arc<Config>) -> Result<(), Failure> {
     s.touch();
     Ok(())
 }
+fn bearer_key(headers: &HeaderMap) -> Option<&str> {
+    let (scheme, key) = headers
+        .get("authorization")?
+        .to_str()
+        .ok()?
+        .trim()
+        .split_once(' ')?;
+    let key = key.trim();
+    (scheme.eq_ignore_ascii_case("bearer") && !key.is_empty()).then_some(key)
+}
+
 fn has_api_key(headers: &HeaderMap) -> bool {
-    let get = |name: &str| {
-        headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-    };
-    get("x-api-key").is_some_and(|key| !key.is_empty())
-        || get("authorization")
-            .and_then(|value| value.split_once(' '))
-            .is_some_and(|(scheme, key)| {
-                scheme.eq_ignore_ascii_case("bearer") && !key.trim().is_empty()
+    headers
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|key| !key.trim().is_empty())
+        || bearer_key(headers).is_some()
+}
+
+fn claude_oauth(headers: &HeaderMap) -> bool {
+    bearer_key(headers).is_some()
+        && headers.get_all("anthropic-beta").iter().any(|value| {
+            value.to_str().is_ok_and(|value| {
+                value
+                    .split(',')
+                    .any(|beta| beta.trim().starts_with("oauth-"))
             })
+        })
 }
 
 async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> {
+    let path = req.uri().path();
+    let claude_client = path.starts_with("/claude/");
     let session = req
         .headers()
         .get("x-viberouter-session")
@@ -992,40 +1006,57 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
             .headers()
             .get("x-viberouter-token")
             .is_none_or(|v| v.as_bytes() != s.token.as_bytes())
+            && !(claude_client && bearer_key(req.headers()) == Some(s.token.as_str()))
         {
             return Err(fail(Code::UNAUTHORIZED, "Local token required"));
         }
     }
     let start = Instant::now();
-    let path = req.uri().path();
-    let claude_client = path.starts_with("/claude/");
     let provider = if claude_client || path == "/v1/messages" {
         "anthropic"
     } else {
         "openai"
     };
-    let (base, label, saved_key, client) = {
+    let (base, label, saved_key, client, subscription) = {
         let cfg = s.config.lock().unwrap();
-        let endpoint = cfg
-            .connections
-            .iter()
-            .find(|c| {
-                c.provider == provider
-                    && target.map_or(c.active, |id| {
-                        c.id == id
-                            && cfg.rules.iter().any(|rule| rule.endpoint == id)
-                            && cfg.api_keys.contains_key(id)
-                    })
-            })
-            .ok_or_else(|| fail(Code::SERVICE_UNAVAILABLE, "Select an API endpoint"))?;
-        (
-            endpoint.url.clone(),
-            endpoint.label.clone(),
-            cfg.api_keys.get(&endpoint.id).cloned(),
-            proxy::client(&s, &cfg, &endpoint.id)?,
-        )
+        let endpoint = cfg.connections.iter().find(|c| {
+            c.provider == provider
+                && target.map_or(c.active, |id| {
+                    c.id == id
+                        && cfg.rules.iter().any(|rule| rule.endpoint == id)
+                        && cfg.api_keys.contains_key(id)
+                })
+        });
+        let api_first = cfg.priorities.get("claude") == Some(&true)
+            && endpoint.is_some_and(|endpoint| cfg.api_keys.contains_key(&endpoint.id));
+        if claude_client && !session && !api_first && claude_oauth(req.headers()) {
+            (
+                "https://api.anthropic.com".into(),
+                "Claude subscription".into(),
+                None,
+                proxy::client(&s, &cfg, "global")?,
+                true,
+            )
+        } else {
+            let endpoint = endpoint.ok_or_else(|| {
+                let message = if claude_client && !session {
+                    "Sign in to Claude Code with a Claude account or select an Anthropic-compatible API in VibeRouter"
+                } else {
+                    "Select an API endpoint"
+                };
+                fail(Code::SERVICE_UNAVAILABLE, message)
+            })?;
+            (
+                endpoint.url.clone(),
+                endpoint.label.clone(),
+                cfg.api_keys.get(&endpoint.id).cloned(),
+                proxy::client(&s, &cfg, &endpoint.id)?,
+                false,
+            )
+        }
     };
     if claude_client
+        && !subscription
         && saved_key.is_none()
         && !req
             .headers()
@@ -1065,12 +1096,18 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
         "accept",
     ] {
         if (saved_key.is_some() && matches!(name, "authorization" | "x-api-key"))
-            || (claude_client && name == "authorization")
+            || (claude_client && !subscription && name == "authorization")
+            || (subscription && name == "x-api-key")
         {
             continue;
         }
-        if let Some(value) = req.headers().get(name) {
+        for value in req.headers().get_all(name) {
             out = out.header(name, value)
+        }
+    }
+    if subscription {
+        if let Some(value) = req.headers().get(header::USER_AGENT) {
+            out = out.header(header::USER_AGENT, value);
         }
     }
     if let Some(key) = saved_key {
@@ -1105,7 +1142,8 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
         });
     }
     s.touch();
-    let response = response.map_err(|err| classify_reqwest_error(&err, "forwarding the request"))?;
+    let response =
+        response.map_err(|err| classify_reqwest_error(&err, "forwarding the request"))?;
     if let Some(downstream) = downstream {
         if code == Code::SWITCHING_PROTOCOLS {
             return websocket::tunnel(downstream, response).await;
@@ -1136,6 +1174,13 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
     ] {
         if let Some(value) = response.headers().get(name) {
             result = result.header(name, value)
+        }
+    }
+    if claude_client {
+        for (name, value) in response.headers() {
+            if name.as_str().starts_with("anthropic-ratelimit-") {
+                result = result.header(name, value);
+            }
         }
     }
     Ok(result

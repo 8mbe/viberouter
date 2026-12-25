@@ -45,9 +45,13 @@ Run `bun tests/codex.ts` and `bun tests/codex.ts --no-token` with Codex installe
 
 ## Set up the usual Codex and Claude Code commands
 
-When VibeRouter runs on your computer, start it with `VIBEROUTER_LOCAL_SETUP=1`. Select a compatible endpoint in APIs, then open Set up proxy and click Apply. VibeRouter updates your user-level client config and saves a backup beside it. Reopen the client to load the new settings. To undo the change, restore the backup or remove the added provider settings if the file was new.
+When VibeRouter runs on your computer, start it with `VIBEROUTER_LOCAL_SETUP=1`. Open Set up proxy and click Apply to write the current dashboard URL into your user-level client config. VibeRouter saves a backup beside the file. Reopen the client to load the settings. To undo the change, restore the backup or remove the added settings.
 
-On a server, leave local setup off and use Setup instructions in Providers. The instructions show an SSH tunnel and the config to apply on your computer. Set the client API key as shown in the setup dialog. When the server requires a relay token, the dialog also shows how to configure it. Proxy requests use the compatible endpoint's billing.
+On a server, leave local setup off and use Setup instructions in Providers. The instructions show an SSH tunnel and the config to apply on your computer. Set the Codex API key as shown in the setup dialog. When the server requires a relay token, the dialog shows how to configure it.
+
+Sign in to Claude Code with your Claude account to use its quota through VibeRouter's `/claude/v1/messages` endpoint. VibeRouter forwards the login to Anthropic and returns the usage headers to Claude Code. With Claude Code set to API first, VibeRouter uses the active Anthropic-compatible API if it has a saved key. That request uses the API's billing.
+
+To run Claude Code without a Claude account, save a key for an Anthropic-compatible endpoint in APIs and select **Use an API key without a Claude account** in the setup dialog.
 
 ## Model priority
 
@@ -62,9 +66,9 @@ Run `viberouter launch codex -m gpt-6.3-astra` or `viberouter launch claude --mo
 
 ## Compatible APIs
 
-Use a trusted single-user machine. Local processes can edit dashboard settings, including upstream destinations. When `VIBEROUTER_TOKEN` is unset or empty, the relay accepts any nonempty key in `Authorization: Bearer <key>` or `X-API-Key`. Anyone who can reach the relay can use a saved endpoint key and incur charges. Without a saved key, the upstream provider validates the key you supply. Claude Code uses `X-API-Key` for its dedicated routes.
+Use a trusted single-user machine. Local processes can edit dashboard settings, including upstream destinations. When `VIBEROUTER_TOKEN` is unset or empty, the relay accepts any nonempty key in `Authorization: Bearer <key>` or `X-API-Key`. Anyone who can reach the relay can use a saved endpoint key and incur charges. If the Claude Code endpoint has no saved key, Claude Code must supply the upstream key in `X-API-Key`.
 
-To restrict access, set `VIBEROUTER_TOKEN` in the server environment and restart VibeRouter. Clients must then send the matching `X-VibeRouter-Token` header for HTTP and WebSocket requests.
+To restrict access, set `VIBEROUTER_TOKEN` in the server environment and restart VibeRouter. Clients must then send the matching `X-VibeRouter-Token` header for HTTP and WebSocket requests. Claude Code can also send the relay token as a bearer token on the dedicated `/claude` routes.
 
 In APIs, add and select an HTTPS base URL for each API family. Save an optional endpoint API key and choose View models to query its catalog. VibeRouter encrypts saved keys using Linux `systemd-creds --user` and verifies decryption before saving. Existing plaintext keys migrate at startup. Keep your original keys available when changing machines or users. Saved keys take precedence over client credentials during forwarding. A trailing `/v1` is optional. Loopback HTTP works for local servers. If the endpoint has no saved key, supply the upstream credentials in their usual headers. The relay strips the local token.
 

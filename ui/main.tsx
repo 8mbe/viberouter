@@ -654,12 +654,14 @@ function App() {
     }
   }
 
-  async function applySetup(client: "codex" | "claude") {
+  async function applySetup(client: "codex" | "claude", claudeApiOnly: boolean) {
     const key = "setup:" + client
     setScopedPending(key, "Applying…")
     setSetupStatus(undefined)
     try {
-      const result = await request("/api/client-setup", { client, base_url: location.origin }, undefined, `configure ${names[client]}`)
+      const result = await request("/api/client-setup", {
+        client, base_url: location.origin, claude_api_only: claudeApiOnly,
+      }, undefined, `configure ${names[client]}`)
       const payload = await parseJson(result)
       const path = payload?.path ?? "config file"
       const backup = payload?.backup
@@ -1686,7 +1688,7 @@ function App() {
           data={data}
           busy={!!pending["setup:" + setup]}
           status={setupStatus}
-          onApply={() => applySetup(setup)}
+          onApply={apiOnly => applySetup(setup, apiOnly)}
           onClose={() => { if (!pending["setup:" + setup]) setSetup(undefined) }}
         />
       )}
@@ -2355,10 +2357,11 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
   data: Snapshot
   busy: boolean
   status?: { text: string; ok: boolean }
-  onApply: () => void
+  onApply: (apiOnly: boolean) => void
   onClose: () => void
 }) {
   const isCodex = client === "codex"
+  const [apiOnly, setApiOnly] = useState(false)
   const port = data.port
   const baseUrl = location.origin
   const family = isCodex ? "openai" : "anthropic"
@@ -2366,7 +2369,6 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
   const endpoint = data.connections.find(c => c.active && c.provider === family)
   const ready = !!endpoint
   const sshSnippet = `ssh -N -L 127.0.0.1:${port}:127.0.0.1:${port} user@server`
-  const headerSnippet = 'export ANTHROPIC_CUSTOM_HEADERS="X-VibeRouter-Token: $VIBEROUTER_TOKEN"'
   const codexSnippet = [
     'model_provider = "viberouter"',
     "",
@@ -2378,7 +2380,11 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
     "supports_websockets = true",
     ...(data.relayTokenRequired ? ['env_http_headers = { "X-VibeRouter-Token" = "VIBEROUTER_TOKEN" }'] : []),
   ].join("\n")
-  const claudeSnippet = JSON.stringify({ env: { ANTHROPIC_BASE_URL: `${baseUrl}/claude` } }, null, 2)
+  const claudeSnippet = JSON.stringify({ env: {
+    ANTHROPIC_BASE_URL: `${baseUrl}/claude`,
+    ...(apiOnly ? { ANTHROPIC_AUTH_TOKEN: "viberouter-local" } : {}),
+    ...(data.relayTokenRequired ? { ANTHROPIC_CUSTOM_HEADERS: "X-VibeRouter-Token: YOUR_VIBEROUTER_TOKEN" } : {}),
+  } }, null, 2)
 
   return (
     <div className="modal-overlay open" onClick={onClose}>
@@ -2398,16 +2404,28 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
           </button>
         </div>
         <div className="modal-body">
-          {!ready && (
+          {isCodex && !ready && (
             <p className="client-setup-notice warn" role="status">
               No {names[family]}-compatible endpoint is active yet. Select one in APIs so routed requests can succeed.
             </p>
           )}
           <p>Target URL: <code>{isCodex ? `${baseUrl}/v1` : `${baseUrl}/claude`}</code></p>
-          <p>Set <code>{key}</code> to {endpoint?.hasKey ? "any nonempty value. VibeRouter uses the saved endpoint key." : "the endpoint's API key."}</p>
-          {data.relayTokenRequired && <p>Set <code>VIBEROUTER_TOKEN</code> to your server's relay token.</p>}
-          {!isCodex && data.relayTokenRequired && <p>Also set Claude Code's request header before starting it.</p>}
-          {!isCodex && data.relayTokenRequired && <CodeBlock code={headerSnippet} />}
+          {isCodex ? (
+            <p>Set <code>{key}</code> to {endpoint?.hasKey ? "any nonempty value. VibeRouter uses the saved endpoint key." : "the endpoint's API key."}</p>
+          ) : (
+            <>
+              <label>
+                <input type="checkbox" checked={apiOnly} disabled={busy} onChange={e => setApiOnly(e.target.checked)} />
+                {" "}Use an API key without a Claude account
+              </label>
+              {apiOnly ? (
+                <p>Select an Anthropic-compatible endpoint and save its key in APIs.</p>
+              ) : (
+                <p>Sign in to Claude Code to use your Claude subscription. To use a saved Anthropic-compatible API first, choose API first in Settings.</p>
+              )}
+            </>
+          )}
+          {isCodex && data.relayTokenRequired && <p>Set <code>VIBEROUTER_TOKEN</code> to your server's relay token.</p>}
           {data.localSetup ? (
             <p>Apply updates the existing user config and saves a backup. Reopen <code>{client}</code> to use the proxy.</p>
           ) : (
@@ -2417,13 +2435,14 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
               {isCodex ? (
                 <p>In <code>~/.codex/config.toml</code>, set <code>model_provider</code> before the first table and add or update the provider table below.</p>
               ) : (
-                <p>In <code>~/.claude/settings.json</code>, merge this setting into the existing <code>env</code> object.</p>
+                <p>In <code>~/.claude/settings.json</code>, merge these settings into the existing <code>env</code> object.</p>
               )}
               <CodeBlock code={isCodex ? codexSnippet : claudeSnippet} />
+              {!isCodex && data.relayTokenRequired && <p>Replace <code>YOUR_VIBEROUTER_TOKEN</code> with your server's relay token.</p>}
               <p>Then run <code>{client}</code> as usual. On your own computer, start VibeRouter with <code>VIBEROUTER_LOCAL_SETUP=1</code> to enable Apply.</p>
             </>
           )}
-          <p>Proxy requests use the API endpoint's billing.</p>
+          {isCodex && <p>Proxy requests use the API endpoint's billing.</p>}
           {status && (
             status.ok
               ? <p className="client-setup-notice ok" role="status">{status.text}</p>
@@ -2447,7 +2466,7 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
               disabled={busy}
               aria-busy={busy || undefined}
               title={busy ? "Applying configuration" : undefined}
-              onClick={onApply}
+              onClick={() => onApply(apiOnly)}
             >
               {busy ? <><Spinner />Applying…</> : `Apply to ${names[client]}`}
             </button>
