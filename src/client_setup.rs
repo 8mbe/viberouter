@@ -137,7 +137,7 @@ fn codex_config(old: &str, base: &str) -> Result<String, Failure> {
     provider["base_url"] = value(format!("{base}/v1"));
     provider["wire_api"] = value("responses");
     provider["env_key"] = value("OPENAI_API_KEY");
-    provider["supports_websockets"] = value(false);
+    provider["supports_websockets"] = value(true);
     let mut headers = Table::new();
     headers["X-VibeRouter-Token"] = value("VIBEROUTER_TOKEN");
     provider["env_http_headers"] = Item::Table(headers);

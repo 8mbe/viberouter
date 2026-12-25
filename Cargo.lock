@@ -2651,6 +2651,8 @@ dependencies = [
  "axum",
  "chrono",
  "getrandom 0.4.4",
+ "hyper",
+ "hyper-util",
  "reqwest",
  "serde",
  "serde_json",

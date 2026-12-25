@@ -8,6 +8,7 @@ mod history;
 mod models;
 mod proxy;
 mod routing;
+mod websocket;
 use axum::{
     body::Body,
     extract::{Request, State},
@@ -199,7 +200,7 @@ fn launch(args: &[String]) {
                 std::process::exit(2)
             }
         }
-        cmd.args(["-c","model_provider=\"viberouter\"","-c",&format!(r#"model_providers.viberouter={{name="VibeRouter",base_url="http://127.0.0.1:{port}/v1",wire_api="responses",env_key="OPENAI_API_KEY",env_http_headers={{"X-VibeRouter-Token"="VIBEROUTER_TOKEN"}},supports_websockets=false}}"#)]).args(&tail[1..]);
+        cmd.args(["-c","model_provider=\"viberouter\"","-c",&format!(r#"model_providers.viberouter={{name="VibeRouter",base_url="http://127.0.0.1:{port}/v1",wire_api="responses",env_key="OPENAI_API_KEY",env_http_headers={{"X-VibeRouter-Token"="VIBEROUTER_TOKEN"}},supports_websockets=true}}"#)]).args(&tail[1..]);
     } else {
         cmd.env_remove("VIBEROUTER_TOKEN").args(tail);
     }
@@ -713,7 +714,12 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
         } else {
             route
         };
-    let mut out = client.post(url);
+    let upgrade = req.method() == axum::http::Method::GET;
+    let mut out = if upgrade {
+        websocket::handshake(&client, &url, req.headers())?
+    } else {
+        client.post(url)
+    };
     for name in [
         "authorization",
         "x-api-key",
@@ -741,12 +747,14 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
             out.bearer_auth(key)
         };
     }
-    let response = out
-        .body(reqwest::Body::wrap_stream(
+    let mut req = req;
+    let downstream = upgrade.then(|| hyper::upgrade::on(&mut req));
+    if !upgrade {
+        out = out.body(reqwest::Body::wrap_stream(
             req.into_body().into_data_stream(),
-        ))
-        .send()
-        .await;
+        ));
+    }
+    let response = out.send().await;
     let code = response
         .as_ref()
         .map(|r| r.status())
@@ -765,6 +773,22 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
     }
     s.touch();
     let response = response.map_err(|_| (Code::BAD_GATEWAY, "Upstream connection failed"))?;
+    if let Some(downstream) = downstream {
+        if code == Code::SWITCHING_PROTOCOLS {
+            return websocket::tunnel(downstream, response).await;
+        }
+        if code.is_success()
+            || matches!(
+                code,
+                Code::NOT_FOUND
+                    | Code::METHOD_NOT_ALLOWED
+                    | Code::NOT_IMPLEMENTED
+                    | Code::UPGRADE_REQUIRED
+            )
+        {
+            return Err((Code::UPGRADE_REQUIRED, "Use HTTP POST for this endpoint"));
+        }
+    }
     let mut result = Response::builder().status(code);
     for name in [
         "content-type",
@@ -878,7 +902,7 @@ async fn serve() {
         .route("/claude/v1/messages/count_tokens", post(relay))
         .route("/v1/chat/completions", post(relay))
         .route("/v1/messages", post(relay))
-        .route("/v1/responses", post(relay))
+        .route("/v1/responses", post(relay).get(relay))
         .layer(axum::middleware::from_fn(
             move |req: Request, next: axum::middleware::Next| {
                 let access = access.clone();

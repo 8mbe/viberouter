@@ -1045,7 +1045,7 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
     `base_url = "http://127.0.0.1:${port}/v1"`,
     'wire_api = "responses"',
     'env_key = "OPENAI_API_KEY"',
-    'supports_websockets = false',
+    'supports_websockets = true',
     'env_http_headers = { "X-VibeRouter-Token" = "VIBEROUTER_TOKEN" }',
   ].join("\n")
   const claudeSnippet = JSON.stringify({ env: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}/claude` } }, null, 2)

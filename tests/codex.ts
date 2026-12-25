@@ -2,7 +2,28 @@ const root=(await Bun.$`mktemp -d`.text()).trim()
 const env={HOME:root,PATH:process.env.PATH,CODEX_HOME:root,VIBEROUTER_HOME:root,VIBEROUTER_PORT:"18732",VIBEROUTER_LOCAL_SETUP:"1",VIBEROUTER_TOKEN:"test-local",OPENAI_API_KEY:"test-upstream",CLAUDE_CONFIG_DIR:root+"/claude"}
 let seen=false
 let claudeSeen=false
-const server=Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req){
+let allowSockets = true
+let socketRequests = 0
+let refused = 0
+const reply = (id: string) => {
+ const item={type:"message",id:"msg_1",role:"assistant",content:[{type:"output_text",text:"relay-ok"}]}
+ return [{type:"response.created",response:{id}},{type:"response.output_item.done",item},{type:"response.completed",response:{id,status:"completed",output:[item]}}]
+}
+const server=Bun.serve({hostname:"127.0.0.1",port:0,websocket: {
+ message(socket, message) {
+  const request = JSON.parse(message.toString())
+  if(request.type !== "response.create" || request.model !== "gpt-5.4") return socket.close(1008)
+  socketRequests++
+  for (const event of reply("resp_"+socketRequests)) socket.send(JSON.stringify(event))
+ }
+},async fetch(req, server){
+ if(req.headers.get("upgrade")==="websocket"){
+  if(new URL(req.url).pathname!=="/v1/responses"||req.headers.get("authorization")!=="Bearer test-upstream"||
+     ["x-viberouter-token","x-viberouter-session","x-viberouter-endpoint"].some(key=>req.headers.has(key))) return new Response(null,{status:403})
+  if(!allowSockets){refused++;return new Response(null,{status:405})}
+  if(server.upgrade(req)) return
+  return new Response(null,{status:400})
+ }
  if(req.method==="GET"){
   const path=new URL(req.url).pathname
   const id=path.startsWith("/extra/")?"gpt-6-3-astra":req.headers.has("x-api-key")?"claude-sonnet-4-6":"gpt-5.4"
@@ -24,8 +45,7 @@ const server=Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req){
   return new Response(events.map(e=>"event: "+e.type+"\ndata: "+JSON.stringify(e)+"\n\n").join(""),{headers:{"content-type":"text/event-stream"}})
  }
  seen=new URL(req.url).pathname==="/v1/responses"&&req.headers.get("authorization")==="Bearer test-upstream"&&!req.headers.has("x-viberouter-token")
- const item={type:"message",id:"msg_1",role:"assistant",content:[{type:"output_text",text:"relay-ok"}]}
- return new Response([{type:"response.created",response:{id:"resp_1"}},{type:"response.output_item.done",item},{type:"response.completed",response:{id:"resp_1",status:"completed",output:[item]}}].map(e=>"data: "+JSON.stringify(e)+"\n\n").join(""),{headers:{"content-type":"text/event-stream"}})
+ return new Response(reply("r1").map(e=>"data: "+JSON.stringify(e)+"\n\n").join(""),{headers:{"content-type":"text/event-stream"}})
 }})
 const bin=process.cwd()+"/target/release/viberouter"
 const child=Bun.spawn([bin],{env,stdout:"pipe",stderr:"inherit"})
@@ -52,7 +72,9 @@ try{
  }
  const run=Bun.spawn(["timeout","18",bin,"launch","codex","--relay","exec","--skip-git-repo-check","--ephemeral","-m","gpt-5.4","Say hello"],{env,cwd:root,stdout:"pipe",stderr:"pipe"})
  const [exit,out,err]=await Promise.all([run.exited,new Response(run.stdout).text(),new Response(run.stderr).text()])
- if(exit||!seen||!out.includes("relay-ok"))throw Error(err.slice(-900)+out.slice(-100))
+ if(exit||!socketRequests||seen||!out.includes("relay-ok"))throw Error("Codex WebSocket: "+err.slice(-900)+out.slice(-100))
+ console.log("Codex WebSocket relay passed")
+ allowSockets = false
  await Bun.write(root+"/config.toml",'approval_policy = "never"\n')
  const setup=await fetch(host+"client-setup",{headers,method:"POST",body:JSON.stringify({client:"codex"})})
  if(!setup.ok)throw Error(await setup.text())
@@ -61,7 +83,35 @@ try{
  seen=false
  const direct=Bun.spawn(["timeout","18","codex","exec","--skip-git-repo-check","--ephemeral","-m","gpt-5.4","Say hello"],{env,cwd:root,stdout:"pipe",stderr:"pipe"})
  const [directCode,directOut,directErr]=await Promise.all([direct.exited,new Response(direct.stdout).text(),new Response(direct.stderr).text()])
- if(directCode || !seen || !directOut.includes("relay-ok"))throw Error(directErr.slice(-900)+directOut.slice(-100))
+ if(directCode || !refused || !seen || !directOut.includes("relay-ok"))throw Error(directErr.slice(-900)+directOut.slice(-100))
+ console.log("HTTP fallback passed")
+ allowSockets = true
+ const wsUrl = "ws://127.0.0.1:18732/v1/responses"
+ const denied = await fetch(host.replace("/api/", "/v1/responses"))
+ if (denied.status !== 401) throw Error("GET needs the local token")
+ await new Promise<void>((resolve, reject) => {
+  const socket = new WebSocket(wsUrl, { headers: {
+   "X-VibeRouter-Token": "test-local", Authorization: "Bearer test-upstream",
+  }})
+  let completed = 0
+  const timer = setTimeout(() => { socket.close(); reject(Error("Socket timeout")) }, 5000)
+  const send = (previous_response_id?: string) =>
+   socket.send(JSON.stringify({ type: "response.create", model: "gpt-5.4", input: [], previous_response_id }))
+  socket.onopen = () => send()
+  socket.onmessage = ({ data }) => {
+   const event = JSON.parse(data)
+   if (event.type !== "response.completed") return
+   if (++completed === 1) send(event.response.id)
+   else socket.close(1000)
+  }
+  socket.onclose = () => {
+   clearTimeout(timer)
+   if (completed === 2) resolve()
+   else reject(Error("Expected two turns on one socket"))
+  }
+ })
+ console.log("Two responses on one connection passed")
+ const manualRequests = socketRequests
  if(Bun.which("claude")) {
   const endpoint=await fetch(host+"edit",{headers,method:"POST",body:JSON.stringify({action:"add",provider:"anthropic",label:"test",url:server.url.origin})})
   if(!endpoint.ok)throw Error(await endpoint.text())
@@ -102,6 +152,7 @@ try{
   const [code,out,err]=await Promise.all([routed.exited,new Response(routed.stdout).text(),new Response(routed.stderr).text()])
   if(code||!out.includes("relay-ok"))throw Error(rule.client+" routing: "+err.slice(-600)+out.slice(-200))
  }
+ if(socketRequests <= manualRequests) throw Error("Session WebSocket routing")
  const subscription = {...rules[0], apiFirst:false, defaultModel:true}
  const conflict=await fetch(host+"edit",{headers,method:"POST",body:JSON.stringify({action:"routing",rules:[subscription,{...subscription,subscription:"gpt-5.4",defaultModel:false}]})})
  if(conflict.status!==409)throw Error("Ambiguous alias accepted")

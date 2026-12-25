@@ -66,7 +66,8 @@ Use a trusted single-user machine. Local processes can edit dashboard settings, 
 
 In APIs, add and select an HTTPS base URL for each API family. Save an optional endpoint API key and choose View models to query its catalog. VibeRouter encrypts saved keys using Linux `systemd-creds --user` and verifies decryption before saving. Existing plaintext keys migrate at startup. Keep your original keys available when changing machines or users. Saved keys take precedence over client credentials during forwarding. A trailing `/v1` is optional. Loopback HTTP works for local servers. Send POST requests to the local server with `X-VibeRouter-Token` set to the local token. If the endpoint has no saved key, supply the upstream credentials in their usual headers. The relay strips the local token.
 
-- OpenAI-compatible endpoints accept `/v1/chat/completions` and `/v1/responses`.
+- OpenAI-compatible endpoints accept `/v1/chat/completions` and `/v1/responses`. The latter also accepts WebSocket upgrades. Codex launches through the relay and new client setups enable [Responses WebSocket mode](https://developers.openai.com/api/docs/guides/websocket-mode). For an existing manual setup, set `supports_websockets = true` under `[model_providers.viberouter]` and restart Codex.
+- The relay uses the same endpoint, proxy and API key for both transports. It opens one upstream connection per WebSocket and logs the handshake. If an endpoint rejects the upgrade with HTTP 404, 405, 426 or 501, VibeRouter returns 426 so Codex can fall back to HTTP. VibeRouter never replays a turn.
 - Anthropic-compatible endpoints accept `/v1/messages`.
 
 The server keeps the latest 200 request metadata entries in memory. Change the port with `VIBEROUTER_PORT` and the data directory with `VIBEROUTER_HOME` (default `~/.viberouter`).

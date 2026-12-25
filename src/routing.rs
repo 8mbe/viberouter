@@ -300,7 +300,7 @@ pub fn apply(
     let token = token.unwrap();
     if client == "codex" {
         cmd.env("VIBEROUTER_SESSION",token).env("VIBEROUTER_ENDPOINT",&rule.endpoint)
-            .args(["-c","model_provider=\"viberouter_session\"","-c",&format!(r#"model_providers.viberouter_session={{name="VibeRouter",base_url="{base}/v1",wire_api="responses",supports_websockets=false,env_http_headers={{"X-VibeRouter-Session"="VIBEROUTER_SESSION","X-VibeRouter-Endpoint"="VIBEROUTER_ENDPOINT"}}}}"#)]);
+            .args(["-c","model_provider=\"viberouter_session\"","-c",&format!(r#"model_providers.viberouter_session={{name="VibeRouter",base_url="{base}/v1",wire_api="responses",supports_websockets=true,env_http_headers={{"X-VibeRouter-Session"="VIBEROUTER_SESSION","X-VibeRouter-Endpoint"="VIBEROUTER_ENDPOINT"}}}}"#)]);
     } else {
         cmd.env("ANTHROPIC_BASE_URL", format!("{base}/claude"))
             .env_remove("ANTHROPIC_AUTH_TOKEN")
