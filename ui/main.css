@@ -444,13 +444,19 @@ input:focus-visible {
   white-space: nowrap;
 }
 
-.btn:hover {
+.btn:hover:not(:disabled) {
   background: var(--bg-subtle);
   border-color: var(--border-strong);
 }
 
-.btn:active {
+.btn:active:not(:disabled) {
   transform: translateY(0.5px);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
 }
 
 .btn-primary {
@@ -459,7 +465,7 @@ input:focus-visible {
   border-color: var(--ink-btn);
 }
 
-.btn-primary:hover {
+.btn-primary:hover:not(:disabled) {
   background: var(--ink-btn-hover);
   border-color: var(--ink-btn-hover);
 }
@@ -1712,6 +1718,23 @@ code,
 }
 .client-setup p {
   overflow-wrap: anywhere;
+}
+.client-setup-notice {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  border: 1px solid transparent;
+}
+.client-setup-notice.ok {
+  background: var(--status-ok-bg);
+  color: var(--status-ok);
+  border-color: color-mix(in srgb, var(--status-ok) 30%, transparent);
+}
+.client-setup-notice.warn {
+  background: var(--status-warn-bg);
+  color: var(--status-warn);
+  border-color: color-mix(in srgb, var(--status-warn) 30%, transparent);
 }
 .axis.quota-axis {
   display: flex;

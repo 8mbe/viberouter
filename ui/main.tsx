@@ -249,7 +249,7 @@ function App() {
     [dialog, modal] = useState<Dialog>(),
     [catalog, setCatalog] = useState<string>(),
     [setup, setSetup] = useState<"codex" | "claude">(),
-    [setupStatus, setSetupStatus] = useState(""),
+    [setupStatus, setSetupStatus] = useState<{ text: string; ok: boolean }>(),
     [busy, setBusy] = useState(false),
     [viewed, view] = useState<Record<string, string>>({})
   const [locked,setLocked]=useState<boolean>()
@@ -292,13 +292,13 @@ function App() {
   }
   async function applySetup(client: "codex" | "claude") {
     setBusy(true)
-    setSetupStatus("")
+    setSetupStatus(undefined)
     try {
       const result = await request("/api/client-setup", { client })
       const { path, backup } = await result.json()
-      setSetupStatus(`Saved ${path}. Restart the client.${backup ? ` Backup saved to ${backup}.` : ""}`)
+      setSetupStatus({ text: `Saved ${path}. Restart the client.${backup ? ` Backup saved to ${backup}.` : ""}`, ok: true })
     } catch (e) {
-      setSetupStatus(e instanceof Error ? e.message : String(e))
+      setSetupStatus({ text: e instanceof Error ? e.message : String(e), ok: false })
     } finally {
       setBusy(false)
     }
@@ -695,7 +695,7 @@ function App() {
                               )}
                               {(p === "codex" || p === "claude") && (
                                 <button className="btn" onClick={() => {
-                                  setSetupStatus("")
+                                  setSetupStatus(undefined)
                                   setSetup(p)
                                 }}>{data.localSetup ? "Set up proxy" : "Setup instructions"}</button>
                               )}
@@ -1041,7 +1041,7 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
   client: "codex" | "claude"
   data: Snapshot
   busy: boolean
-  status: string
+  status?: { text: string; ok: boolean }
   onApply: () => void
   onClose: () => void
 }) {
@@ -1072,7 +1072,7 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
           <button type="button" className="icon-sm-btn" aria-label="Close setup" onClick={onClose}><X size={15} /></button>
         </div>
         <div className="modal-body">
-          {!ready && <p role="status">Select an {names[family]}-compatible endpoint in APIs first.</p>}
+          {!ready && <p className="client-setup-notice warn" role="status">Select an {names[family]}-compatible endpoint in APIs first.</p>}
           <p>Set <code>{key}</code> to {endpoint?.hasKey ? "any nonempty value. VibeRouter uses the saved endpoint key." : "the endpoint's API key."}</p>
           {data.relayTokenRequired && <p>Set <code>VIBEROUTER_TOKEN</code> to your server's relay token.</p>}
           {!codex && data.relayTokenRequired && <p>Also set Claude Code's request header before starting it.</p>}
@@ -1093,11 +1093,20 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
             </>
           )}
           <p>Proxy requests use the API endpoint's billing.</p>
-          {status && <p role="status">{status}</p>}
+          {status && <p className={`client-setup-notice ${status.ok ? "ok" : "warn"}`} role="status">{status.text}</p>}
         </div>
         <div className="modal-foot">
           <button className="btn" onClick={onClose}>Close</button>
-          {data.localSetup && <button className="btn btn-primary" disabled={busy || !ready} onClick={onApply}>Apply to {names[client]}</button>}
+          {data.localSetup && (
+            <button
+              className="btn btn-primary"
+              disabled={busy || !ready}
+              title={!ready ? `Select an ${names[family]}-compatible endpoint in APIs first` : undefined}
+              onClick={onApply}
+            >
+              {busy ? "Applying…" : `Apply to ${names[client]}`}
+            </button>
+          )}
         </div>
       </section>
     </div>
