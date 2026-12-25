@@ -5,6 +5,7 @@ mod codex;
 mod credentials;
 mod history;
 mod models;
+mod routing;
 use axum::{
     body::Body,
     extract::{Request, State},
@@ -63,6 +64,10 @@ struct Connection {
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Config {
+    #[serde(default)]
+    priorities: HashMap<String, bool>,
+    #[serde(default)]
+    rules: Vec<routing::Rule>,
     connections: Vec<Connection>,
     #[serde(default)]
     encrypted_keys: String,
@@ -76,6 +81,8 @@ fn load() -> Config {
             .expect("Invalid configuration");
     }
     Config {
+        priorities: Default::default(),
+        rules: vec![],
         encrypted_keys: Default::default(),
         api_keys: Default::default(),
         connections: CLIS
@@ -124,12 +131,29 @@ fn launch(args: &[String]) {
     } else {
         None
     };
-    let c = accounts::choose(
+    let selected = accounts::choose(
         &cfg,
         p,
         p != "agy" && !resume && !setup,
         account.or(resumed.as_ref()),
-    )
+    );
+    let mut cmd = std::process::Command::new(p);
+    let mut launch_args = tail.to_vec();
+    let api = !setup
+        && !resume
+        && account.is_none()
+        && p != "agy"
+        && (!cfg.rules.is_empty() || cfg.priorities.contains_key(p))
+        && {
+            credentials::unlock(&mut cfg).expect("Read endpoint configuration");
+            routing::apply(&cfg, p, &mut launch_args, selected.as_ref(), &mut cmd)
+        };
+    let tail = &launch_args[..];
+    let c = if api {
+        accounts::choose(&cfg, p, false, None)
+    } else {
+        selected
+    }
     .unwrap_or_else(|| {
         eprintln!("No available profile. Check Providers or specify --account.");
         std::process::exit(2)
@@ -137,7 +161,6 @@ fn launch(args: &[String]) {
     if !setup && !resume && p != "agy" {
         accounts::remember_profile(&c);
     }
-    let mut cmd = std::process::Command::new(p);
     if c.id != *p {
         let dir = home().join("profiles").join(&c.id);
         fs::create_dir_all(&dir).expect("Create profile");
@@ -151,6 +174,7 @@ fn launch(args: &[String]) {
         );
     }
     if p == "claude"
+        && !api
         && !tail.iter().any(|a| {
             matches!(
                 a.as_str(),
@@ -185,8 +209,10 @@ fn launch(args: &[String]) {
 }
 #[derive(Clone)]
 struct App {
+    launcher_token: String,
     groups: Arc<Mutex<Vec<accounts::Group>>>,
     agy_wake: Arc<tokio::sync::Notify>,
+    catalog_wake: Arc<tokio::sync::Notify>,
     local_setup: bool,
     port: u16,
     codex: Arc<Mutex<HashMap<String, &'static str>>>,
@@ -229,6 +255,8 @@ struct ConnectionView<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Snapshot<'a> {
+    priorities: &'a HashMap<String, bool>,
+    rules: &'a [routing::Rule],
     groups: Vec<accounts::Group>,
     codex: HashMap<String, &'static str>,
     connections: Vec<ConnectionView<'a>>,
@@ -264,6 +292,8 @@ async fn status(State(s): State<App>, h: HeaderMap) -> Result<Response, Failure>
     }
     let config = s.config.lock().unwrap().clone();
     let snapshot = Snapshot {
+        priorities: &config.priorities,
+        rules: &config.rules,
         groups: s.groups.lock().unwrap().clone(),
         codex: s.codex.lock().unwrap().clone(),
         connections: config
@@ -285,6 +315,8 @@ async fn status(State(s): State<App>, h: HeaderMap) -> Result<Response, Failure>
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Edit {
+    priorities: Option<HashMap<String, bool>>,
+    rules: Option<Vec<routing::Rule>>,
     action: String,
     id: String,
     provider: String,
@@ -335,7 +367,20 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
     if key.len() > 8192 || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
         return Err((Code::BAD_REQUEST, "Invalid API key format"));
     }
-    if e.action == "add" {
+    if e.action == "priorities" {
+        let priorities = e.priorities.ok_or(BAD)?;
+        if priorities
+            .keys()
+            .any(|key| !matches!(key.as_str(), "codex" | "claude"))
+        {
+            return Err(BAD);
+        }
+        cfg.priorities = priorities;
+    } else if e.action == "routing" {
+        let rules = e.rules.ok_or(BAD)?;
+        routing::validate(&rules, list)?;
+        cfg.rules = rules;
+    } else if e.action == "add" {
         let p = e.provider.as_str();
         if !PROVIDERS.contains(&p)
             || p == "agy"
@@ -409,6 +454,10 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
                 if !key.is_empty() {
                     cfg.api_keys.insert(e.id.clone(), key.into());
                 }
+                if list[i].url != url || !key.is_empty() || e.remove_key {
+                    cfg.rules
+                        .retain(|rule| rule.endpoint != e.id || rule.catalog.is_none());
+                }
                 list[i].label = label.into();
                 list[i].url = url;
                 list[i].favicon = favicon;
@@ -419,6 +468,7 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
                 }
             }
             "delete" if list[i].id != p => {
+                cfg.rules.retain(|rule| rule.endpoint != e.id);
                 cfg.api_keys.remove(&e.id);
                 if list.remove(i).active {
                     if let Some(a) = list.iter_mut().find(|a| a.provider == p) {
@@ -464,7 +514,12 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
                 "Could not encrypt API keys using systemd-creds",
             ))?;
     }
+    let refresh_catalogs =
+        !cfg.priorities.is_empty() && matches!(e.action.as_str(), "priorities" | "add" | "update");
     save(&s, Arc::new(cfg)).await?;
+    if refresh_catalogs {
+        s.catalog_wake.notify_one();
+    }
     if e.provider == "codex" {
         s.wake.notify_one();
     }
@@ -489,16 +544,31 @@ async fn save(s: &App, cfg: Arc<Config>) -> Result<(), Failure> {
     Ok(())
 }
 async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> {
-    if s.token.is_empty() {
+    let session = req
+        .headers()
+        .get("x-viberouter-session")
+        .is_some_and(|v| v.as_bytes() == s.launcher_token.as_bytes());
+    let target = if session {
+        Some(
+            req.headers()
+                .get("x-viberouter-endpoint")
+                .and_then(|v| v.to_str().ok())
+                .ok_or(BAD)?,
+        )
+    } else {
+        None
+    };
+    if !session && s.token.is_empty() {
         return Err((
             Code::SERVICE_UNAVAILABLE,
             "Set VIBEROUTER_TOKEN to enable forwarding",
         ));
     }
-    if req
-        .headers()
-        .get("x-viberouter-token")
-        .is_none_or(|v| v.as_bytes() != s.token.as_bytes())
+    if !session
+        && req
+            .headers()
+            .get("x-viberouter-token")
+            .is_none_or(|v| v.as_bytes() != s.token.as_bytes())
     {
         return Err((Code::UNAUTHORIZED, "Local token required"));
     }
@@ -515,7 +585,14 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
         let endpoint = cfg
             .connections
             .iter()
-            .find(|c| c.provider == provider && c.active)
+            .find(|c| {
+                c.provider == provider
+                    && target.map_or(c.active, |id| {
+                        c.id == id
+                            && cfg.rules.iter().any(|rule| rule.endpoint == id)
+                            && cfg.api_keys.contains_key(id)
+                    })
+            })
             .ok_or((Code::SERVICE_UNAVAILABLE, "Select an API endpoint"))?;
         (
             endpoint.url.clone(),
@@ -652,8 +729,10 @@ async fn serve() {
     }
     let journaled = history::replay(&mut config);
     let app = App {
+        launcher_token: routing::issue_token().expect("Create private launcher token"),
         groups: Default::default(),
         agy_wake: Default::default(),
+        catalog_wake: Default::default(),
         local_setup: env::var("VIBEROUTER_LOCAL_SETUP").as_deref() == Ok("1"),
         port,
         codex: Default::default(),
@@ -676,6 +755,7 @@ async fn serve() {
             eprintln!("Could not merge the quota journal into config.json");
         }
     }
+    tokio::spawn(models::refresh_catalogs(app.clone()));
     tokio::spawn(accounts::antigravity(app.clone()));
     tokio::spawn(codex::monitor(app.clone()));
     let router = Router::new()

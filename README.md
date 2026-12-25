@@ -47,6 +47,17 @@ When VibeRouter runs on your computer, start it with `VIBEROUTER_LOCAL_SETUP=1` 
 
 On a server, leave local setup off and use Setup instructions in Providers. The instructions show an SSH tunnel and the config to apply on your computer. The clients need `VIBEROUTER_TOKEN` and the selected API endpoint's key in their environment. Claude Code also needs its custom header as shown in the setup dialog. Proxy requests use the compatible endpoint's billing.
 
+## Model priority
+
+Save keys in APIs, then choose a priority for Codex and Claude Code independently in Settings. Codex searches OpenAI-compatible endpoints. Claude Code searches Anthropic-compatible endpoints. Each choice covers every model and applies to newly added endpoints automatically.
+
+- API first uses a matching saved endpoint, falling back to the subscription if none matches or the local service is unavailable.
+- Subscription first uses a profile with available quota. When all profiles report exhaustion, a new launch uses a matching paid API. Profiles with unknown quota remain eligible.
+
+VibeRouter refreshes catalogs in the background on startup, after configuration changes and every 15 minutes. Exact IDs win over unique punctuation variants such as `gpt-6.3-astra` and `gpt-6-3-astra`. The active endpoint wins ties. Existing custom aliases still apply.
+
+Run `viberouter launch codex -m gpt-6.3-astra` or `viberouter launch claude --model MODEL`. Without a model flag, VibeRouter looks for a configured model in the client profile. Explicit account selection, resume and manual relay commands bypass these rules. Model preferences apply at launch. Provider errors return to the client without replaying requests. The launcher authenticates its endpoint-specific requests using the local user’s private `launcher.token` file. General API clients still require `VIBEROUTER_TOKEN`.
+
 ## Compatible APIs
 
 Use a trusted single-user machine. Local processes can edit dashboard settings, including upstream destinations. Set a private `VIBEROUTER_TOKEN` in the server environment before starting to enable API forwarding. Leave it unset for dashboard and CLI use only.

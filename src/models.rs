@@ -111,3 +111,73 @@ pub async fn list(
         json!({"models": models.into_values().collect::<Vec<_>>(), "truncated": true}),
     ))
 }
+
+// Keep discovery off the launch and streaming paths. Recheck the endpoint
+// under the edit lock so a late response cannot overwrite a newer key or URL.
+pub async fn refresh_catalogs(s: App) {
+    loop {
+        let snapshot = s.config.lock().unwrap().clone();
+        for c in &snapshot.connections {
+            let client = match c.provider.as_str() {
+                "openai" => "codex",
+                "anthropic" => "claude",
+                _ => continue,
+            };
+            if !snapshot.priorities.contains_key(client) || !snapshot.api_keys.contains_key(&c.id) {
+                continue;
+            }
+            let mut headers = HeaderMap::new();
+            headers.insert("x-viberouter", "dashboard".parse().unwrap());
+            let response = list(State(s.clone()), headers, Path(c.id.clone())).await;
+            let ids: Vec<String> = match response {
+                Ok(Json(result)) => result["models"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| m["id"].as_str())
+                    .filter(|id| {
+                        !id.starts_with('-')
+                            && id.len() <= 256
+                            && id.bytes().all(|b| b.is_ascii_graphic())
+                    })
+                    .take(20000)
+                    .map(str::to_owned)
+                    .collect(),
+                Err(_) => Vec::new(),
+            };
+            let _guard = s.edit.lock().await;
+            let current = s.config.lock().unwrap().clone();
+            if !current.priorities.contains_key(client)
+                || current.api_keys.get(&c.id) != snapshot.api_keys.get(&c.id)
+                || !current
+                    .connections
+                    .iter()
+                    .any(|a| a.id == c.id && a.url == c.url)
+            {
+                continue;
+            }
+            let existing = current
+                .rules
+                .iter()
+                .find(|r| r.endpoint == c.id && r.catalog.is_some());
+            if existing
+                .and_then(|r| r.catalog.as_ref())
+                .is_some_and(|old| *old == ids)
+                || (existing.is_none() && ids.is_empty())
+            {
+                continue;
+            }
+            let mut cfg = Config::clone(&current);
+            cfg.rules
+                .retain(|r| r.endpoint != c.id || r.catalog.is_none());
+            if !ids.is_empty() {
+                cfg.rules.push(routing::catalog(client, c.id.clone(), ids));
+            }
+            if save(&s, Arc::new(cfg)).await.is_err() {
+                eprintln!("Could not save model catalog")
+            }
+        }
+        drop(snapshot);
+        tokio::select! {_=tokio::time::sleep(Duration::from_secs(900))=>{},_=s.catalog_wake.notified()=>{}}
+    }
+}

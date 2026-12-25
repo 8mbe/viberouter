@@ -3,7 +3,14 @@ const env={HOME:root,PATH:process.env.PATH,CODEX_HOME:root,VIBEROUTER_HOME:root,
 let seen=false
 let claudeSeen=false
 const server=Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req){
- await req.arrayBuffer()
+ if(req.method==="GET"){
+  const path=new URL(req.url).pathname
+  const id=path.startsWith("/extra/")?"gpt-6-3-astra":req.headers.has("x-api-key")?"claude-sonnet-4-6":"gpt-5.4"
+  return Response.json({data:[{id}]})
+ }
+ const body=await req.json()
+ if(req.headers.has("x-viberouter-session")||req.headers.has("x-viberouter-endpoint"))return new Response(null,{status:400})
+ if(body.model==="gpt-5-4") return new Response(null,{status:400})
  if(new URL(req.url).pathname==="/v1/messages") {
   claudeSeen=req.headers.get("x-api-key")==="test-claude" && !req.headers.has("x-viberouter-token") && !req.headers.has("authorization")
   const events=[
@@ -71,5 +78,56 @@ try{
   if(code || !claudeSeen || !out.includes("claude-relay-ok"))throw Error(err.slice(-900)+out.slice(-500))
   console.log("Plain Claude Code received claude-relay-ok")
  }
+ const edit = async (data:object) => {
+  const r=await fetch(host+"edit",{headers,method:"POST",body:JSON.stringify(data)})
+  if(!r.ok)throw Error(await r.text())
+ }
+ const apis=(await state()).connections.filter((a:any)=>a.url)
+ const rules=[]
+ for(const api of apis){
+  const codex=api.provider==="openai"
+  await edit({action:"update",id:api.id,label:api.label,url:api.url,api_key:codex?"test-upstream":"test-claude"})
+  rules.push({client:codex?"codex":"claude",endpoint:api.id,subscription:codex?"gpt-5-4":"claude-sonnet-4.6",api:codex?"gpt-5.4":"claude-sonnet-4-6",apiFirst:true,defaultModel:false})
+ }
+ const autoRules=rules.map(rule => ({...rule, catalog:[rule.api], api:"", subscription:""}))
+ await edit({action:"routing",rules:autoRules})
+ if((await state()).rules[0].catalog[0]!==rules[0].api)throw Error("Automatic catalog persistence")
+ for(const rule of rules){
+  const codex=rule.client==="codex"
+  const args=codex?["exec","--skip-git-repo-check","--ephemeral","-m"]:["-p","--model"]
+  const routed=Bun.spawn(["timeout","18",bin,"launch",rule.client,...args,rule.subscription,"Say hello"],{
+   env:{...env,OPENAI_API_KEY:"",VIBEROUTER_TOKEN:"",CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:"1"},
+   cwd:root,stdout:"pipe",stderr:"pipe",
+  })
+  const [code,out,err]=await Promise.all([routed.exited,new Response(routed.stdout).text(),new Response(routed.stderr).text()])
+  if(code||!out.includes("relay-ok"))throw Error(rule.client+" routing: "+err.slice(-600)+out.slice(-200))
+ }
+ const subscription = {...rules[0], apiFirst:false, defaultModel:true}
+ const conflict=await fetch(host+"edit",{headers,method:"POST",body:JSON.stringify({action:"routing",rules:[subscription,{...subscription,subscription:"gpt-5.4",defaultModel:false}]})})
+ if(conflict.status!==409)throw Error("Ambiguous alias accepted")
+ await edit({action:"routing",rules:[...autoRules,subscription]})
+ await Bun.write(root+"/bin/codex",'#!/bin/sh\nprintf "%s\\n" "$@"\n')
+ const inspect = async (...args:string[]) => {
+  const proc=Bun.spawn([bin,"launch","codex",...args],{env:{...env,PATH:root+"/bin:"+env.PATH},cwd:root,stdout:"pipe"})
+  return await new Response(proc.stdout).text()
+ }
+ const native = await inspect("--model=gpt-5.4")
+ if(!native.includes("--model=gpt-5-4") || !native.includes('model_provider="openai"'))throw Error("Subscription alias")
+ await edit({action:"priorities",priorities:{codex:true,claude:false}})
+ await edit({action:"add",provider:"openai",label:"Extra",url:server.url.origin+"/extra",api_key:"test-extra"})
+ for(let i=0;i<60 && !(await state()).rules.some((r:any)=>r.catalog?.includes("gpt-6-3-astra"));i++)await Bun.sleep(50)
+ const extra=await inspect("--model=gpt-6.3-astra")
+ if(!extra.includes("--model=gpt-6-3-astra")||!extra.includes("viberouter_session"))throw Error("New API not indexed")
+ if(!(await inspect("--model=gpt-5.4")).includes("viberouter_session"))throw Error("Global priority did not override legacy preference")
+ if(!(await inspect("--model=unknown")).includes('model_provider="openai"'))throw Error("Missing subscription fallback")
+ if((await state()).priorities.claude!==false)throw Error("Claude priority changed")
+ await edit({action:"priorities",priorities:{codex:false,claude:false}})
+ if(!(await inspect("--model=gpt-6.3-astra")).includes('model_provider="openai"'))throw Error("Subscription priority ignored")
+ console.log("Per-client priority and automatic discovery passed")
+ for(const id of ["codex",work.id])await edit({action:"reading",id,short:0,week:50,hours:3,days:2})
+ const fallback=await inspect()
+ if(!fallback.includes("gpt-5.4")||!fallback.includes("viberouter_session"))throw Error("Exhausted profiles did not fall back to default API model")
+ console.log("Subscription priority, exhausted fallback, default model and duplicate checks passed")
+ console.log("API-first model aliases passed")
  console.log("Codex CLI received relay-ok", (await (await fetch(host+"state",{headers})).json()).codex)
 }finally{child.kill();await child.exited;server.stop(true);await Bun.$`rm -r ${root}`}

@@ -14,6 +14,7 @@ import {
   Trash2,
   Clock3,
   Cable,
+  Settings,
 } from "lucide-react"
 import claude from "@lobehub/icons-static-svg/icons/claude-color.svg"
 import codex from "@lobehub/icons-static-svg/icons/codex-color.svg"
@@ -45,7 +46,19 @@ type Connection = {
   active: boolean
   readings: Reading[]
 }
+type Rule = {
+  catalog?: string[]
+  client: "codex" | "claude"
+  endpoint: string
+  subscription: string
+  api: string
+  apiFirst: boolean
+  defaultModel: boolean
+}
+type Priorities = Partial<Record<"codex" | "claude", boolean>>
 type Snapshot = {
+  priorities: Priorities
+  rules: Rule[]
   codex: Record<string,string>
   groups: { name: string; buckets: { window: string; remaining_fraction?: number; reset_time?: string; disabled: boolean }[] }[]
   installed: string[]
@@ -157,7 +170,7 @@ function QuotaChart({ account }: { account: Connection }) {
     </>
   )
 }
-const pages = { Quotas: Gauge, Providers: Server, APIs: Cable, Logs }
+const pages = { Quotas: Gauge, Providers: Server, APIs: Cable, Logs, Settings }
 type Page = keyof typeof pages
 type Dialog = { action: "reading" | "add" | "delete" | "update"; provider: Provider; id?: string }
 function App() {
@@ -317,9 +330,9 @@ function App() {
                 >
                   <I />
                   <span className="nav-label">{k}</span>
-                  <span className="nav-count">
+                  {k !== "Settings" && <span className="nav-count">
                     {k === "Logs" ? data?.logs.length : k === "Providers" ? cliProviders.length : k === "APIs" ? endpoints.length : profileCount}
-                  </span>
+                  </span>}
                 </button>
               )
             })}
@@ -343,10 +356,10 @@ function App() {
                 {page === "Quotas" ? "Provider quotas" : page === "Logs" ? "Request logs" : page === "APIs" ? "API endpoints" : page}
               </h1>
               <span className="page-meta">
-                {page === "Logs" ? "Compatible API requests" : page === "APIs" ? endpoints.length + " saved" : profileCount + " profiles"}
+                {page === "Settings" ? "Model routing" : page === "Logs" ? "Compatible API requests" : page === "APIs" ? endpoints.length + " saved" : profileCount + " profiles"}
               </span>
             </div>
-            {page !== "Logs" && (
+            {page !== "Logs" && page !== "Settings" && (
               <button className="btn btn-primary" onClick={() => add(page === "APIs" ? "openai" : "claude")}>
                 <Plus />
                 {page === "APIs" ? "Add endpoint" : "Add profile"}
@@ -356,6 +369,12 @@ function App() {
           {!dialog && notice}
           {!data ? (
             <p>Connecting to VibeRouter…</p>
+          ) : page === "Settings" ? (
+            <RoutingSettings endpoints={endpoints} saved={data.priorities} rules={data.rules} openAPIs={() => go("APIs")}
+              save={async priorities => {
+                await request("/api/edit", { action: "priorities", priorities })
+                await refresh()
+              }} />
           ) : page === "Quotas" ? (
             <>
               <div className="filter-strip">
@@ -702,7 +721,7 @@ function App() {
               {notice}
               {dialog.action === "delete" ? (
                 <p>
-                  Remove {current?.label}?
+                  Remove {current?.label}? {data?.rules.some(rule => rule.endpoint === dialog.id) && "This also removes its model rules."}
                   {official(dialog.provider) && " This removes its quota history. CLI files stay on disk."}
                 </p>
               ) : dialog.action === "reading" ? (
@@ -797,6 +816,68 @@ function App() {
     </>
   )
 }
+function RoutingSettings({ endpoints, saved, rules, save, openAPIs }: {
+  endpoints: Connection[]
+  saved: Priorities
+  rules: Rule[]
+  save: (priorities: Priorities) => Promise<void>
+  openAPIs: () => void
+}) {
+  const [values, setValues] = useState<Priorities>(saved)
+  const [feedback, setFeedback] = useState("")
+  const [saving, setSaving] = useState(false)
+  const clients = ["codex", "claude"] as const
+  const dirty = clients.some(client => values[client] !== saved[client])
+  return <form className="routing" onSubmit={async e => {
+    e.preventDefault()
+    setSaving(true)
+    try {
+      await save(values)
+      setFeedback("Saved. New sessions will use these preferences.")
+    } catch (e) {
+      setFeedback(e instanceof Error ? e.message : String(e))
+    } finally { setSaving(false) }
+  }}>
+    <div className="routing-heading">
+      <h2>Source priority</h2>
+      <button type="button" className="btn" onClick={openAPIs}>Manage APIs</button>
+    </div>
+    <p>Choose which source each client tries first for every model. Running sessions keep their current source.</p>
+    <div className="directory-list">
+      {clients.map(client => {
+        const family = client === "codex" ? "openai" : "anthropic"
+        const eligible = endpoints.filter(c => c.provider === family && c.hasKey)
+        const catalogs = rules.filter(r => r.client === client && r.catalog && eligible.some(c => c.id === r.endpoint))
+        const models = new Set(catalogs.flatMap(r => r.catalog || []))
+        const selected = values[client]
+        return <section className="connection source-priority" key={client}>
+          <div className="routing-heading">
+            <div className="card-id"><Icon p={client} /><b>{names[client]}</b></div>
+            <div className="source-options" role="group" aria-label={names[client] + " source priority"}>
+              {[false, true].map(first => <button key={String(first)} type="button"
+                disabled={saving} aria-pressed={selected === first}
+                onClick={() => {setValues({...values, [client]: first}); setFeedback("")}}>
+                {first ? "API first" : "Subscription first"}
+              </button>)}
+            </div>
+          </div>
+          <p>{selected === undefined ? "Using your existing launch settings."
+            : selected ? "Use a matching API first. Fall back to the subscription when no API matches."
+            : "Use the subscription until the available accounts run out of quota, then use a matching API."}</p>
+          <span className="connection-note">{eligible.length
+            ? `${eligible.length} compatible ${eligible.length === 1 ? "endpoint" : "endpoints"} with saved keys${saved[client] !== undefined ? " · " + models.size + " model IDs indexed" : ""}`
+            : `Save a key for an ${names[family]}-compatible endpoint in APIs.`}</span>
+        </section>
+      })}
+    </div>
+    <p>API requests use the endpoint’s billing. VibeRouter checks all compatible catalogs and favors the active endpoint for equally good matches.</p>
+    <div className="routing-footer">
+      <span role="status">{feedback}</span>
+      <button type="submit" className="btn btn-primary" disabled={saving || !dirty}>Save settings</button>
+    </div>
+  </form>
+}
+
 type Model = { id: string; display_name?: string; owned_by?: string }
 function EndpointModels({ id }: { id: string }) {
   const [result, setResult] = useState<{ models: Model[]; truncated: boolean }>()
