@@ -24,14 +24,18 @@ pub async fn list(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, Failure> {
     management(&h)?;
-    let (endpoint, key) = {
+    let (endpoint, key, client) = {
         let config = s.config.lock().unwrap();
         let c = config
             .connections
             .iter()
             .find(|c| c.id == id && !CLIS.contains(&c.provider.as_str()))
             .ok_or((Code::NOT_FOUND, "API endpoint not found"))?;
-        (c.clone(), config.api_keys.get(&id).cloned())
+        (
+            c.clone(),
+            config.api_keys.get(&id).cloned(),
+            proxy::client(&s, &config, &id)?,
+        )
     };
     let failed = (Code::BAD_GATEWAY, "Could not read the upstream model list");
     let base = endpoint_url(&endpoint.url)?;
@@ -48,7 +52,7 @@ pub async fn list(
     let mut cursor: Option<String> = None;
     const MAX_PAGES: usize = 10;
     for _ in 0..MAX_PAGES {
-        let mut req = s.client.get(&url).timeout(Duration::from_secs(8));
+        let mut req = client.get(&url).timeout(Duration::from_secs(8));
         if let Some(key) = &key {
             req = if anthropic {
                 req.header("x-api-key", key)

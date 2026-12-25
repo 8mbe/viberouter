@@ -188,10 +188,11 @@ pub async fn antigravity(s: App) {
             .iter()
             .any(|c| c.provider == "agy")
         {
+            let mut cmd = Command::new("agy");
+            proxy::configure(cmd.as_std_mut(), &s.config.lock().unwrap(), "agy");
             let result = tokio::time::timeout(
                 Duration::from_secs(20),
-                Command::new("agy")
-                    .args(["usage", "--json"])
+                cmd.args(["usage", "--json"])
                     .env_remove("VIBEROUTER_TOKEN")
                     .kill_on_drop(true)
                     .stdin(Stdio::null())

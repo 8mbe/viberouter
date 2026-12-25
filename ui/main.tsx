@@ -57,6 +57,9 @@ type Rule = {
 }
 type Priorities = Partial<Record<"codex" | "claude", boolean>>
 type Snapshot = {
+  proxies: Record<string,string>
+  password: boolean
+  passkey: boolean
   priorities: Priorities
   rules: Rule[]
   codex: Record<string,string>
@@ -191,6 +194,9 @@ function App() {
     [setupStatus, setSetupStatus] = useState(""),
     [busy, setBusy] = useState(false),
     [viewed, view] = useState<Record<string, string>>({})
+  const [locked,setLocked]=useState<boolean>()
+  const categories=["Routing","Login","Proxy"]
+  const [category,setCategory]=useState(()=>categories.find(x=>x===sessionStorage.getItem("viberouter.category"))??"Routing")
   const stateTag = useRef("")
   async function request(url: string, body?: object, tag?: string) {
     const response = await fetch(url, {
@@ -203,6 +209,12 @@ function App() {
       body: body ? JSON.stringify(body) : undefined,
       cache: "no-store",
     })
+    if(response.status===401){
+      setLocked((await response.json()).passkey===true)
+      setData(undefined)
+      stateTag.current=""
+      throw Error("Sign in required")
+    }
     if (!response.ok && response.status !== 304) throw Error(await response.text())
     return response
   }
@@ -211,6 +223,7 @@ function App() {
       const result = await request("/api/state", undefined, stateTag.current)
       if (result.status !== 304) {
         setData(await result.json())
+        setLocked(undefined)
         stateTag.current = result.headers.get("etag") ?? ""
       }
       stamp(Date.now())
@@ -296,6 +309,7 @@ function App() {
       <span className="brand-name">VibeRouter</span>
     </div>
   )
+  if(locked!==undefined)return <Login passkey={locked}/>
   const notice = error && <div role="alert">{error}</div>
   return (
     <>
@@ -360,7 +374,7 @@ function App() {
                 {page === "Quotas" ? "Provider quotas" : page === "Logs" ? "Request logs" : page === "APIs" ? "API endpoints" : page}
               </h1>
               <span className="page-meta">
-                {page === "Settings" ? "Model routing" : page === "Logs" ? "Compatible API requests" : page === "APIs" ? endpoints.length + " saved" : profileCount + " profiles"}
+                {page === "Settings" ? category : page === "Logs" ? "Compatible API requests" : page === "APIs" ? endpoints.length + " saved" : profileCount + " profiles"}
               </span>
             </div>
             {page !== "Logs" && page !== "Settings" && (
@@ -374,12 +388,23 @@ function App() {
           {!data ? (
             <p>Connecting to VibeRouter…</p>
           ) : page === "Settings" ? (
-            <RoutingSettings endpoints={endpoints} saved={data.priorities} rules={data.rules} openAPIs={() => go("APIs")}
+            <>
+              <div className="filter-strip">{categories.map(tab=><button key={tab} className={"pill "+(category===tab?"active":"")} aria-pressed={category===tab} onClick={()=>{setCategory(tab);sessionStorage.setItem("viberouter.category",tab)}}>{tab}</button>)}</div>
+              {category==="Login"?<Login data={data} passkey={data.passkey}/>:category==="Proxy"?<section className="routing">
+                <h2>Outbound proxy</h2>
+                <p>Use HTTP, HTTPS, SOCKS5 or SOCKS5H. API requests use changes immediately. Relaunch CLI sessions to pick up proxy environment variables.</p>
+                {[undefined,...data.connections.filter(a=>official(a.provider)),...endpoints].map(c=><React.Fragment key={c?.id??"global"}>
+                  {c===data.connections.find(a=>official(a.provider))&&c&&<h2>Accounts</h2>}
+                  {c===endpoints[0]&&c&&<h2>API endpoints</h2>}
+                  <ProxyRow connection={c} data={data} save={async body=>{await request("/api/edit",body);await refresh()}}/>
+                </React.Fragment>)}
+              </section>:<RoutingSettings endpoints={endpoints} saved={data.priorities} rules={data.rules} openAPIs={() => go("APIs")}
               save={async priorities => {
                 await request("/api/edit", { action: "priorities", priorities })
                 setData(current => current && { ...current, priorities })
                 await refresh()
-              }} />
+              }} />}
+            </>
           ) : page === "Quotas" ? (
             <>
               <div className="filter-strip">
@@ -1001,3 +1026,102 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
   )
 }
 createRoot(document.getElementById("root")!).render(<App />)
+
+async function auth(action:string, fields:object={}) {
+  const response=await fetch("/api/auth",{method:"POST",headers:{"X-VibeRouter":"dashboard","Content-Type":"application/json"},body:JSON.stringify({action,...fields})})
+  if(!response.ok) throw Error(await response.text())
+  return response.json()
+}
+function Login({data,passkey}:{data?:Snapshot;passkey:boolean}) {
+  const [message,setMessage]=useState("")
+  const [busy,setBusy]=useState(false)
+  const [password,setPassword]=useState("")
+  const [next,setNext]=useState("")
+  const [confirmPassword,setConfirm]=useState("")
+  const local=location.hostname==="localhost"
+  async function run(action:string) {
+    setBusy(true)
+    setMessage("")
+    try {
+      if(action==="register"||action==="challenge"){
+        if(!window.PublicKeyCredential?.parseCreationOptionsFromJSON) throw Error("Use a browser with WebAuthn JSON support.")
+        const result=await auth(action,{password})
+        if(action==="register"){
+          const credential=await navigator.credentials.create({publicKey:PublicKeyCredential.parseCreationOptionsFromJSON(result.publicKey)})
+          await auth("enroll",{credential})
+        }else{
+          const credential=await navigator.credentials.get({publicKey:PublicKeyCredential.parseRequestOptionsFromJSON(result.options.publicKey)})
+          await auth("authenticate",{credential,challenge:result.challenge})
+        }
+      }else{
+        if(action==="password" && next!==confirmPassword) throw Error("The new passwords do not match.")
+        if(action==="disable"&&!confirm("Disable dashboard login and remove the passkey?"))return
+        await auth(action,{password,new_password:next})
+      }
+      location.reload()
+    } catch(e){setMessage(e instanceof Error?e.message:String(e))}
+    finally{setBusy(false)}
+  }
+  const enabled=data?.password
+  return <section className={data?"routing":"sign-in routing"}>
+    <div className="routing-heading"><h2>{data?"Dashboard login":"Sign in to VibeRouter"}</h2>
+      {enabled&&<button className="btn" disabled={busy} onClick={()=>run("logout")}>Sign out</button>}
+    </div>
+    {data&&<p>{enabled?"Login is on. Enter your current password to change login settings.":"Login is off. Set a password to protect the dashboard. CLI and API access stay separate."}</p>}
+    <form className="login-fields" onSubmit={e=>{e.preventDefault();run(data?"password":"login")}}>
+      <input hidden readOnly autoComplete="username" value="admin"/>
+      {(!data||enabled)&&<label>{data?"Current password":"Password"}<input className="field-input" type="password" autoComplete="current-password" required value={password} onChange={e=>setPassword(e.target.value)}/></label>}
+      {data&&<>
+        <label>New password<input className="field-input" autoComplete="new-password" type="password" minLength={12} required placeholder="At least 12 characters" value={next} onChange={e=>setNext(e.target.value)}/></label>
+        <label>Confirm password<input className="field-input" autoComplete="new-password" type="password" required value={confirmPassword} onChange={e=>setConfirm(e.target.value)}/></label>
+      </>}
+      <div className="setting-actions">
+        <button className="btn btn-primary" disabled={busy}>{!data?"Sign in":enabled?"Change password":"Enable login"}</button>
+        {enabled&&<button type="button" className="btn" disabled={busy||!password} onClick={()=>run("disable")}>Disable login</button>}
+      </div>
+    </form>
+    {(data||passkey)&&<><h2>Passkey</h2>
+      {data&&!enabled?<p>Enable password login first so you have a backup.</p>
+      :!local?<p><a href={`http://localhost:${location.port}/`}>Open VibeRouter on localhost</a> to use a passkey.</p>
+      :<div className="setting-actions"><button className="btn" disabled={busy||!!data&&!password} onClick={()=>run(!data?"challenge":passkey?"remove":"register")}>{!data?"Sign in with passkey":passkey?"Remove passkey":"Add passkey"}</button></div>}
+    </>}
+    {message&&<div role="alert">{message}</div>}
+  </section>
+}
+
+function ProxyRow({connection,data,save}:{connection?:Connection;data:Snapshot;save:(body:object)=>Promise<void>}) {
+  const id=connection?.id??"global"
+  const stored=data.proxies[id]
+  const mode=!stored?(connection?"inherit":"direct"):stored==="direct"?"direct":"custom"
+  const [editing,setEditing]=useState(false)
+  const [url,setUrl]=useState("")
+  const [busy,setBusy]=useState(false)
+  const [error,setError]=useState("")
+  async function apply(label:string) {
+    setBusy(true)
+    setError("")
+    try{
+      await save({action:"proxy",id,label,url:label==="custom"?url:""})
+      setEditing(false)
+      setUrl("")
+    }catch(e){setError(e instanceof Error?e.message:String(e))}
+    finally{setBusy(false)}
+  }
+  const title=connection?names[connection.provider]+" · "+connection.label:"Global proxy"
+  return <div className="proxy-row">
+    <div className="routing-heading">
+      <div className="card-id">{connection&&<Icon p={connection.provider}/>}<b>{title}</b></div>
+      <select aria-label={title} className="field-select" disabled={busy} value={editing?"custom":mode}
+        onChange={e=>e.target.value==="custom"?setEditing(true):apply(e.target.value)}>
+        {connection&&<option value="inherit">Use global</option>}
+        <option value="direct">Direct</option><option value="custom">Custom proxy</option>
+      </select>
+    </div>
+    {editing?<form className="setting-actions" onSubmit={e=>{e.preventDefault();apply("custom")}}>
+      <input aria-label="Proxy URL" className="field-input" type="password" autoComplete="off" placeholder="http://user:password@host:port" required value={url} onChange={e=>setUrl(e.target.value)}/>
+      <button className="btn btn-primary" disabled={busy}>Apply</button>
+      <button type="button" className="btn" disabled={busy} onClick={()=>{setEditing(false);setUrl("");setError("")}}>Cancel</button>
+    </form>:mode==="custom"?<div className="setting-actions"><p>{stored}</p><button className="btn" onClick={()=>setEditing(true)}>Change</button></div>:null}
+    {error&&<div role="alert">{error}</div>}
+  </div>
+}

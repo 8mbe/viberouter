@@ -1,10 +1,12 @@
 mod accounts;
+mod auth;
 mod cache;
 mod client_setup;
 mod codex;
 mod credentials;
 mod history;
 mod models;
+mod proxy;
 mod routing;
 use axum::{
     body::Body,
@@ -65,6 +67,10 @@ struct Connection {
 #[derive(Clone, Serialize, Deserialize)]
 struct Config {
     #[serde(default)]
+    login: auth::Login,
+    #[serde(default)]
+    proxies: HashMap<String, String>,
+    #[serde(default)]
     priorities: HashMap<String, bool>,
     #[serde(default)]
     rules: Vec<routing::Rule>,
@@ -81,6 +87,8 @@ fn load() -> Config {
             .expect("Invalid configuration");
     }
     Config {
+        login: Default::default(),
+        proxies: Default::default(),
         priorities: Default::default(),
         rules: vec![],
         encrypted_keys: Default::default(),
@@ -139,15 +147,21 @@ fn launch(args: &[String]) {
     );
     let mut cmd = std::process::Command::new(p);
     let mut launch_args = tail.to_vec();
+    if !cfg.proxies.is_empty()
+        || (!setup
+            && !resume
+            && account.is_none()
+            && p != "agy"
+            && (!cfg.rules.is_empty() || cfg.priorities.contains_key(p)))
+    {
+        credentials::unlock(&mut cfg).expect("Read endpoint configuration");
+    }
     let api = !setup
         && !resume
         && account.is_none()
         && p != "agy"
         && (!cfg.rules.is_empty() || cfg.priorities.contains_key(p))
-        && {
-            credentials::unlock(&mut cfg).expect("Read endpoint configuration");
-            routing::apply(&cfg, p, &mut launch_args, selected.as_ref(), &mut cmd)
-        };
+        && { routing::apply(&cfg, p, &mut launch_args, selected.as_ref(), &mut cmd) };
     let tail = &launch_args[..];
     let c = if api {
         accounts::choose(&cfg, p, false, None)
@@ -161,6 +175,7 @@ fn launch(args: &[String]) {
     if !setup && !resume && p != "agy" {
         accounts::remember_profile(&c);
     }
+    proxy::configure(&mut cmd, &cfg, &c.id);
     if c.id != *p {
         let dir = home().join("profiles").join(&c.id);
         fs::create_dir_all(&dir).expect("Create profile");
@@ -221,7 +236,8 @@ struct App {
     logs: Arc<Mutex<VecDeque<Log>>>,
     started: u64,
     revision: Arc<AtomicU64>,
-    client: reqwest::Client,
+    clients: Arc<Mutex<HashMap<String, reqwest::Client>>>,
+    access: Arc<Mutex<auth::Access>>,
     token: String,
     edit: Arc<tokio::sync::Mutex<()>>,
 }
@@ -255,6 +271,9 @@ struct ConnectionView<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Snapshot<'a> {
+    proxies: &'a HashMap<String, String>,
+    password: bool,
+    passkey: bool,
     priorities: &'a HashMap<String, bool>,
     rules: &'a [routing::Rule],
     groups: Vec<accounts::Group>,
@@ -292,6 +311,9 @@ async fn status(State(s): State<App>, h: HeaderMap) -> Result<Response, Failure>
     }
     let config = s.config.lock().unwrap().clone();
     let snapshot = Snapshot {
+        proxies: &config.proxies,
+        password: config.login.enabled(),
+        passkey: config.login.key.is_some(),
         priorities: &config.priorities,
         rules: &config.rules,
         groups: s.groups.lock().unwrap().clone(),
@@ -367,7 +389,9 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
     if key.len() > 8192 || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
         return Err((Code::BAD_REQUEST, "Invalid API key format"));
     }
-    if e.action == "priorities" {
+    if e.action == "proxy" {
+        proxy::change(&mut cfg, &e)?;
+    } else if e.action == "priorities" {
         let priorities = e.priorities.ok_or(BAD)?;
         if priorities
             .keys()
@@ -470,6 +494,8 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
             "delete" if list[i].id != p => {
                 cfg.rules.retain(|rule| rule.endpoint != e.id);
                 cfg.api_keys.remove(&e.id);
+                cfg.proxies.remove(&e.id);
+                cfg.api_keys.remove(&format!("proxy:{}", e.id));
                 if list.remove(i).active {
                     if let Some(a) = list.iter_mut().find(|a| a.provider == p) {
                         a.active = true;
@@ -514,9 +540,12 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
                 "Could not encrypt API keys using systemd-creds",
             ))?;
     }
-    let refresh_catalogs =
-        !cfg.priorities.is_empty() && matches!(e.action.as_str(), "priorities" | "add" | "update");
+    let refresh_catalogs = !cfg.priorities.is_empty()
+        && matches!(e.action.as_str(), "priorities" | "add" | "update" | "proxy");
     save(&s, Arc::new(cfg)).await?;
+    if matches!(e.action.as_str(), "delete" | "proxy") {
+        s.clients.lock().unwrap().clear();
+    }
     if refresh_catalogs {
         s.catalog_wake.notify_one();
     }
@@ -580,7 +609,7 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
     } else {
         "openai"
     };
-    let (base, label, saved_key) = {
+    let (base, label, saved_key, client) = {
         let cfg = s.config.lock().unwrap();
         let endpoint = cfg
             .connections
@@ -598,6 +627,7 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
             endpoint.url.clone(),
             endpoint.label.clone(),
             cfg.api_keys.get(&endpoint.id).cloned(),
+            proxy::client(&s, &cfg, &endpoint.id)?,
         )
     };
     if claude_client
@@ -621,7 +651,7 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
         } else {
             route
         };
-    let mut out = s.client.post(url);
+    let mut out = client.post(url);
     for name in [
         "authorization",
         "x-api-key",
@@ -743,11 +773,8 @@ async fn serve() {
         revision: Default::default(),
         edit: Default::default(),
         token: env::var("VIBEROUTER_TOKEN").unwrap_or_default(),
-        client: reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .build()
-            .unwrap(),
+        clients: Default::default(),
+        access: Default::default(),
     };
     if journaled || migrate {
         let config = app.config.lock().unwrap().clone();
@@ -758,6 +785,7 @@ async fn serve() {
     tokio::spawn(models::refresh_catalogs(app.clone()));
     tokio::spawn(accounts::antigravity(app.clone()));
     tokio::spawn(codex::monitor(app.clone()));
+    let access = app.clone();
     let router = Router::new()
         .route("/", get(|| async { Html(include_str!("../index.html")) }))
         .route(
@@ -779,30 +807,43 @@ async fn serve() {
             }),
         )
         .route("/api/state", get(status))
-        .route("/api/claude-status", post(accounts::receive))
         .route("/api/edit", post(edit))
         .route("/api/models/{id}", get(models::list))
         .route("/api/client-setup", post(client_setup::apply))
+        .route("/api/auth", post(auth::handle))
+        .route("/api/claude-status", post(accounts::receive))
         .route("/claude/v1/messages", post(relay))
         .route("/claude/v1/messages/count_tokens", post(relay))
         .route("/v1/chat/completions", post(relay))
         .route("/v1/messages", post(relay))
         .route("/v1/responses", post(relay))
         .layer(axum::middleware::from_fn(
-            move |req: Request, next: axum::middleware::Next| async move {
-                let host = req
-                    .headers()
-                    .get("host")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("");
-                if host != format!("127.0.0.1:{port}") && host != format!("localhost:{port}") {
-                    return Code::FORBIDDEN.into_response();
+            move |req: Request, next: axum::middleware::Next| {
+                let access = access.clone();
+                async move {
+                    let host = req
+                        .headers()
+                        .get("host")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if host != format!("127.0.0.1:{port}") && host != format!("localhost:{port}") {
+                        return Code::FORBIDDEN.into_response();
+                    }
+                    let path = req.uri().path();
+                    if path.starts_with("/api/")
+                        && !matches!(path, "/api/auth" | "/api/claude-status")
+                        && !auth::allowed(&access, req.headers())
+                    {
+                        let has_key = access.config.lock().unwrap().login.key.is_some();
+                        return (Code::UNAUTHORIZED, Json(json!({"passkey":has_key})))
+                            .into_response();
+                    }
+                    let mut response = next.run(req).await;
+                    response
+                        .headers_mut()
+                        .insert("x-frame-options", "DENY".parse().unwrap());
+                    response
                 }
-                let mut response = next.run(req).await;
-                response
-                    .headers_mut()
-                    .insert("x-frame-options", "DENY".parse().unwrap());
-                response
             },
         ))
         .with_state(app);

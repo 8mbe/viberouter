@@ -41,6 +41,7 @@ pub async fn login(s: App, id: String, provider: String) {
             }
             cmd
         };
+        proxy::configure(cmd.as_std_mut(), &s.config.lock().unwrap(), &id);
         cmd.arg("login").status().await
     })
     .await;
@@ -99,24 +100,26 @@ type Probe = (&'static str, Option<Reading>);
 /// Older Codex versions exit when asked to disable a feature they don't know.
 static PLUGIN_FLAG: AtomicBool = AtomicBool::new(true);
 
-async fn probe(id: &str) -> std::io::Result<Probe> {
+async fn probe(s: &App, id: &str) -> std::io::Result<Probe> {
     const UNAVAILABLE: Probe = ("Codex unavailable", None);
     // Reading limits needs no plugins, and loading them dominates startup.
     if PLUGIN_FLAG.load(Ordering::Relaxed) {
-        if let Some(result) = query(id, &["app-server", "--disable", "plugins"]).await? {
+        if let Some(result) = query(s, id, &["app-server", "--disable", "plugins"]).await? {
             return Ok(result);
         }
-        let result = query(id, &["app-server"]).await?;
+        let result = query(s, id, &["app-server"]).await?;
         if result.is_some() {
             PLUGIN_FLAG.store(false, Ordering::Relaxed);
         }
         return Ok(result.unwrap_or(UNAVAILABLE));
     }
-    Ok(query(id, &["app-server"]).await?.unwrap_or(UNAVAILABLE))
+    Ok(query(s, id, &["app-server"]).await?.unwrap_or(UNAVAILABLE))
 }
 /// Returns None if the app server exits before answering.
-async fn query(id: &str, args: &[&str]) -> std::io::Result<Option<Probe>> {
-    let mut child = command(id)?
+async fn query(s: &App, id: &str, args: &[&str]) -> std::io::Result<Option<Probe>> {
+    let mut cmd = command(id)?;
+    proxy::configure(cmd.as_std_mut(), &s.config.lock().unwrap(), id);
+    let mut child = cmd
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -183,7 +186,7 @@ pub async fn monitor(s: App) {
             if s.codex.lock().unwrap().get(&id) == Some(&"Signing in") {
                 continue;
             }
-            let (mut status, r) = timeout(Duration::from_secs(15), probe(&id))
+            let (mut status, r) = timeout(Duration::from_secs(15), probe(&s, &id))
                 .await
                 .ok()
                 .and_then(Result::ok)

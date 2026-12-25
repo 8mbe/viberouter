@@ -1845,3 +1845,14 @@ code,
   box-shadow: var(--shadow-sm);
   font-weight: 600;
 }
+.routing.sign-in {max-width:400px; margin:12vh auto; padding:24px; background:var(--bg-card); border:1px solid var(--border); border-radius:var(--radius-lg)}
+.login-fields,.proxy-row {display:grid; gap:14px; padding:18px; border:1px solid var(--border); border-radius:var(--radius-md); background:var(--bg-card)}
+.login-fields {max-width:480px}
+.sign-in .login-fields {padding:0; border:0}
+.login-fields label {display:grid; gap:6px; font-size:13px}
+.setting-actions {display:flex; align-items:center; gap:10px; flex-wrap:wrap}
+.setting-actions input {flex:1; min-width:185px}
+.proxy-row .field-select {width:148px}
+.proxy-row .routing-heading {flex-wrap:wrap; font-size:14px}
+.proxy-row .card-id {overflow-wrap:anywhere}
+.routing a {color:var(--brand)}
