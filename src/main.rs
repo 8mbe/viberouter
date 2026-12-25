@@ -110,7 +110,7 @@ fn launch(args: &[String]) {
     let p = args.first().expect("Specify codex, claude or agy");
     assert!(CLIS.contains(&p.as_str()), "Unknown CLI");
     let mut tail = &args[1..];
-    let account = if p != "agy" && tail.first().is_some_and(|x| x == "--account") {
+    let account = if tail.first().is_some_and(|x| x == "--account") {
         let Some(label) = tail.get(1) else {
             eprintln!("Supply an account name");
             std::process::exit(2)
@@ -176,18 +176,7 @@ fn launch(args: &[String]) {
         accounts::remember_profile(&c);
     }
     proxy::configure(&mut cmd, &cfg, &c.id);
-    if c.id != *p {
-        let dir = home().join("profiles").join(&c.id);
-        fs::create_dir_all(&dir).expect("Create profile");
-        cmd.env(
-            if p == "codex" {
-                "CODEX_HOME"
-            } else {
-                "CLAUDE_CONFIG_DIR"
-            },
-            dir,
-        );
-    }
+    accounts::profile_env(&mut cmd, p, &c.id).expect("Create profile");
     if p == "claude"
         && !api
         && !tail.iter().any(|a| {
@@ -225,7 +214,7 @@ fn launch(args: &[String]) {
 #[derive(Clone)]
 struct App {
     launcher_token: String,
-    groups: Arc<Mutex<Vec<accounts::Group>>>,
+    groups: Arc<Mutex<HashMap<String, Vec<accounts::Group>>>>,
     agy_wake: Arc<tokio::sync::Notify>,
     catalog_wake: Arc<tokio::sync::Notify>,
     local_setup: bool,
@@ -277,6 +266,7 @@ struct Snapshot<'a> {
     priorities: &'a HashMap<String, bool>,
     rules: &'a [routing::Rule],
     groups: Vec<accounts::Group>,
+    account_groups: HashMap<String, Vec<accounts::Group>>,
     codex: HashMap<String, &'static str>,
     connections: Vec<ConnectionView<'a>>,
     logs: VecDeque<Log>,
@@ -310,13 +300,15 @@ async fn status(State(s): State<App>, h: HeaderMap) -> Result<Response, Failure>
         return Ok((Code::NOT_MODIFIED, [(header::ETAG, tag)]).into_response());
     }
     let config = s.config.lock().unwrap().clone();
+    let account_groups = s.groups.lock().unwrap().clone();
     let snapshot = Snapshot {
         proxies: &config.proxies,
         password: config.login.enabled(),
         passkey: config.login.key.is_some(),
         priorities: &config.priorities,
         rules: &config.rules,
-        groups: s.groups.lock().unwrap().clone(),
+        groups: account_groups.get("agy").cloned().unwrap_or_default(),
+        account_groups,
         codex: s.codex.lock().unwrap().clone(),
         connections: config
             .connections
@@ -380,6 +372,19 @@ fn endpoint_urls(e: &Edit) -> Result<(String, String), Failure> {
     };
     Ok((base.as_str().trim_end_matches('/').into(), icon))
 }
+fn new_connection_id(list: &[Connection], provider: &str) -> String {
+    let mut sequence = now();
+    loop {
+        let candidate = format!("{provider}-{sequence}");
+        if list.iter().all(|c| c.id != candidate)
+            && !home().join("profiles").join(&candidate).exists()
+        {
+            return candidate;
+        }
+        sequence += 1;
+    }
+}
+
 async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result<Code, Failure> {
     management(&h)?;
     let _guard = s.edit.lock().await;
@@ -388,6 +393,55 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
     let key = e.api_key.trim();
     if key.len() > 8192 || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
         return Err((Code::BAD_REQUEST, "Invalid API key format"));
+    }
+    if e.action == "login" {
+        if s.codex.lock().unwrap().values().any(|v| *v == "Signing in") {
+            return Err((Code::CONFLICT, "Finish the current sign-in first"));
+        }
+        let current = list.iter().find(|c| c.id == e.id);
+        let provider = match current {
+            Some(c) => c.provider.clone(),
+            None if e.id.is_empty() => e.provider.clone(),
+            _ => return Err(BAD),
+        };
+        if !CLIS.contains(&provider.as_str()) {
+            return Err(BAD);
+        }
+        let reuse = if let Some(c) = current {
+            let status = s.codex.lock().unwrap().get(&c.id).copied();
+            c.readings.is_empty()
+                && !matches!(status, Some("Signed in" | "Monitoring" | "Checking limits"))
+                && codex::signed_out(&s, c).await
+        } else {
+            false
+        };
+        let id = if reuse {
+            e.id
+        } else {
+            let mut number = list.iter().filter(|c| c.provider == provider).count() + 1;
+            while list
+                .iter()
+                .any(|c| c.provider == provider && c.label == format!("Account {number}"))
+            {
+                number += 1;
+            }
+            let id = new_connection_id(list, &provider);
+            let active = !list.iter().any(|c| c.provider == provider && c.active);
+            list.push(Connection {
+                id: id.clone(),
+                provider: provider.clone(),
+                label: format!("Account {number}"),
+                active,
+                url: String::new(),
+                favicon: String::new(),
+                readings: vec![],
+            });
+            save(&s, Arc::new(cfg)).await?;
+            id
+        };
+        s.set_codex(id.clone(), "Signing in");
+        tokio::spawn(codex::login(s.clone(), id, provider));
+        return Ok(Code::NO_CONTENT);
     }
     if e.action == "proxy" {
         proxy::change(&mut cfg, &e)?;
@@ -407,7 +461,6 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
     } else if e.action == "add" {
         let p = e.provider.as_str();
         if !PROVIDERS.contains(&p)
-            || p == "agy"
             || e.label.trim().is_empty()
             || e.label.len() > 80
             || list
@@ -427,14 +480,7 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
             }
         }
         let active = CLIS.contains(&p) || !list.iter().any(|a| a.provider == p);
-        let mut sequence = now();
-        let id = loop {
-            let candidate = format!("{p}-{sequence}");
-            if list.iter().all(|c| c.id != candidate) {
-                break candidate;
-            }
-            sequence += 1;
-        };
+        let id = new_connection_id(list, p);
         if !key.is_empty() && !CLIS.contains(&p) {
             cfg.api_keys.insert(id.clone(), key.into());
         }
@@ -451,15 +497,17 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
         let i = list.iter().position(|a| a.id == e.id).ok_or(BAD)?;
         let p = list[i].provider.clone();
         match e.action.as_str() {
-            "login" if CLIS.contains(&p.as_str()) => {
-                let mut states = s.codex.lock().unwrap();
-                if states.values().any(|v| *v == "Signing in") {
-                    return Err((Code::CONFLICT, "Finish the current Codex sign-in first"));
+            "rename" if CLIS.contains(&p.as_str()) => {
+                let name = e.label.trim();
+                if name.is_empty()
+                    || name.len() > 80
+                    || list
+                        .iter()
+                        .any(|a| a.id != e.id && a.provider == p && a.label == name)
+                {
+                    return Err(BAD);
                 }
-                states.insert(e.id.clone(), "Signing in");
-                s.touch();
-                tokio::spawn(codex::login(s.clone(), e.id, p));
-                return Ok(Code::NO_CONTENT);
+                list[i].label = name.into();
             }
             "update" if !CLIS.contains(&p.as_str()) => {
                 let label = e.label.trim();
@@ -491,7 +539,13 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
                     c.active = c.id == e.id
                 }
             }
-            "delete" if list[i].id != p => {
+            "delete" => {
+                if s.codex.lock().unwrap().get(&e.id) == Some(&"Signing in") {
+                    return Err((
+                        Code::CONFLICT,
+                        "Finish signing in before removing this profile",
+                    ));
+                }
                 cfg.rules.retain(|rule| rule.endpoint != e.id);
                 cfg.api_keys.remove(&e.id);
                 cfg.proxies.remove(&e.id);
@@ -548,6 +602,14 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
     }
     if refresh_catalogs {
         s.catalog_wake.notify_one();
+    }
+    if e.action == "delete" {
+        s.codex.lock().unwrap().remove(&e.id);
+        s.groups.lock().unwrap().remove(&e.id);
+        s.touch();
+    }
+    if e.provider == "agy" {
+        s.agy_wake.notify_one();
     }
     if e.provider == "codex" {
         s.wake.notify_one();

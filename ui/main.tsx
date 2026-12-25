@@ -56,6 +56,7 @@ type Rule = {
   defaultModel: boolean
 }
 type Priorities = Partial<Record<"codex" | "claude", boolean>>
+type Bucket = { window: string; remaining_fraction?: number; reset_time?: string; disabled: boolean; history: [number, number][] }
 type Snapshot = {
   proxies: Record<string,string>
   password: boolean
@@ -63,7 +64,7 @@ type Snapshot = {
   priorities: Priorities
   rules: Rule[]
   codex: Record<string,string>
-  groups: { name: string; buckets: { window: string; remaining_fraction?: number; reset_time?: string; disabled: boolean }[] }[]
+  accountGroups: Record<string, { name: string; buckets: Bucket[] }[]>
   installed: string[]
   connections: Connection[]
   relay: boolean
@@ -206,13 +207,37 @@ function QuotaChart({ account }: { account: Connection }) {
     </>
   )
 }
+function BucketGraph({ bucket }: { bucket: Bucket }) {
+  const samples = bucket.history
+  const last = samples.at(-1)
+  if (!last) return null
+  const reset = Date.parse(bucket.reset_time ?? "")
+  const start = Math.min(samples[0][0], last[0] - hour)
+  const target = evenPaceLeft(bucket.window, reset, last[0])
+  const end = target == null ? last[0] : reset
+  const x = (t: number) => 100 * (t - start) / (end - start)
+  const line = samples.map(([t, value], i) => (i ? "L" : "M") + x(t) + " " + (100 - value * 100)).join(" ")
+  const duration = bucket.window === "5h" ? 5 * hour : 168 * hour
+  return <>
+    <div className="plot bucket-plot" role="img" aria-label={bucket.window + " quota history, " + Math.round(last[1] * 100) + "% left"}>
+      {[100, 50, 0].map(v => <span className="tick" key={v} style={{ top: 100 - v + "%" }}>{v}%</span>)}
+      <svg className="quota-series" viewBox="0 0 100 100" preserveAspectRatio="none">
+        {target != null && <path className="pace-line" d={`M${x(reset - duration)} 0 L100 100`} strokeDasharray="2 4"><title>Even pace</title></path>}
+        <path d={line}><title>Used</title></path>
+      </svg>
+      <div className="reading-dot" title={when(last[0])} style={{ left: x(last[0]) + "%", top: 100 - last[1] * 100 + "%" }} />
+    </div>
+    <div className="axis quota-axis"><span>{when(start)}</span><span>{when(end)}</span></div>
+  </>
+}
+
 const pages = { Quotas: Gauge, Providers: Server, APIs: Cable, Logs, Settings }
-type Page = keyof typeof pages
-type Dialog = { action: "reading" | "add" | "delete" | "update"; provider: Provider; id?: string }
+type Page = keyof typeof pages | Provider
+type Dialog = { action: "reading" | "add" | "delete" | "update" | "rename"; provider: Provider; id?: string }
 function App() {
   const [page, setPage] = useState<Page>(() => {
     const saved = sessionStorage.getItem("viberouter.page")
-    return (Object.keys(pages) as Page[]).find(page => page === saved) ?? "Quotas"
+    return [...Object.keys(pages) as Page[], ...cliProviders].find(page => page === saved) ?? "Quotas"
   }),
     [theme, setTheme] = useState(localStorage.theme || "light"),
     [collapsed, collapse] = useState(false),
@@ -324,21 +349,23 @@ function App() {
     setPage(next)
     filterBy("all")
     drawer(false)
-    document.body.scrollTop = 0
+    document.documentElement.scrollTop = 0
   }
   const list = data?.connections || []
   const endpoints = list.filter((c) => !official(c.provider))
-  const quotaGroups = (data?.groups ?? []).map(group => ({
+  const detail = cliProviders.find(p => p === page)
+  const groupsFor = (id: string) => (data?.accountGroups?.[id] ?? []).map(group => ({
     ...group, buckets: group.buckets.filter(bucket => !bucket.disabled && bucket.remaining_fraction != null),
   })).filter(group => group.buckets.length)
   const quotaProfiles = list.filter(c => official(c.provider) && (
-    (c.provider === "agy" && quotaGroups.length > 0) ||
+    (c.provider === "agy" && groupsFor(c.id).length > 0) ||
     hasQuota(c.provider, c.readings, data?.codex[c.id], updated)
   ))
   const profilesFor = (p: Provider) => quotaProfiles.filter(c => c.provider === p)
   const quotaProviders = cliProviders.filter(p => profilesFor(p).length)
   const quotaFilter = quotaProviders.some(p => p === filter) ? filter : "all"
-  const profileCount = page === "Providers" ? list.length - endpoints.length : quotaProfiles.length
+  const signingIn = Object.values(data?.codex ?? {}).includes("Signing in")
+  const profileCount = detail ? list.filter(c => c.provider === detail).length : page === "Providers" ? list.length - endpoints.length : quotaProfiles.length
   const current = list.find((c) => c.id === dialog?.id)
   const connections = (p: Provider) => list.filter((c) => c.provider === p)
   const installed = (p: Provider) => data?.installed.includes(p)
@@ -380,7 +407,7 @@ function App() {
           </div>
           <div className="nav-section-title">Workspace</div>
           <nav className="nav-list">
-            {(Object.keys(pages) as Page[]).map((k) => {
+            {(Object.keys(pages) as (keyof typeof pages)[]).map((k) => {
               const I = pages[k]
               return (
                 <button
@@ -398,6 +425,15 @@ function App() {
               )
             })}
           </nav>
+          <div className="nav-section-title">Accounts</div>
+          <nav className="nav-list" aria-label="Provider accounts">
+            {cliProviders.map(p => (
+              <button key={p} title={names[p]} onClick={() => go(p)} className={"nav-item " + (detail === p ? "active" : "")}>
+                <Icon p={p} /><span className="nav-label">{names[p]}</span>
+                <span className="nav-count">{connections(p).length}</span>
+              </button>
+            ))}
+          </nav>
           <div className="sidebar-spacer" />
           <div className="sidebar-footer">
             <button
@@ -414,13 +450,18 @@ function App() {
           <header className="page-header">
             <div className="page-title-group">
               <h1 className="page-title">
-                {page === "Quotas" ? "Provider quotas" : page === "Logs" ? "Request logs" : page === "APIs" ? "API endpoints" : page}
+                {detail ? names[detail] : page === "Quotas" ? "Provider quotas" : page === "Logs" ? "Request logs" : page === "APIs" ? "API endpoints" : page}
               </h1>
               <span className="page-meta">
                 {page === "Settings" ? category : page === "Logs" ? "Compatible API requests" : page === "APIs" ? endpoints.length + " saved" : profileCount + (profileCount === 1 ? " profile" : " profiles")}
               </span>
             </div>
-            {page !== "Logs" && page !== "Settings" && (
+            {detail ? (
+              <button className="btn btn-primary" disabled={busy || signingIn || !installed(detail)}
+                onClick={() => edit({ action: "login", provider: detail, id: connections(detail).find(c => c.active)?.id })}>
+                <Plus />{connections(detail).some(c => data?.codex[c.id] === "Signing in") ? "Check browser" : "Sign in with " + names[detail]}
+              </button>
+            ) : page !== "Logs" && page !== "Settings" && (
               <button className="btn btn-primary" onClick={() => add(page === "APIs" ? "openai" : "claude")}>
                 <Plus />
                 {page === "APIs" ? "Add endpoint" : "Add profile"}
@@ -453,9 +494,12 @@ function App() {
               <span>No quota data available.</span>
               <button className="btn" onClick={() => go("Providers")}>Manage providers</button>
             </div>
-          ) : page === "Quotas" ? (
+          ) : page === "Quotas" || detail ? (
             <>
-              <div className="filter-strip">
+              {detail ? <div className="account-toolbar">
+                <button className="expand-trigger" onClick={() => go("Providers")}><ChevronLeft size={14} /> All providers</button>
+                <button className="btn" onClick={() => add(detail)}><Plus size={14} /> Add profile</button>
+              </div> : <div className="filter-strip">
                 {["all" as const, ...quotaProviders].map((p: Provider | "all") => (
                   <button
                     key={p}
@@ -473,7 +517,7 @@ function App() {
                     <span className="pill-count">{p === "all" ? profileCount : profilesFor(p).length}</span>
                   </button>
                 ))}
-              </div>
+              </div>}
               <div className="toolbar">
                 <div className="legend">
                   <span>Used</span>
@@ -486,16 +530,24 @@ function App() {
                 </div>
               </div>
               <div className="cards-stack">
-                {quotaProviders
-                  .filter((p) => quotaFilter === "all" || quotaFilter === p)
-                  .map((p) => {
-                    const group = profilesFor(p),
-                      c = group.find((c) => c.id === viewed[p]) || group.find((c) => c.active) || group[0]
-                    if (!c) return null
+                {detail && !connections(detail).length && <div className="empty">
+                  {installed(detail) ? "Sign in or add a profile to track quotas." : "Install " + names[detail] + " to sign in."}
+                </div>}
+                {(detail ? connections(detail) : quotaProviders
+                  .filter(p => quotaFilter === "all" || quotaFilter === p)
+                  .map(p => {
+                    const group = profilesFor(p)
+                    return group.find(c => c.id === viewed[p]) || group.find(c => c.active) || group[0]
+                  })).map(c => {
+                    const p = c.provider
+                    const group = profilesFor(p)
+                    const quotaGroups = groupsFor(c.id)
+                    const available = quotaProfiles.includes(c)
+                    const status = data.codex[c.id]
                     return (
                       <article
                         className="provider-card"
-                        key={p}
+                        key={c.id}
                         style={
                           {
                             "--tone": "var(--c-" + (p === "agy" ? "antigravity" : p) + ")",
@@ -506,10 +558,15 @@ function App() {
                           <div className="card-top">
                             <div className="card-id">
                               <Icon p={p} />
-                              <span className="provider-name">{names[p]}</span>
-                              <span className="mode-tag cli">Official CLI</span>
+                              <span className="provider-name">{detail ? c.label : names[p]}</span>
+                              {detail ? c.active && <span className="mode-tag cli">Preferred</span> : <span className="mode-tag cli">Official CLI</span>}
                             </div>
-                            {group.length > 1 ? (
+                            {detail ? <div className="client-actions">
+                              {!c.active && <button className="btn" disabled={busy} onClick={() => edit({ action: "select", id: c.id })}>Make preferred</button>}
+                              <button className="btn" onClick={() => modal({ action: "rename", provider: p, id: c.id })}>Rename</button>
+                              <button className="quota-link" disabled={busy || status === "Signing in"} aria-label={"Remove " + c.label}
+                                title="Remove profile" onClick={() => modal({ action: "delete", provider: p, id: c.id })}><Trash2 size={16} /></button>
+                            </div> : group.length > 1 ? (
                               <select
                                 aria-label="Viewing profile"
                                 className="select-pill"
@@ -526,17 +583,23 @@ function App() {
                               <span className="page-meta">{c?.label}</span>
                             )}
                           </div>
-                          {p==="codex" && group.length>1 && <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBlock:12}}>
+                          {!detail && p==="codex" && group.length>1 && <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBlock:12}}>
  {group.map(a=>{const r=a.readings.at(-1);return <button key={a.id} className="btn" aria-pressed={a.id===c.id} style={{borderColor:a.id===c.id?"currentColor":undefined}} onClick={()=>view({...viewed,codex:a.id})}>{a.label}{a.active?" (default)":""} · {r?"5h "+r.short+"% · Week "+r.week+"%":data.codex[a.id]||"Checking"}</button>})}
  </div>}
-                          {p === "agy" && quotaGroups.length ? (
+                          {!available ? (
+                            <p className="account-status">{status === "Signing in" ? "Complete sign-in in your browser." :
+                              p === "claude" ? "Launch Claude Code through VibeRouter or record limits to see quota history." : "No quota data available."}</p>
+                          ) : p === "agy" && quotaGroups.length ? (
                             <div className="agy-usage">
                               {quotaGroups.map(group => <section key={group.name}>
                                 <h3>{group.name}</h3>
                                 {group.buckets.map(bucket => (
-                                  <QuotaMeter key={bucket.window} period={bucket.window}
+                                  <div key={bucket.window}>
+                                  <QuotaMeter period={bucket.window}
                                     left={bucket.disabled || bucket.remaining_fraction == null ? undefined : Math.round(bucket.remaining_fraction * 100)}
                                     reset={bucket.reset_time ? Date.parse(bucket.reset_time) : undefined} />
+                                  {detail && <BucketGraph bucket={bucket} />}
+                                  </div>
                                 ))}
                               </section>)}
                             </div>
@@ -545,21 +608,14 @@ function App() {
                           )}
                         </div>
                         <footer className="card-footer">
-                          <span>
-                            {data.codex[c.id] || (installed(p) ? p + " installed" : "CLI missing")}
-                          </span>
-                          {p!=="codex" && c?.readings.length ? (
-                            <button
-                              className="btn"
-                              onClick={() => modal({ action: "reading", provider: p, id: c.id })}
-                            >
-                              Record limits
-                            </button>
-                          ) : (
-                            <button className="expand-trigger" onClick={() => go("Providers")}>
-                              Manage <ChevronRight size={14} />
-                            </button>
-                          )}
+                          <span>{status || (installed(p) ? "CLI installed" : "CLI missing")}</span>
+                          <div className="client-actions">
+                            {detail && !available && <button className="btn" disabled={busy || signingIn || !installed(p)}
+                              onClick={() => edit({ action: "login", id: c.id })}>Sign in</button>}
+                            {p !== "codex" && !quotaGroups.length && <button className="btn"
+                              onClick={() => modal({ action: "reading", provider: p, id: c.id })}>Record limits</button>}
+                            {!detail && <button className="expand-trigger" onClick={() => go(p)}>Manage accounts <ChevronRight size={14} /></button>}
+                          </div>
                         </footer>
                       </article>
                     )
@@ -583,16 +639,13 @@ function App() {
                             <div className="connection-id">
                               <Icon p={p} />
                               <div>
-                                <div className="connection-name">{names[p]}</div>
+                                <button className="connection-name expand-trigger" onClick={() => go(p)}>{names[p]}</button>
                                 <span className="connection-note">
                                   {installed(p) ? "Installed" : "CLI missing"}
                                 </span>
                               </div>
                             </div>
                             <div>
-                              {p === "agy" ? (
-                                <span>Managed by agy</span>
-                              ) : (
                                 <select
                                   className="select-pill"
                                   aria-label={names[p]}
@@ -616,18 +669,13 @@ function App() {
                                   ))}
                                   <option value="add">+ Add profile</option>
                                 </select>
-                              )}
                               <span className="connection-note">{c && data.codex[c.id]}</span>
                             </div>
                             <div className="client-actions">
-                              {c ? (
-                                <button className="btn" disabled={busy || !installed(p) || data.codex[c.id] === "Signing in"}
-                                  onClick={() => edit({ action: "login", id: c.id })}>
-                                  {data.codex[c.id] === "Signing in" ? "Check browser" : "Sign in with " + names[p]}
-                                </button>
-                              ) : (
-                                <code>viberouter launch {p}</code>
-                              )}
+                              <button className="btn" disabled={busy || !installed(p) || signingIn}
+                                onClick={() => { go(p); edit({ action: "login", provider: p, id: c?.id }) }}>
+                                {group.some(a => data.codex[a.id] === "Signing in") ? "Check browser" : "Sign in with " + names[p]}
+                              </button>
                               {c && p !== "codex" && !quotaProfiles.includes(c) && (
                                 <button className="btn" onClick={() => modal({ action: "reading", provider: p, id: c.id })}>
                                   Record limits
@@ -640,27 +688,8 @@ function App() {
                                 }}>{data.localSetup ? "Set up proxy" : "Setup instructions"}</button>
                               )}
                             </div>
-                            {c && c.id !== p ? (
-                              <button
-                                className="quota-link"
-                                aria-label={"Remove " + c.label}
-                                onClick={() => modal({ action: "delete", provider: p, id: c.id })}
-                              >
-                                <Trash2 size={16} />
-                              </button>
-                            ) : profilesFor(p).length ? (
-                              <button
-                                className="quota-link"
-                                title="View quotas"
-                                onClick={() => {
-                                  go("Quotas")
-                                  view({})
-                                  filterBy(p)
-                                }}
-                              >
-                                <Gauge size={17} />
-                              </button>
-                            ) : null}
+                            <button className="quota-link" aria-label={"Manage " + names[p] + " accounts"}
+                              title="Manage accounts" onClick={() => go(p)}><ChevronRight size={17} /></button>
                           </div>
                         )
                       })}
@@ -777,7 +806,7 @@ function App() {
                   ? "Record limits"
                   : dialog.action === "delete"
                     ? "Remove connection?"
-                    : dialog.action === "update" ? "Edit endpoint" : page === "APIs" ? "Add endpoint" : "Add profile"}
+                    : dialog.action === "rename" ? "Rename profile" : dialog.action === "update" ? "Edit endpoint" : page === "APIs" ? "Add endpoint" : "Add profile"}
               </h2>
               <button type="button" className="icon-sm-btn" onClick={() => modal(undefined)}>
                 <X size={15} />
@@ -814,14 +843,14 @@ function App() {
                 </>
               ) : (
                 <>
-                  {dialog.action === "add" && <select
+                  {dialog.action === "add" && !detail && <select
                     aria-label="Provider"
                     className="field-select"
                     value={dialog.provider}
                     onChange={(e) => modal({ ...dialog, provider: e.target.value as Provider })}
                   >
                     {providers
-                      .filter((p) => p !== "agy" && official(p) === (page !== "APIs"))
+                      .filter((p) => official(p) === (page !== "APIs"))
                       .map((p) => (
                         <option key={p} value={p}>
                           {names[p]} {official(p) ? "CLI" : "compatible API"}
@@ -833,9 +862,7 @@ function App() {
                     <input name="label" defaultValue={current?.label} placeholder={official(dialog.provider) ? "Work" : "My endpoint"} required maxLength={80} className="field-input" />
                   </label>
                   {official(dialog.provider) ? (
-                    <p>
-                      {dialog.provider==="codex" ? "Saving selects this account. Click Sign in with Codex in Providers to open the browser." : "Saving selects this account. Use Sign in with Claude Code in Providers."}
-                    </p>
+                    dialog.action === "add" && <p>Saving makes this profile preferred. Sign in on the {names[dialog.provider]} accounts page.</p>
                   ) : (
                     <>
                       <label>

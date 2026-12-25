@@ -25,11 +25,13 @@ The CLI keeps its profile for the life of the process. At zero, a new launch can
 ./target/release/viberouter launch agy
 ```
 
-Default profiles inherit the CLI environment. Additional Codex and Claude Code profiles get separate configuration directories. Sign in through the CLI for each new profile. Antigravity uses its native account selection. Changes apply on the next launch. CLI traffic goes directly to the provider and stays out of the relay logs.
+Default profiles inherit the CLI environment. Additional Codex and Claude Code profiles get separate configuration directories. Each additional Antigravity profile has its own home and XDG directories. Antigravity launches the preferred profile unless you pass `--account`. Changes apply on the next launch. CLI traffic goes directly to the provider and stays out of the relay logs.
 
-## Codex accounts
+## Provider accounts
 
-In Providers, choose Codex, add a profile and click Sign in with Codex. Complete the browser flow on the server machine. If the browser fails to open, run the login command below in a terminal. Each new profile becomes the preferred account. Removing a profile drops its dashboard entry and leaves its local CLI directory intact.
+Choose Claude Code, Codex or Antigravity under Accounts to compare profiles, rename them or choose a preferred account. Removing a profile drops its dashboard entry and quota history. Its CLI files stay on disk.
+
+Sign in opens the browser on the server machine. If the selected profile has readings, is already in use or has an unknown login state, VibeRouter creates a separate profile and keeps your current preference. Add profile lets you name a new preferred profile before signing in. To sign in through a terminal, specify an empty profile by name.
 
 ```sh
 ./target/release/viberouter launch codex --account "Work" login
@@ -71,7 +73,7 @@ The server keeps the latest 200 request metadata entries in memory. Change the p
 
 ## Quotas
 
-Every minute VibeRouter checks each Codex profile through the official app server. New Codex readings go to `readings.jsonl` in the data directory. VibeRouter merges them into `config.json` at startup, when you save a setting, or when the journal reaches 1 MiB. Back up both files together. Charts require both five-hour and weekly windows. If monitoring fails, the graph retains the last reading. The dashboard checks saved data every 15 seconds. Interactive `viberouter launch claude` sessions supply the five-hour and weekly counters through a session-specific status line. This takes over the status line for that launch. With custom `--settings`, print mode, or unavailable counters, use Record limits. Antigravity reports its native quota groups every five minutes via `agy usage --json`.
+Every minute VibeRouter checks each Codex profile through the official app server. New Codex readings go to `readings.jsonl` in the data directory. VibeRouter merges them into `config.json` at startup, when you save a setting, or when the journal reaches 1 MiB. Back up both files together. Charts require both five-hour and weekly windows. If monitoring fails, the graph retains the last reading. The dashboard checks saved data every 15 seconds. Interactive `viberouter launch claude` sessions supply the five-hour and weekly counters through a session-specific status line. This takes over the status line for that launch. With custom `--settings`, print mode, or unavailable counters, use Record limits. Antigravity reports its native quota groups every five minutes via `agy usage --json`. Its graphs show up to seven days of samples collected since the server started.
 
 Codex token counts come from recent usage events in the last 512 KiB of up to eight recently updated local sessions under the current and previous UTC dates. Claude Code reports cache reads in its status line. After two samples with at least half the input served from cache, the forecast uses measured quota changes during the cache-heavy stretch. Only aggregate counts go into the quota history.
 

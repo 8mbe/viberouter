@@ -150,6 +150,7 @@ input:focus-visible {
 
 /* Sidebar */
 .sidebar {
+  overflow-y: auto;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border);
   display: flex;
@@ -1903,3 +1904,20 @@ code,
 .proxy-row .routing-heading {flex-wrap:wrap; font-size:14px}
 .proxy-row .card-id {overflow-wrap:anywhere}
 .routing a {color:var(--brand)}
+
+.nav-list + .nav-section-title { margin-top: 16px; }
+.nav-item img { width: 17px; height: 17px; }
+.account-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+.account-status {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.bucket-plot { height: 85px; margin-top: 14px; }
+.agy-usage .quota-axis { margin-bottom: 16px; }
+.provider-name { overflow-wrap: anywhere; }

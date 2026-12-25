@@ -51,7 +51,11 @@ try {
   check((await fetch(host + "/api/edit", { method: "POST", headers, body: '{"action":"login","id":"codex"}' })).status === 204, "Sign in")
   await until(async () => (await history()).filter(r => r.short === 70).length === 2, "Sign-in triggers a check")
   check((await get(tag)).status === 200, "New readings invalidate the tag")
-  check((await Bun.file(dir + "/calls").text()).endsWith("login\napp-server\n"), "Fallback is remembered")
+  await until(async () => {
+    const { connections } = await (await get()).json()
+    return connections.length === 2 && connections[1].readings.length === 1
+  }, "Sign-in monitors the new profile separately")
+  check((await Bun.file(dir + "/calls").text()).endsWith("login\napp-server\napp-server\n"), "Both profiles use the remembered fallback")
 
   const before = await Bun.file(journal).text()
   const second = spawn("ignore")

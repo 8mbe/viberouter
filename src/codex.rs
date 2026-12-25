@@ -13,13 +13,43 @@ fn command(id: &str) -> std::io::Result<Command> {
         .stderr(Stdio::null())
         .stdin(Stdio::null())
         .stdout(Stdio::null());
-    if id != "codex" {
-        let dir = home().join("profiles").join(id);
-        fs::create_dir_all(&dir)?;
-        cmd.env("CODEX_HOME", dir);
-    }
+    accounts::profile_env(cmd.as_std_mut(), "codex", id)?;
     Ok(cmd)
 }
+pub async fn signed_out(s: &App, c: &Connection) -> bool {
+    timeout(Duration::from_secs(5), async {
+        if c.provider == "codex" {
+            return matches!(probe(s, &c.id).await, Ok(("Signed out", None)));
+        }
+        let mut cmd = Command::new(&c.provider);
+        if accounts::profile_env(cmd.as_std_mut(), &c.provider, &c.id).is_err() {
+            return false;
+        }
+        let args = if c.provider == "agy" {
+            ["login", "--status"]
+        } else {
+            ["auth", "status"]
+        };
+        let Ok(out) = cmd
+            .args(args)
+            .kill_on_drop(true)
+            .env_remove("VIBEROUTER_TOKEN")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .await
+        else {
+            return false;
+        };
+        if c.provider == "agy" {
+            return out.status.code() == Some(1);
+        }
+        serde_json::from_slice::<Value>(&out.stdout).is_ok_and(|v| v["loggedIn"] == false)
+    })
+    .await
+    .unwrap_or(false)
+}
+
 pub async fn login(s: App, id: String, provider: String) {
     let result = timeout(Duration::from_secs(300), async {
         let mut cmd = if provider == "codex" {
@@ -31,12 +61,8 @@ pub async fn login(s: App, id: String, provider: String) {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
+            accounts::profile_env(cmd.as_std_mut(), &provider, &id)?;
             if provider == "claude" {
-                if id != "claude" {
-                    let dir = home().join("profiles").join(&id);
-                    fs::create_dir_all(&dir)?;
-                    cmd.env("CLAUDE_CONFIG_DIR", dir);
-                }
                 cmd.arg("auth");
             }
             cmd
@@ -155,7 +181,8 @@ async fn query(s: &App, id: &str, args: &[&str]) -> std::io::Result<Option<Probe
             match i {
                 0 => input.write_all(b"{\"method\":\"initialized\"}\n").await?,
                 1 => match result["account"]["type"].as_str() {
-                    None => return Ok(Some(("Signed out", None))),
+                    None if result.get("account") == Some(&Value::Null) => return Ok(Some(("Signed out", None))),
+                    None => return Ok(Some(("Codex unavailable", None))),
                     Some("apiKey") => return Ok(Some(("API key · no plan limits", None))),
                     _ => {}
                 },

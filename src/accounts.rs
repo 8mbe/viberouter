@@ -4,6 +4,34 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 
+pub fn profile_env(
+    cmd: &mut std::process::Command,
+    provider: &str,
+    id: &str,
+) -> std::io::Result<()> {
+    if id == provider {
+        return Ok(());
+    }
+    let dir = home().join("profiles").join(id);
+    fs::create_dir_all(&dir)?;
+    match provider {
+        "codex" => {
+            cmd.env("CODEX_HOME", dir);
+        }
+        "claude" => {
+            cmd.env("CLAUDE_CONFIG_DIR", dir);
+        }
+        "agy" => {
+            cmd.env("HOME", &dir)
+                .env("XDG_CONFIG_HOME", dir.join(".config"))
+                .env("XDG_DATA_HOME", dir.join(".local/share"))
+                .env("XDG_CACHE_HOME", dir.join(".cache"));
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
+}
+
 fn score(account: &Connection, time: u64) -> Option<f64> {
     let last = account.readings.last()?;
     if time >= last.short_reset.min(last.week_reset) || last.short <= 0. || last.week <= 0. {
@@ -178,18 +206,22 @@ struct Bucket {
     reset_time: Option<String>,
     #[serde(default)]
     disabled: bool,
+    #[serde(skip_deserializing)]
+    history: VecDeque<(u64, f64)>,
 }
 pub async fn antigravity(s: App) {
     loop {
-        if s.config
-            .lock()
-            .unwrap()
-            .connections
-            .iter()
-            .any(|c| c.provider == "agy")
-        {
+        let cfg = s.config.lock().unwrap().clone();
+        for account in cfg.connections.iter().filter(|c| c.provider == "agy") {
+            let id = &account.id;
+            if s.codex.lock().unwrap().get(id) == Some(&"Signing in") {
+                continue;
+            }
             let mut cmd = Command::new("agy");
-            proxy::configure(cmd.as_std_mut(), &s.config.lock().unwrap(), "agy");
+            if profile_env(cmd.as_std_mut(), "agy", id).is_err() {
+                continue;
+            }
+            proxy::configure(cmd.as_std_mut(), &cfg, id);
             let result = tokio::time::timeout(
                 Duration::from_secs(20),
                 cmd.args(["usage", "--json"])
@@ -200,7 +232,7 @@ pub async fn antigravity(s: App) {
                     .output(),
             )
             .await;
-            let groups = result
+            let mut groups = result
                 .ok()
                 .and_then(Result::ok)
                 .filter(|r| r.status.success())
@@ -210,20 +242,55 @@ pub async fn antigravity(s: App) {
                         .ok()
                 })
                 .unwrap_or_default();
-            if s.codex.lock().unwrap().get("agy") != Some(&"Signing in") {
-                s.set_codex(
-                    "agy".into(),
-                    if groups.is_empty() {
-                        "Usage unavailable"
-                    } else {
-                        "Monitoring"
-                    },
-                );
-                let mut saved = s.groups.lock().unwrap();
-                if *saved != groups {
-                    *saved = groups;
-                    s.touch()
+            let _guard = s.edit.lock().await;
+            if s.codex.lock().unwrap().get(id) == Some(&"Signing in")
+                || !s
+                    .config
+                    .lock()
+                    .unwrap()
+                    .connections
+                    .iter()
+                    .any(|c| c.id == *id)
+            {
+                continue;
+            }
+            s.set_codex(
+                id.clone(),
+                if groups.is_empty() {
+                    "Usage unavailable"
+                } else {
+                    "Monitoring"
+                },
+            );
+            let mut saved = s.groups.lock().unwrap();
+            let old = saved.entry(id.clone()).or_default();
+            let time = now();
+            for group in &mut groups {
+                let prev = old.iter().find(|g| g.name == group.name);
+                for bucket in &mut group.buckets {
+                    if bucket.disabled {
+                        continue;
+                    }
+                    if let Some(value) = bucket.remaining_fraction {
+                        if let Some(prior) =
+                            prev.and_then(|g| g.buckets.iter().find(|b| b.window == bucket.window))
+                        {
+                            bucket.history.clone_from(&prior.history);
+                        }
+                        bucket.history.push_back((time, value));
+                        while bucket
+                            .history
+                            .front()
+                            .is_some_and(|(t, _)| *t + 604800000 < time)
+                        {
+                            bucket.history.pop_front();
+                        }
+                    }
                 }
+            }
+            if *old != groups {
+                *old = groups;
+                s.touch();
             }
         }
         tokio::select! {_=tokio::time::sleep(Duration::from_secs(300))=>{},_=s.agy_wake.notified()=>{}}
