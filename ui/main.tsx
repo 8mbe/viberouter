@@ -174,7 +174,10 @@ const pages = { Quotas: Gauge, Providers: Server, APIs: Cable, Logs, Settings }
 type Page = keyof typeof pages
 type Dialog = { action: "reading" | "add" | "delete" | "update"; provider: Provider; id?: string }
 function App() {
-  const [page, setPage] = useState<Page>("Quotas"),
+  const [page, setPage] = useState<Page>(() => {
+    const saved = sessionStorage.getItem("viberouter.page")
+    return (Object.keys(pages) as Page[]).find(page => page === saved) ?? "Quotas"
+  }),
     [theme, setTheme] = useState(localStorage.theme || "light"),
     [collapsed, collapse] = useState(false),
     [mobile, drawer] = useState(false)
@@ -271,6 +274,7 @@ function App() {
     return () => window.removeEventListener("keydown", esc)
   }, [])
   function go(next: Page) {
+    sessionStorage.setItem("viberouter.page", next)
     setPage(next)
     filterBy("all")
     drawer(false)
@@ -373,6 +377,7 @@ function App() {
             <RoutingSettings endpoints={endpoints} saved={data.priorities} rules={data.rules} openAPIs={() => go("APIs")}
               save={async priorities => {
                 await request("/api/edit", { action: "priorities", priorities })
+                setData(current => current && { ...current, priorities })
                 await refresh()
               }} />
           ) : page === "Quotas" ? (
@@ -823,21 +828,24 @@ function RoutingSettings({ endpoints, saved, rules, save, openAPIs }: {
   save: (priorities: Priorities) => Promise<void>
   openAPIs: () => void
 }) {
-  const [values, setValues] = useState<Priorities>(saved)
+  const [pending, setPending] = useState<Priorities>()
   const [feedback, setFeedback] = useState("")
-  const [saving, setSaving] = useState(false)
   const clients = ["codex", "claude"] as const
-  const dirty = clients.some(client => values[client] !== saved[client])
-  return <form className="routing" onSubmit={async e => {
-    e.preventDefault()
-    setSaving(true)
+  async function choose(client: keyof Priorities, first: boolean) {
+    if (pending || saved[client] === first) return
+    const next = { ...saved, [client]: first }
+    setPending(next)
+    setFeedback("Saving…")
     try {
-      await save(values)
-      setFeedback("Saved. New sessions will use these preferences.")
+      await save(next)
+      setFeedback("Saved")
     } catch (e) {
-      setFeedback(e instanceof Error ? e.message : String(e))
-    } finally { setSaving(false) }
-  }}>
+      setFeedback("Could not save your preference. " + (e instanceof Error ? e.message : String(e)))
+    } finally {
+      setPending(undefined)
+    }
+  }
+  return <section className="routing">
     <div className="routing-heading">
       <h2>Source priority</h2>
       <button type="button" className="btn" onClick={openAPIs}>Manage APIs</button>
@@ -849,14 +857,14 @@ function RoutingSettings({ endpoints, saved, rules, save, openAPIs }: {
         const eligible = endpoints.filter(c => c.provider === family && c.hasKey)
         const catalogs = rules.filter(r => r.client === client && r.catalog && eligible.some(c => c.id === r.endpoint))
         const models = new Set(catalogs.flatMap(r => r.catalog || []))
-        const selected = values[client]
+        const selected = (pending ?? saved)[client]
         return <section className="connection source-priority" key={client}>
           <div className="routing-heading">
             <div className="card-id"><Icon p={client} /><b>{names[client]}</b></div>
             <div className="source-options" role="group" aria-label={names[client] + " source priority"}>
               {[false, true].map(first => <button key={String(first)} type="button"
-                disabled={saving} aria-pressed={selected === first}
-                onClick={() => {setValues({...values, [client]: first}); setFeedback("")}}>
+                disabled={!!pending} aria-pressed={selected === first}
+                onClick={() => choose(client, first)}>
                 {first ? "API first" : "Subscription first"}
               </button>)}
             </div>
@@ -871,11 +879,8 @@ function RoutingSettings({ endpoints, saved, rules, save, openAPIs }: {
       })}
     </div>
     <p>API requests use the endpoint’s billing. VibeRouter checks all compatible catalogs and favors the active endpoint for equally good matches.</p>
-    <div className="routing-footer">
-      <span role="status">{feedback}</span>
-      <button type="submit" className="btn btn-primary" disabled={saving || !dirty}>Save settings</button>
-    </div>
-  </form>
+    <p role="status">{feedback}</p>
+  </section>
 }
 
 type Model = { id: string; display_name?: string; owned_by?: string }

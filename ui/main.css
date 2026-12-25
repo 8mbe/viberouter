@@ -1788,14 +1788,14 @@ code,
   max-width: 860px;
   margin-top: 20px;
 }
-.routing-heading, .routing-footer, .route-default {
+.routing-heading, .route-default {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
 }
 .routing h2 { font-size: 16px; }
-.routing p, .routing-footer span {
+.routing p {
   color: var(--text-secondary);
   font-size: 13px;
   line-height: 1.6;
@@ -1818,7 +1818,6 @@ code,
 .routing-fields label { display: grid; gap: 6px; min-width: 0; }
 .routing-fields input, .routing-fields select { min-width: 0; width: 100%; }
 .route-default { justify-content: flex-start; }
-.routing-footer { flex-wrap: wrap; }
 .catalog-summary {
   display: flex;
   gap: 12px;
