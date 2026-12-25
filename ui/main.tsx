@@ -363,6 +363,15 @@ function App() {
   ))
   const profilesFor = (p: Provider) => quotaProfiles.filter(c => c.provider === p)
   const quotaProviders = cliProviders.filter(p => profilesFor(p).length)
+  const sidebarAccounts = cliProviders.map(provider => {
+    const count = list.filter(c => {
+      if (c.provider !== provider) return false
+      const status = data?.codex[c.id]
+      return status === "Signed in" || status === "Monitoring" || status === "Checking limits" ||
+        status === "API key · no plan limits" || quotaProfiles.includes(c)
+    }).length
+    return { provider, count }
+  }).filter(account => account.count > 0)
   const quotaFilter = quotaProviders.some(p => p === filter) ? filter : "all"
   const signingIn = Object.values(data?.codex ?? {}).includes("Signing in")
   const profileCount = detail ? list.filter(c => c.provider === detail).length : page === "Providers" ? list.length - endpoints.length : quotaProfiles.length
@@ -425,15 +434,18 @@ function App() {
               )
             })}
           </nav>
-          <div className="nav-section-title">Accounts</div>
-          <nav className="nav-list" aria-label="Provider accounts">
-            {cliProviders.map(p => (
-              <button key={p} title={names[p]} onClick={() => go(p)} className={"nav-item " + (detail === p ? "active" : "")}>
-                <Icon p={p} /><span className="nav-label">{names[p]}</span>
-                <span className="nav-count">{connections(p).length}</span>
-              </button>
-            ))}
-          </nav>
+          {sidebarAccounts.length > 0 && <>
+            <div className="nav-section-title">Accounts</div>
+            <nav className="nav-list" aria-label="Provider accounts">
+              {sidebarAccounts.map(({ provider, count }) => (
+                <button key={provider} title={names[provider]} onClick={() => go(provider)}
+                  className={"nav-item " + (detail === provider ? "active" : "")}>
+                  <Icon p={provider} /><span className="nav-label">{names[provider]}</span>
+                  <span className="nav-count">{count}</span>
+                </button>
+              ))}
+            </nav>
+          </>}
           <div className="sidebar-spacer" />
           <div className="sidebar-footer">
             <button
