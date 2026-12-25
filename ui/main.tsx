@@ -21,7 +21,7 @@ import codex from "@lobehub/icons-static-svg/icons/codex-color.svg"
 import agy from "@lobehub/icons-static-svg/icons/antigravity-color.svg"
 import openai from "@lobehub/icons-static-svg/icons/openai.svg"
 import anthropic from "@lobehub/icons-static-svg/icons/anthropic.svg"
-import { combinedTimeline, evenPaceLeft, hour, nearestQuotaLine, paceTimeline, quotaAt, type Reading } from "./quota"
+import { combinedTimeline, evenPaceLeft, hasQuota, hour, nearestQuotaLine, paceTimeline, quotaAt, type Reading } from "./quota"
 import "./main.css"
 
 const brands = { claude, codex, agy, openai, anthropic }
@@ -328,7 +328,17 @@ function App() {
   }
   const list = data?.connections || []
   const endpoints = list.filter((c) => !official(c.provider))
-  const profileCount = list.length - endpoints.length
+  const quotaGroups = (data?.groups ?? []).map(group => ({
+    ...group, buckets: group.buckets.filter(bucket => !bucket.disabled && bucket.remaining_fraction != null),
+  })).filter(group => group.buckets.length)
+  const quotaProfiles = list.filter(c => official(c.provider) && (
+    (c.provider === "agy" && quotaGroups.length > 0) ||
+    hasQuota(c.provider, c.readings, data?.codex[c.id], updated)
+  ))
+  const profilesFor = (p: Provider) => quotaProfiles.filter(c => c.provider === p)
+  const quotaProviders = cliProviders.filter(p => profilesFor(p).length)
+  const quotaFilter = quotaProviders.some(p => p === filter) ? filter : "all"
+  const profileCount = page === "Providers" ? list.length - endpoints.length : quotaProfiles.length
   const current = list.find((c) => c.id === dialog?.id)
   const connections = (p: Provider) => list.filter((c) => c.provider === p)
   const installed = (p: Provider) => data?.installed.includes(p)
@@ -382,7 +392,7 @@ function App() {
                   <I />
                   <span className="nav-label">{k}</span>
                   {k !== "Settings" && <span className="nav-count">
-                    {k === "Logs" ? data?.logs.length : k === "Providers" ? cliProviders.length : k === "APIs" ? endpoints.length : profileCount}
+                    {k === "Logs" ? data?.logs.length : k === "Providers" ? cliProviders.length : k === "APIs" ? endpoints.length : quotaProfiles.length}
                   </span>}
                 </button>
               )
@@ -407,7 +417,7 @@ function App() {
                 {page === "Quotas" ? "Provider quotas" : page === "Logs" ? "Request logs" : page === "APIs" ? "API endpoints" : page}
               </h1>
               <span className="page-meta">
-                {page === "Settings" ? category : page === "Logs" ? "Compatible API requests" : page === "APIs" ? endpoints.length + " saved" : profileCount + " profiles"}
+                {page === "Settings" ? category : page === "Logs" ? "Compatible API requests" : page === "APIs" ? endpoints.length + " saved" : profileCount + (profileCount === 1 ? " profile" : " profiles")}
               </span>
             </div>
             {page !== "Logs" && page !== "Settings" && (
@@ -438,13 +448,18 @@ function App() {
                 await refresh()
               }} />}
             </>
+          ) : page === "Quotas" && !quotaProfiles.length ? (
+            <div className="empty">
+              <span>No quota data available.</span>
+              <button className="btn" onClick={() => go("Providers")}>Manage providers</button>
+            </div>
           ) : page === "Quotas" ? (
             <>
               <div className="filter-strip">
-                {["all" as const, ...cliProviders].map((p: Provider | "all") => (
+                {["all" as const, ...quotaProviders].map((p: Provider | "all") => (
                   <button
                     key={p}
-                    className={"pill " + (filter === p ? "active" : "")}
+                    className={"pill " + (quotaFilter === p ? "active" : "")}
                     onClick={() => filterBy(p)}
                   >
                     {p === "all" ? (
@@ -455,7 +470,7 @@ function App() {
                         {names[p]}
                       </>
                     )}
-                    <span className="pill-count">{p === "all" ? profileCount : connections(p).length}</span>
+                    <span className="pill-count">{p === "all" ? profileCount : profilesFor(p).length}</span>
                   </button>
                 ))}
               </div>
@@ -471,10 +486,10 @@ function App() {
                 </div>
               </div>
               <div className="cards-stack">
-                {cliProviders
-                  .filter((p) => filter === "all" || filter === p)
+                {quotaProviders
+                  .filter((p) => quotaFilter === "all" || quotaFilter === p)
                   .map((p) => {
-                    const group = connections(p),
+                    const group = profilesFor(p),
                       c = group.find((c) => c.id === viewed[p]) || group.find((c) => c.active) || group[0]
                     if (!c) return null
                     return (
@@ -514,9 +529,9 @@ function App() {
                           {p==="codex" && group.length>1 && <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBlock:12}}>
  {group.map(a=>{const r=a.readings.at(-1);return <button key={a.id} className="btn" aria-pressed={a.id===c.id} style={{borderColor:a.id===c.id?"currentColor":undefined}} onClick={()=>view({...viewed,codex:a.id})}>{a.label}{a.active?" (default)":""} · {r?"5h "+r.short+"% · Week "+r.week+"%":data.codex[a.id]||"Checking"}</button>})}
  </div>}
-                          {p === "agy" && data.groups?.length ? (
+                          {p === "agy" && quotaGroups.length ? (
                             <div className="agy-usage">
-                              {data.groups.map(group => <section key={group.name}>
+                              {quotaGroups.map(group => <section key={group.name}>
                                 <h3>{group.name}</h3>
                                 {group.buckets.map(bucket => (
                                   <QuotaMeter key={bucket.window} period={bucket.window}
@@ -525,24 +540,8 @@ function App() {
                                 ))}
                               </section>)}
                             </div>
-                          ) : c?.readings.length ? (
-                            <QuotaChart key={c.id} account={c} />
                           ) : (
-                            <div className="empty">
-                              <span>
-                                {p === "codex"
-                                  ? data.codex[c.id] || "Checking Codex"
-                                  : "No readings yet. Enter the limits shown in " + names[p] + "."}
-                              </span>
-                              <button
-                                className="btn"
-                                onClick={() => p === "codex"
-                                  ? go("Providers")
-                                  : modal({ action: "reading", provider: p, id: c.id })}
-                              >
-                                {p === "codex" ? "Accounts" : "Record limits"}
-                              </button>
-                            </div>
+                            <QuotaChart key={c.id} account={c} />
                           )}
                         </div>
                         <footer className="card-footer">
@@ -629,6 +628,11 @@ function App() {
                               ) : (
                                 <code>viberouter launch {p}</code>
                               )}
+                              {c && p !== "codex" && !quotaProfiles.includes(c) && (
+                                <button className="btn" onClick={() => modal({ action: "reading", provider: p, id: c.id })}>
+                                  Record limits
+                                </button>
+                              )}
                               {(p === "codex" || p === "claude") && (
                                 <button className="btn" onClick={() => {
                                   setSetupStatus("")
@@ -644,7 +648,7 @@ function App() {
                               >
                                 <Trash2 size={16} />
                               </button>
-                            ) : (
+                            ) : profilesFor(p).length ? (
                               <button
                                 className="quota-link"
                                 title="View quotas"
@@ -656,7 +660,7 @@ function App() {
                               >
                                 <Gauge size={17} />
                               </button>
-                            )}
+                            ) : null}
                           </div>
                         )
                       })}

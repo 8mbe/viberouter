@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { evenPaceLeft, hour, nearestQuotaLine, paceTimeline, quotaAt } from "../ui/quota"
+import { evenPaceLeft, hasQuota, hour, nearestQuotaLine, paceTimeline, quotaAt } from "../ui/quota"
 
 const now = Date.UTC(2026, 11, 26)
 
@@ -46,4 +46,13 @@ test("hover picks the closest line, including vertical resets", () => {
   expect(hover(250, 60)?.label).toBe("Projected")
   expect(hover(301, 50)).toEqual({ label: "Projected", time: 75, left: 50 })
   expect(hover(100, 90)).toBeUndefined()
+})
+
+test("quota cards require accessible data and keep exhausted balances visible", () => {
+  expect(hasQuota("claude", [], undefined, now)).toBeFalse()
+  expect(hasQuota("claude", [reading], undefined, now)).toBeTrue()
+  expect(hasQuota("claude", [reading], undefined, reading.week_reset)).toBeFalse()
+  expect(hasQuota("codex", [reading], "Signed out", now)).toBeFalse()
+  expect(hasQuota("codex", [reading], "Limits unavailable", now)).toBeFalse()
+  expect(hasQuota("codex", [{ ...reading, short: 0, week: 0 }], "Monitoring", now)).toBeTrue()
 })

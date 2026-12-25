@@ -213,3 +213,11 @@ export function nearestQuotaLine(series: { label: string; points: Point[] }[], s
   }
   return nearest
 }
+
+export function hasQuota(provider: string, readings: Reading[], status: string | undefined, now: number) {
+  if (status === "Signed out" || status === "API key · no plan limits" || status === "Sign-in failed") return false
+  const last = readings.at(-1)
+  if (!last) return false
+  if (provider === "codex" && (status === "Limits unavailable" || status === "Codex unavailable")) return false
+  return Math.max(last.short_reset, last.week_reset) > now
+}
