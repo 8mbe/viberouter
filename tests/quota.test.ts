@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { evenPaceLeft, hasQuota, hour, nearestQuotaLine, paceTimeline, quotaAt } from "../ui/quota"
+import { combinedTimeline, evenPaceLeft, hasQuota, hour, nearestQuotaLine, paceTimeline, quotaAt } from "../ui/quota"
 
 const now = Date.UTC(2026, 11, 26)
 
@@ -55,4 +55,69 @@ test("quota cards require accessible data and keep exhausted balances visible", 
   expect(hasQuota("codex", [reading], "Signed out", now)).toBeFalse()
   expect(hasQuota("codex", [reading], "Limits unavailable", now)).toBeFalse()
   expect(hasQuota("codex", [{ ...reading, short: 0, week: 0 }], "Monitoring", now)).toBeTrue()
+})
+
+test("weekly conversion ignores idle gaps across five-hour windows and caps future resets", () => {
+  const min = 60000
+  const shortReset = now + 4 * hour
+  const weekReset = now + 24.5 * hour
+  const history = []
+  // Earlier session 24h ago: 100% 5h = 10% weekly (true scale = 10)
+  for (let m = 0; m <= 120; m += 2) {
+    history.push({
+      time: now - 24 * hour + m * min,
+      short: Math.max(0, Math.round(100 - (m / 120) * 100)),
+      week: Math.round(32 - (m / 120) * 10),
+      short_reset: now - 19 * hour,
+      week_reset: weekReset,
+    })
+  }
+  // Recent session after a long idle gap: 92% -> 0% 5h, 22% -> 13% weekly
+  for (let m = 0; m <= 58; m++) {
+    history.push({
+      time: now - (58 - m) * min,
+      short: Math.max(0, Math.round(92 - (m / 58) * 92)),
+      week: Math.round(22 - (m / 58) * 9),
+      short_reset: shortReset,
+      week_reset: weekReset,
+    })
+  }
+  const result = combinedTimeline(history, now)
+  expect(result.weeklyScale).toBeGreaterThan(9)
+  expect(result.weeklyScale).toBeLessThan(11)
+  expect(result.sparseWeekly).toBeFalse()
+  // With 13% weekly left (~130% of 5h quota), the first reset reaches 100%,
+  // the second reset is capped well below 100%, and weekly quota runs out before the third.
+  const firstReset = result.forecast.findLast(p => p.time === shortReset)
+  const secondReset = result.forecast.findLast(p => p.time === shortReset + 5 * hour)
+  const thirdReset = result.forecast.findLast(p => p.time === shortReset + 10 * hour)
+  expect(firstReset?.left).toBe(100)
+  expect(secondReset?.left).toBeGreaterThan(20)
+  expect(secondReset?.left).toBeLessThan(40)
+  expect(thirdReset).toBeUndefined()
+  expect(result.forecast.at(-1)).toEqual({ time: weekReset, left: 0 })
+})
+
+test("waiting at zero five-hour quota does not decay the projected burn rate", () => {
+  const min = 60000
+  const shortReset = now + 4 * hour
+  const weekReset = now + 48 * hour
+  const history = []
+  for (let m = 0; m <= 60; m += 2) {
+    history.push({
+      time: now - (120 - m) * min,
+      short: Math.max(0, Math.round(100 - (m / 60) * 100)),
+      week: Math.round(50 - (m / 60) * 10),
+      short_reset: shortReset,
+      week_reset: weekReset,
+    })
+  }
+  // Poll at 0% for an hour while waiting for reset.
+  for (let m = 2; m <= 60; m += 2) {
+    history.push({ time: now - (60 - m) * min, short: 0, week: 40, short_reset: shortReset, week_reset: weekReset })
+  }
+  const result = combinedTimeline(history, now)
+  const nextEmpty = result.forecast.find(p => p.time > shortReset && p.left === 0)
+  expect(nextEmpty).toBeDefined()
+  expect(nextEmpty!.time - shortReset).toBeLessThan(90 * min)
 })

@@ -99,9 +99,75 @@ function estimateUsage(history: Reading[], period: Period, window: number) {
   }
 
   const minutesSinceCrossing = -(crossings.at(-1)?.latest ?? 0)
-  if (minutesSinceCrossing > 0) pace = Math.min(pace, 1 / minutesSinceCrossing)
+  if (reported > 0 && minutesSinceCrossing > 0) pace = Math.min(pace, 1 / minutesSinceCrossing)
   balance = reported === 0 ? 0 : Math.max(0, reported - 0.5, Math.min(100, reported + 0.5, balance))
   return { balance, rate: pace / minute, crossings: count }
+}
+
+// Estimate how many 5-hour percentage points correspond to 1 weekly percentage point
+// by pairing drops across non-resetting intervals in the current week, so idle gaps
+// and varying burn rates across windows do not distort the conversion.
+function estimateWeeklyScale(history: Reading[]) {
+  let start = history.length - 1
+  while (start > 0) {
+    const before = history[start - 1], after = history[start]
+    if (Math.abs(before.week_reset - after.week_reset) > 2 * minute
+      || after.time >= before.week_reset || after.week > before.week + 1) break
+    start--
+  }
+
+  let shortMin = history[start].short
+  let weekMin = history[start].week
+  let shortUsed = 0
+  let weekUsed = 0
+  const crossings: { w: number; u: number }[] = []
+
+  for (let i = start + 1; i < history.length; i++) {
+    const before = history[i - 1], after = history[i]
+    if (after.time <= before.time) continue
+    if (Math.abs(before.short_reset - after.short_reset) > 2 * minute
+      || after.time >= before.short_reset || after.short > before.short + 1) {
+      shortMin = after.short
+      weekMin = after.week
+      continue
+    }
+    const dShort = Math.max(0, shortMin - after.short)
+    const dWeek = Math.max(0, weekMin - after.week)
+    if (dShort > 0) shortMin = after.short
+    if (dWeek > 0) weekMin = after.week
+    const uPrev = shortUsed
+    const wPrev = weekUsed
+    shortUsed += dShort
+    weekUsed += dWeek
+    for (let step = 1; step <= dWeek; step++) {
+      crossings.push({ w: wPrev + step - 0.5, u: uPrev + dShort * step / (dWeek + 1) })
+    }
+  }
+
+  if (shortUsed <= 0 || weekUsed <= 0) return { scale: undefined, crossings: crossings.length }
+
+  let scale = 0
+  if (crossings.length === 2) {
+    const [first, second] = crossings
+    scale = (second.u - first.u) / (second.w - first.w)
+  } else if (crossings.length > 2) {
+    const lastW = crossings.at(-1)!.w
+    const weights = crossings.map(point => 2 ** ((point.w - lastW) / 20))
+    const total = weights.reduce((sum, weight) => sum + weight, 0)
+    const meanW = crossings.reduce((sum, point, index) => sum + weights[index] * point.w, 0) / total
+    const meanU = crossings.reduce((sum, point, index) => sum + weights[index] * point.u, 0) / total
+    let variance = 0
+    let covariance = 0
+    crossings.forEach((point, index) => {
+      const dw = point.w - meanW
+      variance += weights[index] * dw ** 2
+      covariance += weights[index] * dw * (point.u - meanU)
+    })
+    scale = variance > 0 ? covariance / variance : 0
+  }
+
+  if (!(scale > 0)) scale = shortUsed / weekUsed
+  return { scale, crossings: crossings.length }
 }
 
 // A cache-heavy run starts after the last cold interval. Use its measured quota
@@ -140,9 +206,9 @@ export function combinedTimeline(history: Reading[], now: number) {
     : baselineShort
   const week = warmWeek?.crossings ? warmWeek : baselineWeek
   const cachePercent = warm?.percent
-  const weeklyScale = baselineShort.rate > 0 && baselineWeek.rate > 0 ? baselineShort.rate / baselineWeek.rate : undefined
+  const { scale: weeklyScale, crossings: weeklyCrossings } = estimateWeeklyScale(history)
   const weeklyRate = weeklyScale ? short.rate / weeklyScale : week.rate
-  const sparseWeekly = week.crossings <= 2
+  const sparseWeekly = weeklyCrossings <= 2
   // Convert weekly balance to the amount of five-hour quota that the same usage would consume.
   const available = (shortLeft: number, weekLeft: number) => weekLeft <= 0
     ? 0

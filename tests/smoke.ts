@@ -16,7 +16,7 @@ const weeklyCap = combinedTimeline(Array.from({ length: 7 }, (_, index) => ({
 })), hour)
 check(near(weeklyCap.observed.at(-1)?.left, 42, .1), "Weekly remaining is converted using the relative burn rates")
 check(points.findLast(p => p.time === latest.short_reset + 5 * hour)?.left! < 100, "Weekly conversion caps later reset")
-check(near(points.at(-2)?.time, 671.19 * min, min / 10), "Matches Opus weekly exhaustion")
+check(near(points.at(-2)?.time, 692.74 * min, min / 10), "Matches Opus weekly exhaustion")
 check(points.at(-1)?.left === 0 && points.at(-1)?.time === latest.week_reset, "Weekly lockout holds through reset")
 check(combinedTimeline([{...latest, short: 0}], latest.time).forecast[1].time === latest.short_reset, "Already depleted window stays blocked until reset")
 check(!combinedTimeline(history, latest.short_reset).forecast.length, "Stale window suppresses forecast")
