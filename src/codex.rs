@@ -20,18 +20,45 @@ fn command(id: &str) -> std::io::Result<Command> {
     }
     Ok(cmd)
 }
-pub async fn login(s: App, id: String) {
+pub async fn login(s: App, id: String, provider: String) {
     let result = timeout(Duration::from_secs(300), async {
-        command(&id)?.arg("login").status().await
+        let mut cmd = if provider == "codex" {
+            command(&id)?
+        } else {
+            let mut cmd = Command::new(&provider);
+            cmd.kill_on_drop(true)
+                .env_remove("VIBEROUTER_TOKEN")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            if provider == "claude" {
+                if id != "claude" {
+                    let dir = home().join("profiles").join(&id);
+                    fs::create_dir_all(&dir)?;
+                    cmd.env("CLAUDE_CONFIG_DIR", dir);
+                }
+                cmd.arg("auth");
+            }
+            cmd
+        };
+        cmd.arg("login").status().await
     })
     .await;
     let message = if matches!(result,Ok(Ok(code)) if code.success()) {
-        "Checking limits"
+        if provider == "claude" {
+            "Signed in"
+        } else {
+            "Checking limits"
+        }
     } else {
         "Sign-in failed"
     };
     s.set_codex(id, message);
-    s.wake.notify_one();
+    if provider == "agy" {
+        s.agy_wake.notify_one()
+    } else if provider == "codex" {
+        s.wake.notify_one()
+    }
 }
 fn reading(v: &Value) -> Option<Reading> {
     let limits = v
@@ -60,6 +87,7 @@ fn reading(v: &Value) -> Option<Reading> {
     let (short, short_reset) = window(300)?;
     let (week, week_reset) = window(10080)?;
     Some(Reading {
+        tokens: None,
         time: now(),
         short,
         week,
@@ -160,6 +188,25 @@ pub async fn monitor(s: App) {
                 .ok()
                 .and_then(Result::ok)
                 .unwrap_or(("Codex unavailable", None));
+            let mut r = r;
+            if let Some(reading) = r.as_mut() {
+                let since = s
+                    .config
+                    .lock()
+                    .unwrap()
+                    .connections
+                    .iter()
+                    .find(|c| c.id == id)
+                    .and_then(|c| c.readings.last())
+                    .map_or(0, |r| r.time)
+                    .max(now().saturating_sub(120000));
+                let profile = id.clone();
+                reading.tokens =
+                    tokio::task::spawn_blocking(move || cache::recent(&profile, since))
+                        .await
+                        .ok()
+                        .flatten();
+            }
             let _guard = s.edit.lock().await;
             if s.codex.lock().unwrap().get(&id) == Some(&"Signing in") {
                 continue;

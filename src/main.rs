@@ -1,5 +1,8 @@
+mod accounts;
+mod cache;
 mod client_setup;
 mod codex;
+mod credentials;
 mod history;
 mod models;
 use axum::{
@@ -39,6 +42,8 @@ fn home() -> PathBuf {
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Reading {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tokens: Option<cache::Tokens>,
     time: u64,
     short: f64,
     week: f64,
@@ -60,6 +65,8 @@ struct Connection {
 struct Config {
     connections: Vec<Connection>,
     #[serde(default)]
+    encrypted_keys: String,
+    #[serde(default, skip_serializing)]
     api_keys: HashMap<String, String>,
 }
 fn load() -> Config {
@@ -69,6 +76,7 @@ fn load() -> Config {
             .expect("Invalid configuration");
     }
     Config {
+        encrypted_keys: Default::default(),
         api_keys: Default::default(),
         connections: CLIS
             .map(|p| Connection {
@@ -87,9 +95,9 @@ fn launch(args: &[String]) {
     let p = args.first().expect("Specify codex, claude or agy");
     assert!(CLIS.contains(&p.as_str()), "Unknown CLI");
     let mut tail = &args[1..];
-    let account = if p == "codex" && tail.first().is_some_and(|x| x == "--account") {
+    let account = if p != "agy" && tail.first().is_some_and(|x| x == "--account") {
         let Some(label) = tail.get(1) else {
-            eprintln!("Supply a Codex account name");
+            eprintln!("Supply an account name");
             std::process::exit(2)
         };
         tail = &tail[2..];
@@ -97,17 +105,41 @@ fn launch(args: &[String]) {
     } else {
         None
     };
-    let c = load()
-        .connections
-        .into_iter()
-        .find(|c| c.provider == *p && account.map_or(c.active, |label| c.label == *label))
-        .unwrap_or_else(|| {
-            eprintln!("Unknown or unselected profile. Check Providers.");
-            std::process::exit(2)
-        });
+    let mut cfg = load();
+    history::replay(&mut cfg);
+    let resume = tail.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "--continue" | "--resume" | "resume" | "fork" | "-r"
+        ) || (p == "claude" && a == "-c")
+    });
+    let setup = tail.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "--help" | "--version" | "login" | "logout" | "auth" | "--relay" | "app-server"
+        )
+    });
+    let resumed = if resume && account.is_none() && p != "agy" {
+        accounts::resume_profile(&cfg, p, tail)
+    } else {
+        None
+    };
+    let c = accounts::choose(
+        &cfg,
+        p,
+        p != "agy" && !resume && !setup,
+        account.or(resumed.as_ref()),
+    )
+    .unwrap_or_else(|| {
+        eprintln!("No available profile. Check Providers or specify --account.");
+        std::process::exit(2)
+    });
+    if !setup && !resume && p != "agy" {
+        accounts::remember_profile(&c);
+    }
     let mut cmd = std::process::Command::new(p);
     if c.id != *p {
-        let dir = home().join("profiles").join(c.id);
+        let dir = home().join("profiles").join(&c.id);
         fs::create_dir_all(&dir).expect("Create profile");
         cmd.env(
             if p == "codex" {
@@ -117,6 +149,16 @@ fn launch(args: &[String]) {
             },
             dir,
         );
+    }
+    if p == "claude"
+        && !tail.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "auth" | "--settings" | "--version" | "--help" | "--print" | "-p"
+            )
+        })
+    {
+        accounts::configure_claude(&mut cmd, &c.id);
     }
     if p == "codex" && tail.first().is_some_and(|a| a == "--relay") {
         let port = env::var("VIBEROUTER_PORT")
@@ -143,6 +185,8 @@ fn launch(args: &[String]) {
 }
 #[derive(Clone)]
 struct App {
+    groups: Arc<Mutex<Vec<accounts::Group>>>,
+    agy_wake: Arc<tokio::sync::Notify>,
     local_setup: bool,
     port: u16,
     codex: Arc<Mutex<HashMap<String, &'static str>>>,
@@ -185,6 +229,7 @@ struct ConnectionView<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Snapshot<'a> {
+    groups: Vec<accounts::Group>,
     codex: HashMap<String, &'static str>,
     connections: Vec<ConnectionView<'a>>,
     logs: VecDeque<Log>,
@@ -219,6 +264,7 @@ async fn status(State(s): State<App>, h: HeaderMap) -> Result<Response, Failure>
     }
     let config = s.config.lock().unwrap().clone();
     let snapshot = Snapshot {
+        groups: s.groups.lock().unwrap().clone(),
         codex: s.codex.lock().unwrap().clone(),
         connections: config
             .connections
@@ -306,12 +352,12 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
         } else {
             endpoint_urls(&e)?
         };
-        if p == "codex" {
+        if CLIS.contains(&p) {
             for a in list.iter_mut().filter(|a| a.provider == p) {
                 a.active = false;
             }
         }
-        let active = p == "codex" || !list.iter().any(|a| a.provider == p);
+        let active = CLIS.contains(&p) || !list.iter().any(|a| a.provider == p);
         let mut sequence = now();
         let id = loop {
             let candidate = format!("{p}-{sequence}");
@@ -336,14 +382,14 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
         let i = list.iter().position(|a| a.id == e.id).ok_or(BAD)?;
         let p = list[i].provider.clone();
         match e.action.as_str() {
-            "login" if p == "codex" => {
+            "login" if CLIS.contains(&p.as_str()) => {
                 let mut states = s.codex.lock().unwrap();
                 if states.values().any(|v| *v == "Signing in") {
                     return Err((Code::CONFLICT, "Finish the current Codex sign-in first"));
                 }
                 states.insert(e.id.clone(), "Signing in");
                 s.touch();
-                tokio::spawn(codex::login(s.clone(), e.id));
+                tokio::spawn(codex::login(s.clone(), e.id, p));
                 return Ok(Code::NO_CONTENT);
             }
             "update" if !CLIS.contains(&p.as_str()) => {
@@ -393,6 +439,7 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
                 let time = now();
                 let readings = &mut list[i].readings;
                 readings.push(Reading {
+                    tokens: None,
                     time,
                     short: e.short,
                     week: e.week,
@@ -405,6 +452,17 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
             }
             _ => return Err(BAD),
         }
+    }
+    let keys_changed = cfg.api_keys != s.config.lock().unwrap().api_keys;
+    if keys_changed {
+        cfg = tokio::task::spawn_blocking(move || credentials::protect(&mut cfg).map(|_| cfg))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or((
+                Code::INTERNAL_SERVER_ERROR,
+                "Could not encrypt API keys using systemd-creds",
+            ))?;
     }
     save(&s, Arc::new(cfg)).await?;
     if e.provider == "codex" {
@@ -560,6 +618,9 @@ fn path_for_log(route: &str) -> &str {
 }
 fn main() {
     let args: Vec<_> = env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "claude-status") {
+        return accounts::claude_status();
+    }
     if args.first().is_some_and(|a| a == "launch") {
         return launch(&args[1..]);
     }
@@ -583,8 +644,16 @@ async fn serve() {
         .await
         .unwrap();
     let mut config = load();
+    credentials::unlock(&mut config).expect("Unlock API keys for this user");
+    let migrate = !config.api_keys.is_empty() && config.encrypted_keys.is_empty();
+    if migrate {
+        credentials::protect(&mut config)
+            .expect("Protect existing keys before migrating configuration");
+    }
     let journaled = history::replay(&mut config);
     let app = App {
+        groups: Default::default(),
+        agy_wake: Default::default(),
         local_setup: env::var("VIBEROUTER_LOCAL_SETUP").as_deref() == Ok("1"),
         port,
         codex: Default::default(),
@@ -601,12 +670,13 @@ async fn serve() {
             .build()
             .unwrap(),
     };
-    if journaled {
+    if journaled || migrate {
         let config = app.config.lock().unwrap().clone();
         if save(&app, config).await.is_err() {
             eprintln!("Could not merge the quota journal into config.json");
         }
     }
+    tokio::spawn(accounts::antigravity(app.clone()));
     tokio::spawn(codex::monitor(app.clone()));
     let router = Router::new()
         .route("/", get(|| async { Html(include_str!("../index.html")) }))
@@ -629,6 +699,7 @@ async fn serve() {
             }),
         )
         .route("/api/state", get(status))
+        .route("/api/claude-status", post(accounts::receive))
         .route("/api/edit", post(edit))
         .route("/api/models/{id}", get(models::list))
         .route("/api/client-setup", post(client_setup::apply))

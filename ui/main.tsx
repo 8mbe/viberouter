@@ -47,6 +47,7 @@ type Connection = {
 }
 type Snapshot = {
   codex: Record<string,string>
+  groups: { name: string; buckets: { window: string; remaining_fraction?: number; reset_time?: string; disabled: boolean }[] }[]
   installed: string[]
   connections: Connection[]
   relay: boolean
@@ -71,7 +72,7 @@ const when = (t: number) =>
 function QuotaChart({ account }: { account: Connection }) {
   const last = account.readings.at(-1)!
   const now = Date.now()
-  const { observed, forecast, sparseWeekly, weeklyScale } = combinedTimeline(account.readings, now)
+  const { observed, forecast, sparseWeekly, weeklyScale, cachePercent } = combinedTimeline(account.readings, now)
   const latest = observed.at(-1)!
   const [zoom, setZoom] = useState(6)
   const fullStart = Math.min(observed[0].time, last.time - 60000)
@@ -149,6 +150,7 @@ function QuotaChart({ account }: { account: Connection }) {
           <span key={step}>{(end - start >= 24 * hour ? when : time)(start + (end - start) * step / 3)}</span>
         ))}
       </div>
+      {cachePercent !== undefined && <p className="quota-uncertainty">Recent usage · {cachePercent}% of input tokens served from cache</p>}
       {weeklyScale === undefined
         ? <p className="quota-uncertainty">Weekly conversion needs changes in both balances.</p>
         : sparseWeekly && <p className="quota-uncertainty">Weekly conversion is based on only a few quota changes.</p>}
@@ -429,7 +431,20 @@ function App() {
                           {p==="codex" && group.length>1 && <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBlock:12}}>
  {group.map(a=>{const r=a.readings.at(-1);return <button key={a.id} className="btn" aria-pressed={a.id===c.id} style={{borderColor:a.id===c.id?"currentColor":undefined}} onClick={()=>view({...viewed,codex:a.id})}>{a.label}{a.active?" (default)":""} · {r?"5h "+r.short+"% · Week "+r.week+"%":data.codex[a.id]||"Checking"}</button>})}
  </div>}
- {c?.readings.length ? (
+                          {p === "agy" && data.groups?.length ? (
+                            <div className="agy-usage">
+                              {data.groups.map(group => <section key={group.name}>
+                                <h3>{group.name}</h3>
+                                {group.buckets.map(bucket => (
+                                  <div key={bucket.window}>
+                                    <span>{bucket.window === "5h" ? "5-hour" : bucket.window === "weekly" ? "Weekly" : bucket.window}</span>
+                                    <b>{bucket.disabled || bucket.remaining_fraction == null ? "Unavailable" : Math.round(bucket.remaining_fraction * 100) + "% left"}</b>
+                                    <span>{bucket.reset_time && "Resets " + when(Date.parse(bucket.reset_time))}</span>
+                                  </div>
+                                ))}
+                              </section>)}
+                            </div>
+                          ) : c?.readings.length ? (
                             <QuotaChart key={c.id} account={c} />
                           ) : (
                             <div className="empty">
@@ -451,7 +466,7 @@ function App() {
                         </div>
                         <footer className="card-footer">
                           <span>
-                            {p==="codex" && c ? data.codex[c.id] || "Checking Codex" : installed(p) ? p + " installed" : "CLI missing"}
+                            {data.codex[c.id] || (installed(p) ? p + " installed" : "CLI missing")}
                           </span>
                           {p!=="codex" && c?.readings.length ? (
                             <button
@@ -476,8 +491,8 @@ function App() {
               <section className="connections">
                 <div className="directory-head connection-grid">
                   <h2>Official CLIs</h2>
-                  <span>Next launch</span>
-                  <span>Launch command</span>
+                  <span>Preferred account</span>
+                  <span>Account setup</span>
                 </div>
                 <div className="directory-list">
                     {cliProviders.map((p) => {
@@ -522,13 +537,13 @@ function App() {
                                   <option value="add">+ Add profile</option>
                                 </select>
                               )}
-                              <span className="connection-note">{p==="codex" && c ? data.codex[c.id] || "Checking Codex" : c?.url}</span>
+                              <span className="connection-note">{c && data.codex[c.id]}</span>
                             </div>
                             <div className="client-actions">
-                              {p === "codex" && c ? (
+                              {c ? (
                                 <button className="btn" disabled={busy || !installed(p) || data.codex[c.id] === "Signing in"}
                                   onClick={() => edit({ action: "login", id: c.id })}>
-                                  {data.codex[c.id] === "Signing in" ? "Check browser" : "Sign in with Codex"}
+                                  {data.codex[c.id] === "Signing in" ? "Check browser" : "Sign in with " + names[p]}
                                 </button>
                               ) : (
                                 <code>viberouter launch {p}</code>
@@ -567,10 +582,14 @@ function App() {
                   </div>
                 </section>
               <div className="provider-help codex-launch-help">
-                <span>Launch the selected Codex account</span>
+                <span>Launch with the most available quota</span>
                 <code>viberouter launch codex</code>
-                <span>Choose an account for one session</span>
+                <span>Pin an account for one session</span>
                 <code>viberouter launch codex --account "Work"</code>
+                <span>Monitor Claude Code during a session</span>
+                <code>viberouter launch claude</code>
+                <span>Use the native Antigravity account</span>
+                <code>viberouter launch agy</code>
               </div>
             </>
           ) : page === "APIs" ? (
@@ -730,7 +749,7 @@ function App() {
                   </label>
                   {official(dialog.provider) ? (
                     <p>
-                      {dialog.provider==="codex" ? "Saving selects this account. Click Sign in with Codex in Providers to open the browser." : "Select this profile in Providers and sign in through the official CLI."}
+                      {dialog.provider==="codex" ? "Saving selects this account. Click Sign in with Codex in Providers to open the browser." : "Saving selects this account. Use Sign in with Claude Code in Providers."}
                     </p>
                   ) : (
                     <>
@@ -865,7 +884,7 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
           <button type="button" className="icon-sm-btn" aria-label="Close setup" onClick={onClose}><X size={15} /></button>
         </div>
         <div className="modal-body">
-          {!ready && <p role="status">Enable API forwarding and select an {names[family]}-compatible endpoint in Providers first.</p>}
+          {!ready && <p role="status">Enable API forwarding and select an {names[family]}-compatible endpoint in APIs first.</p>}
           <p>Set <code>{key}</code> to the endpoint's API key and <code>VIBEROUTER_TOKEN</code> to your server's relay token in the client environment.</p>
           {!codex && <p>Also set Claude Code's request header before starting it.</p>}
           {!codex && <pre>{'export ANTHROPIC_CUSTOM_HEADERS="X-VibeRouter-Token: $VIBEROUTER_TOKEN"'}</pre>}

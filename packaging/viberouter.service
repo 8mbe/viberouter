@@ -1,0 +1,14 @@
+[Unit]
+Description=VibeRouter local dashboard and API relay
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/viberouter
+EnvironmentFile=-%h/.config/viberouter/environment
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

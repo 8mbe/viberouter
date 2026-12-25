@@ -1,4 +1,4 @@
-export type Reading = { time: number; short: number; week: number; short_reset: number; week_reset: number }
+export type Reading = { tokens?: { input: number; cached: number }; time: number; short: number; week: number; short_reset: number; week_reset: number }
 export const hour = 3600000
 const minute = 60000
 const shortWindow = 5 * hour
@@ -68,11 +68,44 @@ function estimateUsage(history: Reading[], period: Period, window: number) {
   return { balance, rate: pace / minute, crossings: count }
 }
 
+// A cache-heavy run starts after the last cold interval. Use its measured quota
+// slope once two cache-heavy samples confirm it, including any idle polls.
+function warmHistory(history: Reading[]) {
+  let samples = 0
+  let input = 0
+  let cached = 0
+  let first = history.length
+  for (let i = history.length - 1; i >= 0; i--) {
+    const row = history[i]
+    if (history.at(-1)!.time - row.time > shortWindow || row.short_reset <= history.at(-1)!.time) break
+    if (!row.tokens?.input) continue
+    if (row.tokens.cached < row.tokens.input / 2) break
+    samples++
+    first = i
+    input += row.tokens.input
+    cached += row.tokens.cached
+  }
+  if (samples < 2) return undefined
+  return { rows: history.slice(Math.max(0, first - 1)), percent: Math.round(100 * cached / input) }
+}
+
 export function combinedTimeline(history: Reading[], now: number) {
   const last = history.at(-1)!
-  const short = estimateUsage(history, "short", shortWindow)
-  const week = estimateUsage(history, "week", 168 * hour)
-  const weeklyScale = short.rate > 0 && week.rate > 0 ? short.rate / week.rate : undefined
+  const warm = warmHistory(history)
+  const baselineShort = estimateUsage(history, "short", shortWindow)
+  const baselineWeek = estimateUsage(history, "week", 168 * hour)
+  const warmShort = warm && estimateUsage(warm.rows, "short", shortWindow)
+  const warmWeek = warm && estimateUsage(warm.rows, "week", 168 * hour)
+  const short = warmShort && warm
+    ? warmShort.crossings ? warmShort : {
+        ...warmShort,
+        rate: Math.min(baselineShort.rate, 1 / Math.max(1, last.time - warm.rows[0].time)),
+      }
+    : baselineShort
+  const week = warmWeek?.crossings ? warmWeek : baselineWeek
+  const cachePercent = warm?.percent
+  const weeklyScale = baselineShort.rate > 0 && baselineWeek.rate > 0 ? baselineShort.rate / baselineWeek.rate : undefined
+  const weeklyRate = weeklyScale ? short.rate / weeklyScale : week.rate
   const sparseWeekly = week.crossings <= 2
   // Convert weekly balance to the amount of five-hour quota that the same usage would consume.
   const available = (shortLeft: number, weekLeft: number) => weekLeft <= 0
@@ -82,9 +115,9 @@ export function combinedTimeline(history: Reading[], now: number) {
     time: r.time, left: available(r.short, r.week),
   }))
   const forecast: Point[] = []
-  if ((!short.crossings && !week.crossings && last.short > 0 && last.week > 0)
+  if ((!baselineShort.crossings && !baselineWeek.crossings && last.short > 0 && last.week > 0)
     || now >= Math.min(last.short_reset, last.week_reset)) {
-    return { observed, forecast, sparseWeekly, weeklyScale }
+    return { observed, forecast, sparseWeekly, weeklyScale, cachePercent }
   }
 
   const end = last.week_reset
@@ -104,11 +137,11 @@ export function combinedTimeline(history: Reading[], now: number) {
       forecast.push({ time, left: 0 })
     } else {
       const untilShortEmpty = short.rate ? shortLeft / short.rate : Infinity
-      const untilWeekEmpty = week.rate ? weekLeft / week.rate : Infinity
+      const untilWeekEmpty = weeklyRate ? weekLeft / weeklyRate : Infinity
       const untilEvent = Math.min(untilShortEmpty, untilWeekEmpty, shortReset - time, end - time)
       time = untilEvent === end - time ? end : untilEvent === shortReset - time ? shortReset : time + untilEvent
       shortLeft = untilEvent === untilShortEmpty ? 0 : Math.max(0, shortLeft - untilEvent * short.rate)
-      weekLeft = untilEvent === untilWeekEmpty ? 0 : Math.max(0, weekLeft - untilEvent * week.rate)
+      weekLeft = untilEvent === untilWeekEmpty ? 0 : Math.max(0, weekLeft - untilEvent * weeklyRate)
       forecast.push({ time, left: available(shortLeft, weekLeft) })
     }
     if (time >= shortReset && time < end && weekLeft > 0) {
@@ -118,5 +151,5 @@ export function combinedTimeline(history: Reading[], now: number) {
       if (left !== forecast.at(-1)!.left) forecast.push({ time, left })
     }
   }
-  return { observed, forecast, sparseWeekly, weeklyScale }
+  return { observed, forecast, sparseWeekly, weeklyScale, cachePercent }
 }

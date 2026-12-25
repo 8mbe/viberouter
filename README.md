@@ -9,9 +9,15 @@ bun run start
 
 Open [the dashboard](http://127.0.0.1:8317). The build bundles React, CSS and provider icons into the binary. After the first build you can run `./target/release/viberouter` directly. Run `bun run start` again after UI changes.
 
+## Linux installation
+
+After the release build, run `bash packaging/install.sh` to install the executable under `~/.local/bin` and enable the VibeRouter user service at login. Stop any manually launched instance first. The service reads optional settings from `~/.config/viberouter/environment`. Restart with `systemctl --user restart viberouter`.
+
 ## Official CLIs
 
-Choose a profile in Providers and launch the installed vendor CLI through VibeRouter.
+Launch the installed vendor CLI through VibeRouter. For new Codex and Claude Code sessions, the launcher selects the highest available five-hour balance capped by the estimated weekly equivalent. Providers sets the preference for ties and missing readings. Use `--account "Work"` immediately after the CLI name to pick a specific profile.
+
+The CLI keeps its profile for the life of the process. At zero, a new launch can select another available profile. Resume by session UUID looks for the original profile in local history filenames. Continue uses the most recent launch for this working directory. When multiple terminals share a directory, specify the profile or session UUID to disambiguate.
 
 ```sh
 ./target/release/viberouter launch codex
@@ -23,7 +29,7 @@ Default profiles inherit the CLI environment. Additional Codex and Claude Code p
 
 ## Codex accounts
 
-In Providers, choose Codex, add a profile and click Sign in with Codex. Complete the browser flow on the server machine. If the browser fails to open, run the login command below in a terminal. Each new profile becomes the default for future launches. Removing a profile drops its dashboard entry and leaves its local CLI directory intact.
+In Providers, choose Codex, add a profile and click Sign in with Codex. Complete the browser flow on the server machine. If the browser fails to open, run the login command below in a terminal. Each new profile becomes the preferred account. Removing a profile drops its dashboard entry and leaves its local CLI directory intact.
 
 ```sh
 ./target/release/viberouter launch codex --account "Work" login
@@ -37,7 +43,7 @@ Run `bun tests/codex.ts` with Codex installed to check profile selection and str
 
 ## Set up the usual Codex and Claude Code commands
 
-When VibeRouter runs on your computer, start it with `VIBEROUTER_LOCAL_SETUP=1` and your existing relay token. Select a compatible endpoint in Providers, then open Set up proxy and click Apply. VibeRouter updates your user-level client config and saves a backup beside it. Reopen the client to load the new settings. To undo the change, restore the backup or remove the added provider settings if the file was new.
+When VibeRouter runs on your computer, start it with `VIBEROUTER_LOCAL_SETUP=1` and your existing relay token. Select a compatible endpoint in APIs, then open Set up proxy and click Apply. VibeRouter updates your user-level client config and saves a backup beside it. Reopen the client to load the new settings. To undo the change, restore the backup or remove the added provider settings if the file was new.
 
 On a server, leave local setup off and use Setup instructions in Providers. The instructions show an SSH tunnel and the config to apply on your computer. The clients need `VIBEROUTER_TOKEN` and the selected API endpoint's key in their environment. Claude Code also needs its custom header as shown in the setup dialog. Proxy requests use the compatible endpoint's billing.
 
@@ -45,7 +51,7 @@ On a server, leave local setup off and use Setup instructions in Providers. The 
 
 Use a trusted single-user machine. Local processes can edit dashboard settings, including upstream destinations. Set a private `VIBEROUTER_TOKEN` in the server environment before starting to enable API forwarding. Leave it unset for dashboard and CLI use only.
 
-In APIs, add and select an HTTPS base URL for each API family. Save an optional endpoint API key and choose View models to query its catalog. Saved keys are stored in the local configuration file, excluded from dashboard responses and request logs, and used in place of client API credentials for forwarding. A trailing `/v1` is optional. Loopback HTTP works for local servers. Send POST requests to the local server with `X-VibeRouter-Token` set to the local token. If the endpoint has no saved key, supply the upstream credentials in their usual headers. The relay strips the local token.
+In APIs, add and select an HTTPS base URL for each API family. Save an optional endpoint API key and choose View models to query its catalog. VibeRouter encrypts saved keys using Linux `systemd-creds --user` and verifies decryption before saving. Existing plaintext keys migrate at startup. Keep your original keys available when changing machines or users. Saved keys take precedence over client credentials during forwarding. A trailing `/v1` is optional. Loopback HTTP works for local servers. Send POST requests to the local server with `X-VibeRouter-Token` set to the local token. If the endpoint has no saved key, supply the upstream credentials in their usual headers. The relay strips the local token.
 
 - OpenAI-compatible endpoints accept `/v1/chat/completions` and `/v1/responses`.
 - Anthropic-compatible endpoints accept `/v1/messages`.
@@ -54,7 +60,11 @@ The server keeps the latest 200 request metadata entries in memory. Change the p
 
 ## Quotas
 
-Every minute VibeRouter checks each Codex profile through the official app server. New Codex readings go to `readings.jsonl` in the data directory. VibeRouter merges them into `config.json` at startup, when you save a setting, or when the journal reaches 1 MiB. Back up both files together. Charts require both five-hour and weekly windows. If monitoring fails, the graph retains the last reading. The dashboard checks saved data every 15 seconds. For other CLIs, use Record limits to enter percentages and reset times. The chart converts weekly quota into five-hour equivalents using the measured usage rates and shows the lower balance. Use the zoom controls to view an hour, six hours, a day or the full forecast. The forecast estimates usage from changes in the reported percentages and simulates continued use until the next weekly reset. Weekly usage pauses during five-hour lockouts.
+Every minute VibeRouter checks each Codex profile through the official app server. New Codex readings go to `readings.jsonl` in the data directory. VibeRouter merges them into `config.json` at startup, when you save a setting, or when the journal reaches 1 MiB. Back up both files together. Charts require both five-hour and weekly windows. If monitoring fails, the graph retains the last reading. The dashboard checks saved data every 15 seconds. Interactive `viberouter launch claude` sessions supply the five-hour and weekly counters through a session-specific status line. This takes over the status line for that launch. With custom `--settings`, print mode, or unavailable counters, use Record limits. Antigravity reports its native quota groups every five minutes via `agy usage --json`.
+
+Codex token counts come from recent usage events in the last 512 KiB of up to eight recently updated local sessions under the current and previous UTC dates. Claude Code reports cache reads in its status line. After two samples with at least half the input served from cache, the forecast uses measured quota changes during the cache-heavy stretch. Only aggregate counts go into the quota history.
+
+The chart converts weekly quota into five-hour equivalents using the measured usage rates and shows the lower balance. Use the zoom controls to view an hour, six hours, a day or the full forecast. The forecast estimates usage from changes in the reported percentages and simulates continued use until the next weekly reset. Weekly usage pauses during five-hour lockouts.
 
 ## Verification
 
