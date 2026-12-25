@@ -706,6 +706,7 @@ input:focus-visible {
   color: var(--text-secondary);
 }
 .legend {
+  flex-wrap: wrap;
   gap: 18px;
 }
 .legend span,
@@ -717,8 +718,14 @@ input:focus-visible {
   width: 20px;
   border-top: 2px solid currentColor;
 }
-.legend span:last-child::before {
+.legend span:nth-child(2)::before {
   border-top-style: dashed;
+}
+.legend .pace-key::before {
+  border-top: 2px dotted var(--text-secondary);
+}
+.plot path.pace-line {
+  stroke: var(--text-secondary);
 }
 .sync-time {
   gap: 6px;
@@ -987,6 +994,55 @@ input:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   margin-top: 1px;
+}
+
+.quota-windows {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 8px 24px;
+  margin-bottom: 16px;
+}
+.quota-meter {
+  padding-block: 4px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.quota-label,
+.quota-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px 10px;
+  flex-wrap: wrap;
+}
+.quota-label b,
+.quota-label strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.quota-label span {
+  margin-left: auto;
+}
+.quota-bar {
+  margin-top: 6px;
+}
+.quota-bar .meter-track {
+  position: relative;
+  height: 12px;
+  border-radius: 3px;
+  background: repeating-linear-gradient(135deg, var(--border) 0 1px, var(--bg-subtle) 1px 5px);
+}
+.quota-bar .meter-fill {
+  border-radius: 3px;
+  background: var(--tone);
+}
+.pace-marker {
+  position: absolute;
+  inset-block: 0;
+  width: 2px;
+  transform: translateX(-50%);
+  background: var(--text);
+  box-shadow: 0 0 0 1px var(--bg-card);
 }
 
 .meter-track {
@@ -1773,15 +1829,6 @@ code,
   gap: 20px;
 }
 .agy-usage h3 { font-size: 14px; margin-bottom: 6px; }
-.agy-usage section > div {
-  display: grid;
-  grid-template-columns: 58px 84px 1fr;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--text-secondary);
-  padding-block: 4px;
-}
-.agy-usage b { color: var(--text); }
 .routing {
   display: grid;
   gap: 16px;

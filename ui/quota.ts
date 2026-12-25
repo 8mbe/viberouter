@@ -2,10 +2,46 @@ export type Reading = { tokens?: { input: number; cached: number }; time: number
 export const hour = 3600000
 const minute = 60000
 const shortWindow = 5 * hour
+const weekWindow = 7 * 24 * hour
+
+export function evenPaceLeft(period: string, reset: number, now: number) {
+  const duration = period === "5h" ? shortWindow : period === "weekly" ? weekWindow : undefined
+  if (!duration || !Number.isFinite(reset) || reset <= now) return undefined
+  return Math.min(100, 100 * (reset - now) / duration)
+}
 
 type Period = "short" | "week"
 type Point = { time: number; left: number }
 type Crossing = { level: number; earliest: number; latest: number; time: number }
+
+export function paceTimeline(last: Reading, now: number, weeklyScale?: number) {
+  const points: Point[] = []
+  if (now >= Math.min(last.short_reset, last.week_reset)) return points
+  const weekStart = last.week_reset - weekWindow
+  for (let reset = last.short_reset; reset - shortWindow < last.week_reset; reset += shortWindow) {
+    const start = Math.max(reset - shortWindow, weekStart)
+    const end = Math.min(reset, last.week_reset)
+    const short = (time: number) => 100 * (reset - time) / shortWindow
+    const week = (time: number) => weeklyScale === undefined ? Infinity
+      : 100 * (last.week_reset - time) / weekWindow * weeklyScale
+    const add = (time: number) => points.push({ time, left: Math.min(short(time), week(time)) })
+    add(start)
+    // The limiting window can change between resets.
+    const a = short(start) - week(start)
+    const b = short(end) - week(end)
+    if (a * b < 0) add(start + (end - start) * a / (a - b))
+    add(end)
+  }
+  return points
+}
+
+export function quotaAt(points: Point[], time: number) {
+  if (!points.length || time < points[0].time || time > points.at(-1)!.time) return undefined
+  const next = points.findIndex(point => point.time > time)
+  if (next < 0) return points.at(-1)!.left
+  const before = points[next - 1], after = points[next]
+  return before.left + (after.left - before.left) * (time - before.time) / (after.time - before.time)
+}
 
 function estimateUsage(history: Reading[], period: Period, window: number) {
   const reset = period === "short" ? "short_reset" : "week_reset"
@@ -93,9 +129,9 @@ export function combinedTimeline(history: Reading[], now: number) {
   const last = history.at(-1)!
   const warm = warmHistory(history)
   const baselineShort = estimateUsage(history, "short", shortWindow)
-  const baselineWeek = estimateUsage(history, "week", 168 * hour)
+  const baselineWeek = estimateUsage(history, "week", weekWindow)
   const warmShort = warm && estimateUsage(warm.rows, "short", shortWindow)
-  const warmWeek = warm && estimateUsage(warm.rows, "week", 168 * hour)
+  const warmWeek = warm && estimateUsage(warm.rows, "week", weekWindow)
   const short = warmShort && warm
     ? warmShort.crossings ? warmShort : {
         ...warmShort,
@@ -152,4 +188,28 @@ export function combinedTimeline(history: Reading[], now: number) {
     }
   }
   return { observed, forecast, sparseWeekly, weeklyScale, cachePercent }
+}
+
+export function nearestQuotaLine(series: { label: string; points: Point[] }[], start: number, end: number,
+  width: number, height: number, x: number, y: number) {
+  let nearest: (Point & { label: string }) | undefined
+  let distance = 8
+  const scale = width / (end - start)
+  for (const { label, points } of series) {
+    for (let i = 0; i < points.length; i++) {
+      const a = points[Math.max(0, i - 1)], b = points[i]
+      if (b.time < start || a.time > end) continue
+      const ax = (a.time - start) * scale, ay = (100 - a.left) * height / 100
+      const dx = (b.time - a.time) * scale, dy = (a.left - b.left) * height / 100
+      // Measure in screen pixels so steep lines and vertical resets remain selectable.
+      const lengthSquared = dx * dx + dy * dy
+      const t = lengthSquared ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / lengthSquared)) : 0
+      const d = Math.hypot(x - ax - t * dx, y - ay - t * dy)
+      if (d < distance) {
+        distance = d
+        nearest = { label, time: a.time + t * (b.time - a.time), left: a.left + t * (b.left - a.left) }
+      }
+    }
+  }
+  return nearest
 }

@@ -21,7 +21,7 @@ import codex from "@lobehub/icons-static-svg/icons/codex-color.svg"
 import agy from "@lobehub/icons-static-svg/icons/antigravity-color.svg"
 import openai from "@lobehub/icons-static-svg/icons/openai.svg"
 import anthropic from "@lobehub/icons-static-svg/icons/anthropic.svg"
-import { combinedTimeline, hour, type Reading } from "./quota"
+import { combinedTimeline, evenPaceLeft, hour, nearestQuotaLine, paceTimeline, quotaAt, type Reading } from "./quota"
 import "./main.css"
 
 const brands = { claude, codex, agy, openai, anthropic }
@@ -85,14 +85,37 @@ function EndpointIcon({ endpoint }: { endpoint: Connection }) {
 const time = (t: number) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
 const when = (t: number) =>
   new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
+function QuotaMeter({ period, left, reset }: { period: string; left?: number; reset?: number }) {
+  const label = period === "5h" ? "5-hour" : period === "weekly" ? "Weekly" : period
+  const target = left == null || reset == null ? undefined : evenPaceLeft(period, reset, Date.now())
+  return (
+    <div className="quota-meter">
+      <div className="quota-label">
+        <b>{label}</b>
+        <strong>{left == null ? "Unavailable" : left + "% left"}</strong>
+        {reset != null && Number.isFinite(reset) && <span>Resets {when(reset)}</span>}
+      </div>
+      {left != null && <div className="quota-bar"
+        title={target == null ? undefined : `At an even pace, ${Math.round(target)}% would be left now.`}>
+        <div className="meter-track" aria-hidden="true">
+          <div className="meter-fill" style={{ width: Math.min(100, Math.max(0, left)) + "%" }} />
+          {target != null && <div className="pace-marker" style={{ left: target + "%" }} />}
+        </div>
+        {target != null && <span>Even pace · {Math.round(target)}% left</span>}
+      </div>}
+    </div>
+  )
+}
+
 function QuotaChart({ account }: { account: Connection }) {
   const last = account.readings.at(-1)!
   const now = Date.now()
   const { observed, forecast, sparseWeekly, weeklyScale, cachePercent } = combinedTimeline(account.readings, now)
+  const pace = paceTimeline(last, now, weeklyScale)
   const latest = observed.at(-1)!
   const [zoom, setZoom] = useState(6)
   const fullStart = Math.min(observed[0].time, last.time - 60000)
-  const fullEnd = forecast.at(-1)?.time ?? last.time
+  const fullEnd = forecast.at(-1)?.time ?? (pace.length ? Math.min(last.short_reset, last.week_reset) : last.time)
   const start = zoom === 0 ? fullStart : Math.max(fullStart, last.time - zoom * hour / 4)
   const end = zoom === 0 ? fullEnd : Math.min(fullEnd, start + zoom * hour)
   const x = (t: number) => 100 * (t - start) / (end - start)
@@ -100,24 +123,23 @@ function QuotaChart({ account }: { account: Connection }) {
   const stale = now >= Math.min(last.short_reset, last.week_reset)
   const path = (points: typeof observed) =>
     points.map(({ time, left }, i) => (i ? "L" : "M") + x(time) + " " + (100 - left)).join(" ")
-  const [hover, setHover] = useState<number>()
-  const hoverTime = hover === undefined ? undefined : start + (end - start) * hover / 100
+  const [hover, setHover] = useState<{ x: number; y: number; width: number; height: number }>()
+  const hit = hover && nearestQuotaLine([
+    { label: "Used", points: observed },
+    { label: "Projected", points: forecast },
+    { label: "Even pace", points: pace },
+  ], start, end, hover.width, hover.height, hover.x, hover.y)
+  const hoverTime = hover === undefined ? undefined : start + (end - start) * hover.x / hover.width
   const points = hoverTime !== undefined && hoverTime > latest.time ? forecast : observed
-  const nextIndex = hoverTime === undefined ? -1 : points.findIndex(point => point.time > hoverTime)
-  const before = nextIndex === 0 ? points[0] : points.at(nextIndex - 1)
-  const after = nextIndex < 0 ? points.at(-1) : points[nextIndex]
-  const point = hoverTime === undefined || !before || !after ? null : {
-    time: hoverTime,
-    left: nextIndex < 0 || after.time === before.time ? after.left
-      : before.left + (after.left - before.left) * (hoverTime - before.time) / (after.time - before.time),
-  }
+  const balance = hoverTime === undefined ? undefined : quotaAt(points, hoverTime)
+  const target = hoverTime === undefined ? undefined : quotaAt(pace, hoverTime)
   return (
     <>
-      <div className="limit-heading">
-        <h3>Available five-hour quota</h3>
-        <span>5-hour <b>{last.short}%</b> · resets {when(last.short_reset)}</span>
-        <span>Weekly <b>{last.week}%</b> · resets {when(last.week_reset)}</span>
+      <div className="quota-windows">
+        <QuotaMeter period="5h" left={last.short} reset={last.short_reset} />
+        <QuotaMeter period="weekly" left={last.week} reset={last.week_reset} />
       </div>
+      <div className="limit-heading"><h3>Available five-hour quota</h3></div>
       <div className="balance">
         <strong>{Math.floor(latest.left)}%</strong> left
         <span className="forecast-note">
@@ -141,7 +163,7 @@ function QuotaChart({ account }: { account: Connection }) {
         onPointerLeave={() => setHover(undefined)}
         onPointerMove={(e) => {
           const r = e.currentTarget.getBoundingClientRect()
-          setHover((100 * (e.clientX - r.left)) / r.width)
+          setHover({ x: e.clientX - r.left, y: e.clientY - r.top, width: r.width, height: e.currentTarget.clientHeight })
         }}
       >
         {[100, 50, 0].map((v) => (
@@ -150,14 +172,25 @@ function QuotaChart({ account }: { account: Connection }) {
           </span>
         ))}
         <svg className="quota-series" viewBox="0 0 100 100" preserveAspectRatio="none">
+          <path className="pace-line" d={path(pace)} strokeDasharray="2 4" />
           <path d={path(observed)} />
           <path d={path(forecast)} strokeDasharray="5 4" />
         </svg>
         <div className="marker" style={{ left: x(last.time) + "%" }}>{forecast.length ? "Latest" : ""}</div>
         <div className="reading-dot" style={{ left: x(last.time) + "%", top: 100 - latest.left + "%" }} />
-        {point && (
-          <div className="chart-tooltip visible" style={{ left: Math.min(60, x(point.time)) + "%" }}>
-            {when(point.time)} · {point.left.toFixed(1)}%
+        {hit ? (
+          <div className="chart-tooltip visible" style={{
+            left: x(hit.time) + "%", transform: x(hit.time) > 50 ? "translateX(-100%)" : undefined,
+            top: hit.left > 50 ? "auto" : 3, bottom: hit.left > 50 ? 3 : "auto",
+          }}>
+            <strong>{hit.label}</strong> · {hit.left.toFixed(1)}% left
+            <div>{when(hit.time)}</div>
+          </div>
+        ) : hoverTime !== undefined && (balance !== undefined || target !== undefined) && (
+          <div className="chart-tooltip visible" style={{ left: Math.min(60, x(hoverTime)) + "%" }}>
+            {when(hoverTime)}
+            {balance !== undefined && <div>{points === forecast ? "Projected" : "Used"} · {balance.toFixed(1)}% left</div>}
+            {target !== undefined && <div>Even pace · {target.toFixed(1)}% left</div>}
           </div>
         )}
       </div>
@@ -428,8 +461,9 @@ function App() {
               </div>
               <div className="toolbar">
                 <div className="legend">
-                  <span>Usage</span>
-                  <span>Forecast</span>
+                  <span>Used</span>
+                  <span>Projected</span>
+                  <span className="pace-key">Even pace</span>
                 </div>
                 <div className="sync-time">
                   <Clock3 size={14} />
@@ -485,11 +519,9 @@ function App() {
                               {data.groups.map(group => <section key={group.name}>
                                 <h3>{group.name}</h3>
                                 {group.buckets.map(bucket => (
-                                  <div key={bucket.window}>
-                                    <span>{bucket.window === "5h" ? "5-hour" : bucket.window === "weekly" ? "Weekly" : bucket.window}</span>
-                                    <b>{bucket.disabled || bucket.remaining_fraction == null ? "Unavailable" : Math.round(bucket.remaining_fraction * 100) + "% left"}</b>
-                                    <span>{bucket.reset_time && "Resets " + when(Date.parse(bucket.reset_time))}</span>
-                                  </div>
+                                  <QuotaMeter key={bucket.window} period={bucket.window}
+                                    left={bucket.disabled || bucket.remaining_fraction == null ? undefined : Math.round(bucket.remaining_fraction * 100)}
+                                    reset={bucket.reset_time ? Date.parse(bucket.reset_time) : undefined} />
                                 ))}
                               </section>)}
                             </div>
