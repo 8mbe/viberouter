@@ -21,7 +21,7 @@ pub fn handshake(
         || !contains(headers, "sec-websocket-version", "13")
         || !headers.contains_key("sec-websocket-key")
     {
-        return Err((Code::BAD_REQUEST, "Expected a WebSocket upgrade"));
+        return Err(fail(Code::BAD_REQUEST, "Expected a WebSocket upgrade"));
     }
     let mut out = client
         .get(url)
@@ -54,13 +54,12 @@ pub async fn tunnel(
     downstream: OnUpgrade,
     upstream: reqwest::Response,
 ) -> Result<Response, Failure> {
-    let bad = (Code::BAD_GATEWAY, "Invalid upstream WebSocket upgrade");
     let headers = upstream.headers();
     if !contains(headers, "connection", "upgrade")
         || !contains(headers, "upgrade", "websocket")
         || !headers.contains_key("sec-websocket-accept")
     {
-        return Err(bad);
+        return Err(fail(Code::BAD_GATEWAY, "Invalid upstream WebSocket upgrade"));
     }
     let mut response = Response::builder()
         .status(Code::SWITCHING_PROTOCOLS)
@@ -80,12 +79,17 @@ pub async fn tunnel(
         }
     }
     // Preserve the negotiated framing and compression across both connections.
-    let mut upstream = upstream.upgrade().await.map_err(|_| bad)?;
+    let mut upstream = upstream
+        .upgrade()
+        .await
+        .map_err(|_| fail(Code::BAD_GATEWAY, "Invalid upstream WebSocket upgrade"))?;
     tokio::spawn(async move {
         if let Ok(socket) = downstream.await {
             let mut socket = TokioIo::new(socket);
             let _ = tokio::io::copy_bidirectional(&mut socket, &mut upstream).await;
         }
     });
-    response.body(Body::empty()).map_err(|_| bad)
+    response
+        .body(Body::empty())
+        .map_err(|_| fail(Code::BAD_GATEWAY, "Invalid upstream WebSocket upgrade"))
 }

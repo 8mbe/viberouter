@@ -20,6 +20,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     collections::{HashMap, VecDeque},
     env, fs,
     path::PathBuf,
@@ -286,13 +287,82 @@ struct Snapshot<'a> {
     local_setup: bool,
     port: u16,
 }
-type Failure = (Code, &'static str);
-const BAD: Failure = (Code::BAD_REQUEST, "Invalid connection or reading");
+type Failure = (Code, Cow<'static, str>);
+fn fail(code: Code, message: impl Into<Cow<'static, str>>) -> Failure {
+    (code, message.into())
+}
+struct CleanJson<T>(T);
+impl<S, T> axum::extract::FromRequest<S> for CleanJson<T>
+where
+    T: serde::de::DeserializeOwned,
+    S: Send + Sync,
+{
+    type Rejection = Failure;
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        Json::<T>::from_request(req, state)
+            .await
+            .map(|Json(value)| Self(value))
+            .map_err(|_| {
+                fail(
+                    Code::BAD_REQUEST,
+                    "The request payload is malformed. Refresh the page and try again.",
+                )
+            })
+    }
+}
+fn classify_reqwest_error(err: &reqwest::Error, context: &str) -> Failure {
+    if err.is_timeout() {
+        return fail(
+            Code::GATEWAY_TIMEOUT,
+            format!(
+                "Timed out while {context}. Check if the upstream endpoint is reachable and try again."
+            ),
+        );
+    }
+    if err.is_connect() {
+        let mut is_tls = false;
+        let mut source: Option<&(dyn std::error::Error + 'static)> = Some(err);
+        while let Some(e) = source {
+            let msg = e.to_string().to_ascii_lowercase();
+            if msg.contains("tls")
+                || msg.contains("ssl")
+                || msg.contains("certificate")
+                || msg.contains("handshake")
+                || msg.contains("rustls")
+            {
+                is_tls = true;
+                break;
+            }
+            source = e.source();
+        }
+        return if is_tls {
+            fail(
+                Code::BAD_GATEWAY,
+                format!(
+                    "Could not establish a TLS connection while {context}. Verify the URL and certificates."
+                ),
+            )
+        } else {
+            fail(
+                Code::BAD_GATEWAY,
+                format!(
+                    "Could not connect to the upstream endpoint while {context}. Verify the URL, network, and proxy settings."
+                ),
+            )
+        };
+    }
+    fail(
+        Code::BAD_GATEWAY,
+        format!(
+            "Upstream request failed while {context}. Verify the endpoint URL, network, and proxy settings."
+        ),
+    )
+}
 fn management(h: &HeaderMap) -> Result<(), Failure> {
     if h.get("x-viberouter").is_some_and(|x| x == "dashboard") {
         Ok(())
     } else {
-        Err((Code::FORBIDDEN, "Dashboard only"))
+        Err(fail(Code::FORBIDDEN, "Dashboard only"))
     }
 }
 async fn status(State(s): State<App>, h: HeaderMap) -> Result<Response, Failure> {
@@ -358,19 +428,69 @@ struct Edit {
     days: f64,
 }
 fn endpoint_url(value: &str) -> Result<reqwest::Url, Failure> {
-    let u = reqwest::Url::parse(value.trim()).map_err(|_| BAD)?;
-    if !(u.scheme() == "https"
-        || u.scheme() == "http"
-            && matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")))
-        || u.host().is_none()
-        || !u.username().is_empty()
-        || u.password().is_some()
-        || u.query().is_some()
-        || u.fragment().is_some()
-    {
-        return Err((
+    let raw = value.trim();
+    if raw.is_empty() {
+        return Err(fail(
             Code::BAD_REQUEST,
-            "Use HTTPS or a local HTTP endpoint without credentials, query or fragment",
+            "Enter an endpoint URL using https:// (or http:// for localhost, 127.0.0.1, or [::1]).",
+        ));
+    }
+    let lower = raw.to_ascii_lowercase();
+    let candidate = if !raw.contains("://")
+        && (lower.starts_with("localhost:")
+            || lower.starts_with("127.0.0.1:")
+            || lower.starts_with("[::1]:")
+            || lower.starts_with("localhost/")
+            || lower.starts_with("127.0.0.1/")
+            || lower.starts_with("[::1]/")
+            || lower == "localhost"
+            || lower == "127.0.0.1"
+            || lower == "[::1]")
+    {
+        format!("http://{raw}")
+    } else {
+        raw.to_owned()
+    };
+    if !candidate.contains("://") {
+        return Err(fail(
+            Code::BAD_REQUEST,
+            "Include the URL scheme: use https:// (or http:// for localhost, 127.0.0.1, or [::1]).",
+        ));
+    }
+    let u = reqwest::Url::parse(&candidate).map_err(|_| {
+        fail(
+            Code::BAD_REQUEST,
+            "Enter a valid endpoint URL (for example, https://api.example.com/v1 or http://127.0.0.1:8080/v1).",
+        )
+    })?;
+    if !matches!(u.scheme(), "https" | "http") {
+        return Err(fail(
+            Code::BAD_REQUEST,
+            "Unsupported URL scheme. Use https:// (or http:// for localhost, 127.0.0.1, or [::1]).",
+        ));
+    }
+    if u.scheme() == "http" && !matches!(u.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")) {
+        return Err(fail(
+            Code::BAD_REQUEST,
+            "Use https:// for remote endpoints. Plain http:// is only allowed for localhost, 127.0.0.1, or [::1].",
+        ));
+    }
+    if u.host().is_none() {
+        return Err(fail(
+            Code::BAD_REQUEST,
+            "Enter an endpoint URL with a valid host name or IP address.",
+        ));
+    }
+    if !u.username().is_empty() || u.password().is_some() {
+        return Err(fail(
+            Code::BAD_REQUEST,
+            "Remove credentials from the endpoint URL and enter them in the API key field instead.",
+        ));
+    }
+    if u.query().is_some() || u.fragment().is_some() {
+        return Err(fail(
+            Code::BAD_REQUEST,
+            "Remove query parameters and fragments from the endpoint URL.",
         ));
     }
     Ok(u)
@@ -380,7 +500,9 @@ fn endpoint_urls(e: &Edit) -> Result<(String, String), Failure> {
     let icon = if e.favicon.trim().is_empty() {
         String::new()
     } else {
-        endpoint_url(&e.favicon)?.into()
+        endpoint_url(&e.favicon)
+            .map_err(|(code, msg)| fail(code, format!("Favicon URL: {msg}")))?
+            .into()
     };
     Ok((base.as_str().trim_end_matches('/').into(), icon))
 }
@@ -397,36 +519,86 @@ fn new_connection_id(list: &[Connection], provider: &str) -> String {
     }
 }
 
-async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result<Code, Failure> {
+async fn edit(
+    State(s): State<App>,
+    h: HeaderMap,
+    CleanJson(e): CleanJson<Edit>,
+) -> Result<Code, Failure> {
     management(&h)?;
-    let _guard = s.edit.lock().await;
-    let mut cfg = Config::clone(&s.config.lock().unwrap());
-    let list = &mut cfg.connections;
     let key = e.api_key.trim();
     if key.len() > 8192 || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
-        return Err((Code::BAD_REQUEST, "Invalid API key format"));
+        return Err(fail(
+            Code::BAD_REQUEST,
+            "API key must be at most 8192 printable ASCII characters without spaces.",
+        ));
     }
     if e.action == "login" {
+        let probe_target = {
+            let _guard = s.edit.lock().await;
+            if s.codex.lock().unwrap().values().any(|v| *v == "Signing in") {
+                return Err(fail(Code::CONFLICT, "Finish the current sign-in first."));
+            }
+            let cfg = s.config.lock().unwrap();
+            let current = cfg.connections.iter().find(|c| c.id == e.id);
+            let provider = match current {
+                Some(c) => c.provider.clone(),
+                None if e.id.is_empty() => e.provider.clone(),
+                _ => {
+                    return Err(fail(
+                        Code::BAD_REQUEST,
+                        "Selected profile was not found. Refresh the page and try again.",
+                    ));
+                }
+            };
+            if !CLIS.contains(&provider.as_str()) {
+                return Err(fail(
+                    Code::BAD_REQUEST,
+                    "Sign-in is only supported for Claude, Codex, and Antigravity profiles.",
+                ));
+            }
+            current
+                .filter(|c| {
+                    let status = s.codex.lock().unwrap().get(&c.id).copied();
+                    c.readings.is_empty()
+                        && !matches!(status, Some("Signed in" | "Monitoring" | "Checking limits"))
+                })
+                .cloned()
+        };
+        let probed_signed_out = if let Some(ref target) = probe_target {
+            codex::signed_out(&s, target).await
+        } else {
+            false
+        };
+        let _guard = s.edit.lock().await;
         if s.codex.lock().unwrap().values().any(|v| *v == "Signing in") {
-            return Err((Code::CONFLICT, "Finish the current sign-in first"));
+            return Err(fail(Code::CONFLICT, "Finish the current sign-in first."));
         }
+        let mut cfg = Config::clone(&s.config.lock().unwrap());
+        let list = &mut cfg.connections;
         let current = list.iter().find(|c| c.id == e.id);
         let provider = match current {
             Some(c) => c.provider.clone(),
             None if e.id.is_empty() => e.provider.clone(),
-            _ => return Err(BAD),
+            _ => {
+                return Err(fail(
+                    Code::BAD_REQUEST,
+                    "Selected profile was not found. Refresh the page and try again.",
+                ));
+            }
         };
         if !CLIS.contains(&provider.as_str()) {
-            return Err(BAD);
+            return Err(fail(
+                Code::BAD_REQUEST,
+                "Sign-in is only supported for Claude, Codex, and Antigravity profiles.",
+            ));
         }
-        let reuse = if let Some(c) = current {
-            let status = s.codex.lock().unwrap().get(&c.id).copied();
-            c.readings.is_empty()
-                && !matches!(status, Some("Signed in" | "Monitoring" | "Checking limits"))
-                && codex::signed_out(&s, c).await
-        } else {
-            false
-        };
+        let reuse = probed_signed_out
+            && probe_target.is_some()
+            && current.is_some_and(|c| {
+                let status = s.codex.lock().unwrap().get(&c.id).copied();
+                c.readings.is_empty()
+                    && !matches!(status, Some("Signed in" | "Monitoring" | "Checking limits"))
+            });
         let id = if reuse {
             e.id
         } else {
@@ -455,31 +627,63 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
         tokio::spawn(codex::login(s.clone(), id, provider));
         return Ok(Code::NO_CONTENT);
     }
+    let _guard = s.edit.lock().await;
+    let mut cfg = Config::clone(&s.config.lock().unwrap());
+    let list = &mut cfg.connections;
     if e.action == "proxy" {
         proxy::change(&mut cfg, &e)?;
     } else if e.action == "priorities" {
-        let priorities = e.priorities.ok_or(BAD)?;
+        let priorities = e.priorities.ok_or_else(|| {
+            fail(
+                Code::BAD_REQUEST,
+                "Missing priority settings. Refresh the page and try again.",
+            )
+        })?;
         if priorities
             .keys()
             .any(|key| !matches!(key.as_str(), "codex" | "claude"))
         {
-            return Err(BAD);
+            return Err(fail(
+                Code::BAD_REQUEST,
+                "Priority settings only support 'codex' and 'claude'.",
+            ));
         }
         cfg.priorities = priorities;
     } else if e.action == "routing" {
-        let rules = e.rules.ok_or(BAD)?;
-        routing::validate(&rules, list)?;
+        let mut rules = e.rules.ok_or_else(|| {
+            fail(
+                Code::BAD_REQUEST,
+                "Missing routing rules. Refresh the page and try again.",
+            )
+        })?;
+        routing::validate(&mut rules, list)?;
         cfg.rules = rules;
     } else if e.action == "add" {
         let p = e.provider.as_str();
-        if !PROVIDERS.contains(&p)
-            || e.label.trim().is_empty()
-            || e.label.len() > 80
-            || list
-                .iter()
-                .any(|a| a.provider == p && a.label == e.label.trim())
-        {
-            return Err(BAD);
+        if !PROVIDERS.contains(&p) {
+            return Err(fail(
+                Code::BAD_REQUEST,
+                "Choose a supported provider: claude, codex, agy, openai, or anthropic.",
+            ));
+        }
+        let label = e.label.trim();
+        if label.is_empty() {
+            return Err(fail(
+                Code::BAD_REQUEST,
+                "Enter a name for this connection.",
+            ));
+        }
+        if label.chars().count() > 80 {
+            return Err(fail(
+                Code::BAD_REQUEST,
+                "Connection name must be 80 characters or fewer.",
+            ));
+        }
+        if list.iter().any(|a| a.provider == p && a.label == label) {
+            return Err(fail(
+                Code::BAD_REQUEST,
+                "A connection with this name already exists for this provider. Choose a different name.",
+            ));
         }
         let (url, favicon) = if CLIS.contains(&p) {
             (String::new(), String::new())
@@ -499,37 +703,74 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
         list.push(Connection {
             id,
             provider: p.into(),
-            label: e.label.trim().into(),
+            label: label.into(),
             active,
             url,
             favicon,
             readings: vec![],
         });
     } else {
-        let i = list.iter().position(|a| a.id == e.id).ok_or(BAD)?;
+        let i = list.iter().position(|a| a.id == e.id).ok_or_else(|| {
+            fail(
+                Code::BAD_REQUEST,
+                "Connection not found. Refresh the page and try again.",
+            )
+        })?;
         let p = list[i].provider.clone();
         match e.action.as_str() {
-            "rename" if CLIS.contains(&p.as_str()) => {
+            "rename" => {
+                if !CLIS.contains(&p.as_str()) {
+                    return Err(fail(
+                        Code::BAD_REQUEST,
+                        "Use Update to change an API endpoint name.",
+                    ));
+                }
                 let name = e.label.trim();
-                if name.is_empty()
-                    || name.len() > 80
-                    || list
-                        .iter()
-                        .any(|a| a.id != e.id && a.provider == p && a.label == name)
+                if name.is_empty() {
+                    return Err(fail(Code::BAD_REQUEST, "Enter a profile name."));
+                }
+                if name.chars().count() > 80 {
+                    return Err(fail(
+                        Code::BAD_REQUEST,
+                        "Profile name must be 80 characters or fewer.",
+                    ));
+                }
+                if list
+                    .iter()
+                    .any(|a| a.id != e.id && a.provider == p && a.label == name)
                 {
-                    return Err(BAD);
+                    return Err(fail(
+                        Code::BAD_REQUEST,
+                        "Another profile for this provider already uses this name.",
+                    ));
                 }
                 list[i].label = name.into();
             }
-            "update" if !CLIS.contains(&p.as_str()) => {
+            "update" => {
+                if CLIS.contains(&p.as_str()) {
+                    return Err(fail(
+                        Code::BAD_REQUEST,
+                        "CLI profiles cannot be updated as API endpoints. Use Rename instead.",
+                    ));
+                }
                 let label = e.label.trim();
-                if label.is_empty()
-                    || label.len() > 80
-                    || list
-                        .iter()
-                        .any(|a| a.id != e.id && a.provider == p && a.label == label)
+                if label.is_empty() {
+                    return Err(fail(Code::BAD_REQUEST, "Enter an endpoint name."));
+                }
+                if label.chars().count() > 80 {
+                    return Err(fail(
+                        Code::BAD_REQUEST,
+                        "Endpoint name must be 80 characters or fewer.",
+                    ));
+                }
+                if list
+                    .iter()
+                    .any(|a| a.id != e.id && a.provider == p && a.label == label)
                 {
-                    return Err(BAD);
+                    return Err(fail(
+                        Code::BAD_REQUEST,
+                        "Another endpoint for this provider already uses this name.",
+                    ));
                 }
                 let (url, favicon) = endpoint_urls(&e)?;
                 if e.remove_key || url != list[i].url {
@@ -553,7 +794,7 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
             }
             "delete" => {
                 if s.codex.lock().unwrap().get(&e.id) == Some(&"Signing in") {
-                    return Err((
+                    return Err(fail(
                         Code::CONFLICT,
                         "Finish signing in before removing this profile",
                     ));
@@ -568,15 +809,36 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
                     }
                 }
             }
-            "reading" if CLIS.contains(&p.as_str()) => {
-                if !(0.0..=100.0).contains(&e.short)
-                    || !(0.0..=100.0).contains(&e.week)
-                    || e.hours <= 0.
-                    || e.hours > 5.
-                    || e.days <= 0.
-                    || e.days > 7.
-                {
-                    return Err(BAD);
+            "reading" => {
+                if !CLIS.contains(&p.as_str()) {
+                    return Err(fail(
+                        Code::BAD_REQUEST,
+                        "Quota readings can only be added to Claude, Codex, or Antigravity profiles.",
+                    ));
+                }
+                if !(0.0..=100.0).contains(&e.short) {
+                    return Err(fail(
+                        Code::BAD_REQUEST,
+                        "5-hour remaining quota must be between 0% and 100%.",
+                    ));
+                }
+                if !(0.0..=100.0).contains(&e.week) {
+                    return Err(fail(
+                        Code::BAD_REQUEST,
+                        "Weekly remaining quota must be between 0% and 100%.",
+                    ));
+                }
+                if !(e.hours > 0. && e.hours <= 5.) {
+                    return Err(fail(
+                        Code::BAD_REQUEST,
+                        "5-hour reset window must be greater than 0 and at most 5 hours.",
+                    ));
+                }
+                if !(e.days > 0. && e.days <= 7.) {
+                    return Err(fail(
+                        Code::BAD_REQUEST,
+                        "Weekly reset window must be greater than 0 and at most 7 days.",
+                    ));
                 }
                 let time = now();
                 let readings = &mut list[i].readings;
@@ -592,19 +854,38 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
                     readings.remove(0);
                 }
             }
-            _ => return Err(BAD),
+            _ => {
+                return Err(fail(
+                    Code::BAD_REQUEST,
+                    "Unknown action. Refresh the page and try again.",
+                ));
+            }
         }
     }
     let keys_changed = cfg.api_keys != s.config.lock().unwrap().api_keys;
     if keys_changed {
         cfg = tokio::task::spawn_blocking(move || credentials::protect(&mut cfg).map(|_| cfg))
             .await
-            .ok()
-            .and_then(Result::ok)
-            .ok_or((
-                Code::INTERNAL_SERVER_ERROR,
-                "Could not encrypt API keys using systemd-creds",
-            ))?;
+            .map_err(|_| {
+                fail(
+                    Code::INTERNAL_SERVER_ERROR,
+                    "Encryption task failed while protecting saved keys. Try again.",
+                )
+            })?
+            .map_err(|err| match err.kind() {
+                std::io::ErrorKind::NotFound => fail(
+                    Code::INTERNAL_SERVER_ERROR,
+                    "Could not find /usr/bin/systemd-creds to encrypt saved keys. Ensure systemd is installed.",
+                ),
+                std::io::ErrorKind::PermissionDenied => fail(
+                    Code::INTERNAL_SERVER_ERROR,
+                    "Permission denied while running systemd-creds to encrypt saved keys.",
+                ),
+                _ => fail(
+                    Code::INTERNAL_SERVER_ERROR,
+                    "Could not encrypt saved keys with systemd-creds. Verify user credential support is available and try again.",
+                ),
+            })?;
     }
     let refresh_catalogs = !cfg.priorities.is_empty()
         && matches!(e.action.as_str(), "priorities" | "add" | "update" | "proxy");
@@ -629,8 +910,12 @@ async fn edit(State(s): State<App>, h: HeaderMap, Json(e): Json<Edit>) -> Result
     Ok(Code::NO_CONTENT)
 }
 async fn save(s: &App, cfg: Arc<Config>) -> Result<(), Failure> {
-    let err = (Code::INTERNAL_SERVER_ERROR, "Could not save settings");
-    let bytes = serde_json::to_vec_pretty(&*cfg).map_err(|_| err)?;
+    let bytes = serde_json::to_vec_pretty(&*cfg).map_err(|_| {
+        fail(
+            Code::INTERNAL_SERVER_ERROR,
+            "Could not serialize settings for config.json.",
+        )
+    })?;
     tokio::task::spawn_blocking(move || -> std::io::Result<()> {
         use std::io::Write;
         let dir = home();
@@ -640,8 +925,22 @@ async fn save(s: &App, cfg: Arc<Config>) -> Result<(), Failure> {
         history::clear()
     })
     .await
-    .map_err(|_| err)?
-    .map_err(|_| err)?;
+    .map_err(|_| {
+        fail(
+            Code::INTERNAL_SERVER_ERROR,
+            "Could not save settings to config.json. Try again.",
+        )
+    })?
+    .map_err(|err| match err.kind() {
+        std::io::ErrorKind::PermissionDenied => fail(
+            Code::INTERNAL_SERVER_ERROR,
+            "Permission denied while saving settings to config.json. Check directory ownership and permissions.",
+        ),
+        _ => fail(
+            Code::INTERNAL_SERVER_ERROR,
+            "Could not save settings to config.json. Check disk space and directory permissions.",
+        ),
+    })?;
     *s.config.lock().unwrap() = cfg;
     s.touch();
     Ok(())
@@ -671,7 +970,12 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
             req.headers()
                 .get("x-viberouter-endpoint")
                 .and_then(|v| v.to_str().ok())
-                .ok_or(BAD)?,
+                .ok_or_else(|| {
+                    fail(
+                        Code::BAD_REQUEST,
+                        "Missing x-viberouter-endpoint header for routed session request.",
+                    )
+                })?,
         )
     } else {
         None
@@ -679,14 +983,17 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
     if !session {
         if s.token.is_empty() {
             if !has_api_key(req.headers()) {
-                return Err((Code::UNAUTHORIZED, "Supply a bearer token or X-API-Key"));
+                return Err(fail(
+                    Code::UNAUTHORIZED,
+                    "Supply a bearer token or X-API-Key",
+                ));
             }
         } else if req
             .headers()
             .get("x-viberouter-token")
             .is_none_or(|v| v.as_bytes() != s.token.as_bytes())
         {
-            return Err((Code::UNAUTHORIZED, "Local token required"));
+            return Err(fail(Code::UNAUTHORIZED, "Local token required"));
         }
     }
     let start = Instant::now();
@@ -710,7 +1017,7 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
                             && cfg.api_keys.contains_key(id)
                     })
             })
-            .ok_or((Code::SERVICE_UNAVAILABLE, "Select an API endpoint"))?;
+            .ok_or_else(|| fail(Code::SERVICE_UNAVAILABLE, "Select an API endpoint"))?;
         (
             endpoint.url.clone(),
             endpoint.label.clone(),
@@ -725,7 +1032,7 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
             .get("x-api-key")
             .is_some_and(|key| !key.is_empty())
     {
-        return Err((
+        return Err(fail(
             Code::UNAUTHORIZED,
             "Set ANTHROPIC_API_KEY to use Claude Code through VibeRouter",
         ));
@@ -733,12 +1040,13 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
     let uri = req.uri().clone();
     let route = uri.path_and_query().unwrap().as_str();
     let route = route.strip_prefix("/claude").unwrap_or(route);
-    let url = base.clone()
-        + if base.ends_with("/v1") {
-            &route[3..]
-        } else {
-            route
-        };
+    let base = base.trim_end_matches('/');
+    let suffix = if base.ends_with("/v1") {
+        route.strip_prefix("/v1").unwrap_or(route)
+    } else {
+        route
+    };
+    let url = format!("{base}{suffix}");
     let upgrade = req.method() == axum::http::Method::GET;
     let mut out = if upgrade {
         websocket::handshake(&client, &url, req.headers())?
@@ -797,7 +1105,7 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
         });
     }
     s.touch();
-    let response = response.map_err(|_| (Code::BAD_GATEWAY, "Upstream connection failed"))?;
+    let response = response.map_err(|err| classify_reqwest_error(&err, "forwarding the request"))?;
     if let Some(downstream) = downstream {
         if code == Code::SWITCHING_PROTOCOLS {
             return websocket::tunnel(downstream, response).await;
@@ -811,7 +1119,10 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
                     | Code::UPGRADE_REQUIRED
             )
         {
-            return Err((Code::UPGRADE_REQUIRED, "Use HTTP POST for this endpoint"));
+            return Err(fail(
+                Code::UPGRADE_REQUIRED,
+                "Use HTTP POST for this endpoint",
+            ));
         }
     }
     let mut result = Response::builder().status(code);
@@ -938,7 +1249,11 @@ async fn serve() {
                         .and_then(|v| v.to_str().ok())
                         .unwrap_or("");
                     if host != format!("127.0.0.1:{port}") && host != format!("localhost:{port}") {
-                        return Code::FORBIDDEN.into_response();
+                        return fail(
+                            Code::FORBIDDEN,
+                            format!("Rejected Host header. Open VibeRouter via http://127.0.0.1:{port} or http://localhost:{port}."),
+                        )
+                        .into_response();
                     }
                     let path = req.uri().path();
                     if path.starts_with("/api/")

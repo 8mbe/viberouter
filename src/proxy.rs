@@ -1,28 +1,40 @@
 use super::*;
 use reqwest::{Client, Proxy, Url};
 
-const INVALID: Failure = (
-    Code::BAD_REQUEST,
-    "Enter an HTTP, HTTPS, SOCKS5 or SOCKS5H proxy URL with a host and port.",
-);
+const INVALID_URL: &str =
+    "Enter a proxy URL using http://, https://, socks5://, or socks5h:// (port optional if default).";
 fn build(value: Option<&str>) -> Result<Client, Failure> {
     let mut builder = Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(std::time::Duration::from_secs(10));
     if let Some(url) = value {
-        builder = builder.proxy(Proxy::all(url).map_err(|_| INVALID)?);
+        builder = builder.proxy(Proxy::all(url).map_err(|_| fail(Code::BAD_REQUEST, INVALID_URL))?);
     }
-    builder.build().map_err(|_| INVALID)
+    builder.build().map_err(|_| {
+        fail(
+            Code::INTERNAL_SERVER_ERROR,
+            "Could not initialize the HTTP client with these proxy settings.",
+        )
+    })
 }
 pub fn change(cfg: &mut Config, e: &Edit) -> Result<(), Failure> {
     if e.id != "global" && !cfg.connections.iter().any(|c| c.id == e.id) {
-        return Err(BAD);
+        return Err(fail(
+            Code::BAD_REQUEST,
+            "Connection not found for proxy setting. Refresh the page and try again.",
+        ));
     }
     let key = format!("proxy:{}", e.id);
     cfg.api_keys.remove(&key);
     match e.label.as_str() {
-        "inherit" if e.id != "global" => {
+        "inherit" => {
+            if e.id == "global" {
+                return Err(fail(
+                    Code::BAD_REQUEST,
+                    "The global proxy cannot be set to inherit. Choose direct or custom.",
+                ));
+            }
             cfg.proxies.remove(&e.id);
         }
         "direct" => {
@@ -30,16 +42,40 @@ pub fn change(cfg: &mut Config, e: &Edit) -> Result<(), Failure> {
         }
         "custom" => {
             let raw = e.url.trim();
-            let url = Url::parse(raw).map_err(|_| INVALID)?;
-            if raw.len() > 2048
-                || !matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h")
-                || url.host().is_none()
-                || url.port_or_known_default().is_none()
-                || !matches!(url.path(), "" | "/")
-                || url.query().is_some()
-                || url.fragment().is_some()
+            if raw.is_empty() {
+                return Err(fail(Code::BAD_REQUEST, INVALID_URL));
+            }
+            if raw.len() > 2048 {
+                return Err(fail(
+                    Code::BAD_REQUEST,
+                    "Proxy URL must be 2048 characters or fewer.",
+                ));
+            }
+            let url = Url::parse(raw).map_err(|_| fail(Code::BAD_REQUEST, INVALID_URL))?;
+            if !matches!(url.scheme(), "http" | "https" | "socks5" | "socks5h") {
+                return Err(fail(
+                    Code::BAD_REQUEST,
+                    "Unsupported proxy scheme. Use http://, https://, socks5://, or socks5h://.",
+                ));
+            }
+            if url.host().is_none() {
+                return Err(fail(
+                    Code::BAD_REQUEST,
+                    "Proxy URL must include a host name or IP address.",
+                ));
+            }
+            if url.port_or_known_default().is_none() {
+                return Err(fail(
+                    Code::BAD_REQUEST,
+                    "Proxy URL must include a port number (for example, :8080 or :1080).",
+                ));
+            }
+            if !matches!(url.path(), "" | "/") || url.query().is_some() || url.fragment().is_some()
             {
-                return Err(INVALID);
+                return Err(fail(
+                    Code::BAD_REQUEST,
+                    "Remove any path, query, or fragment from the proxy URL.",
+                ));
             }
             build(Some(raw))?;
             cfg.proxies.insert(
@@ -53,7 +89,12 @@ pub fn change(cfg: &mut Config, e: &Edit) -> Result<(), Failure> {
             );
             cfg.api_keys.insert(key, raw.into());
         }
-        _ => return Err(BAD),
+        _ => {
+            return Err(fail(
+                Code::BAD_REQUEST,
+                "Choose a valid proxy mode: inherit, direct, or custom.",
+            ));
+        }
     }
     Ok(())
 }
@@ -69,7 +110,12 @@ fn resolve<'a>(cfg: &'a Config, id: &str) -> Result<Option<&'a str>, Failure> {
             .api_keys
             .get(&format!("proxy:{scope}"))
             .map(|v| Some(v.as_str()))
-            .ok_or(INVALID),
+            .ok_or_else(|| {
+                fail(
+                    Code::INTERNAL_SERVER_ERROR,
+                    "Saved proxy credentials could not be read. Re-enter the proxy URL in Settings.",
+                )
+            }),
     }
 }
 pub fn client(s: &App, cfg: &Config, id: &str) -> Result<Client, Failure> {

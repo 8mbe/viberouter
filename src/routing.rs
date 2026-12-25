@@ -65,14 +65,28 @@ impl Rule {
     }
 }
 
-pub fn validate(rules: &[Rule], connections: &[Connection]) -> Result<(), Failure> {
+pub fn validate(rules: &mut [Rule], connections: &[Connection]) -> Result<(), Failure> {
+    for rule in rules.iter_mut() {
+        rule.subscription = rule.subscription.trim().to_owned();
+        rule.api = rule.api.trim().to_owned();
+        if let Some(ids) = rule.catalog.as_mut() {
+            for id in ids.iter_mut() {
+                *id = id.trim().to_owned();
+            }
+        }
+    }
     for (i, rule) in rules.iter().enumerate() {
-        let provider = family(&rule.client).ok_or(BAD)?;
+        let provider = family(&rule.client).ok_or_else(|| {
+            fail(
+                Code::BAD_REQUEST,
+                "Routing rules only support 'codex' and 'claude' clients.",
+            )
+        })?;
         if !connections
             .iter()
             .any(|c| c.id == rule.endpoint && c.provider == provider)
         {
-            return Err((Code::BAD_REQUEST, "Select a compatible endpoint"));
+            return Err(fail(Code::BAD_REQUEST, "Select a compatible endpoint"));
         }
         if let Some(ids) = &rule.catalog {
             if ids.is_empty()
@@ -85,16 +99,16 @@ pub fn validate(rules: &[Rule], connections: &[Connection]) -> Result<(), Failur
                         || !id.bytes().all(|b| b.is_ascii_graphic())
                 })
             {
-                return Err((
+                return Err(fail(
                     Code::BAD_REQUEST,
-                    "Select an endpoint with a valid model catalog",
+                    "Model catalog must contain 1–20,000 IDs (each 1–256 printable ASCII characters, no spaces, and cannot start with '-').",
                 ));
             }
             if rules[..i]
                 .iter()
                 .any(|r| r.endpoint == rule.endpoint && r.catalog.is_some())
             {
-                return Err((Code::CONFLICT, "Duplicate endpoint catalog"));
+                return Err(fail(Code::CONFLICT, "Duplicate endpoint catalog"));
             }
             continue;
         }
@@ -104,7 +118,10 @@ pub fn validate(rules: &[Rule], connections: &[Connection]) -> Result<(), Failur
                 || id.len() > 256
                 || !id.bytes().all(|b| b.is_ascii_graphic())
             {
-                return Err((Code::BAD_REQUEST, "Enter both model IDs without spaces"));
+                return Err(fail(
+                    Code::BAD_REQUEST,
+                    "Enter both model IDs (1–256 printable ASCII characters, no spaces, and cannot start with '-').",
+                ));
             }
         }
         if rules[..i].iter().any(|r| {
@@ -114,7 +131,7 @@ pub fn validate(rules: &[Rule], connections: &[Connection]) -> Result<(), Failur
                     || r.matches(&rule.api)
                     || (r.default_model && rule.default_model))
         }) {
-            return Err((
+            return Err(fail(
                 Code::CONFLICT,
                 "Use a unique model pair and one default per client",
             ));

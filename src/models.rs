@@ -30,90 +30,145 @@ pub async fn list(
             .connections
             .iter()
             .find(|c| c.id == id && !CLIS.contains(&c.provider.as_str()))
-            .ok_or((Code::NOT_FOUND, "API endpoint not found"))?;
+            .ok_or_else(|| fail(Code::NOT_FOUND, "API endpoint not found"))?;
         (
             c.clone(),
             config.api_keys.get(&id).cloned(),
             proxy::client(&s, &config, &id)?,
         )
     };
-    let failed = (Code::BAD_GATEWAY, "Could not read the upstream model list");
     let base = endpoint_url(&endpoint.url)?;
+    let base_str = base.as_str().trim_end_matches('/');
     let url = format!(
         "{}/models",
-        if base.path().ends_with("/v1") {
-            endpoint.url
+        if base.path().trim_end_matches('/').ends_with("/v1") {
+            base_str.to_owned()
         } else {
-            format!("{}/v1", endpoint.url)
+            format!("{base_str}/v1")
         }
     );
     let anthropic = endpoint.provider == "anthropic";
-    let mut models = BTreeMap::new();
-    let mut cursor: Option<String> = None;
     const MAX_PAGES: usize = 10;
-    for _ in 0..MAX_PAGES {
-        let mut req = client.get(&url).timeout(Duration::from_secs(8));
-        if let Some(key) = &key {
-            req = if anthropic {
-                req.header("x-api-key", key)
-            } else {
-                req.bearer_auth(key)
-            };
-        }
-        if anthropic {
-            req = req.header("anthropic-version", "2023-06-01");
-        }
-        if let Some(cursor) = &cursor {
-            req = req.query(&[(if anthropic { "after_id" } else { "after" }, cursor)]);
-        }
-        let mut response = req.send().await.map_err(|_| failed)?;
-        match response.status() {
-            Code::OK => {}
-            Code::NOT_FOUND | Code::METHOD_NOT_ALLOWED => {
-                return Err((
+    let fetch = async {
+        let mut models = BTreeMap::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..MAX_PAGES {
+            let mut req = client.get(&url).timeout(Duration::from_secs(8));
+            if let Some(key) = &key {
+                req = if anthropic {
+                    req.header("x-api-key", key)
+                } else {
+                    req.bearer_auth(key)
+                };
+            }
+            if anthropic {
+                req = req.header("anthropic-version", "2023-06-01");
+            }
+            if let Some(cursor) = &cursor {
+                req = req.query(&[(if anthropic { "after_id" } else { "after" }, cursor)]);
+            }
+            let mut response = req
+                .send()
+                .await
+                .map_err(|err| classify_reqwest_error(&err, "listing models"))?;
+            match response.status() {
+                Code::OK => {}
+                Code::NOT_FOUND | Code::METHOD_NOT_ALLOWED => {
+                    return Err(fail(
+                        Code::BAD_GATEWAY,
+                        "This endpoint does not expose a model list.",
+                    ));
+                }
+                Code::UNAUTHORIZED | Code::FORBIDDEN => {
+                    return Err(fail(
+                        Code::BAD_GATEWAY,
+                        "The provider rejected the request. Check the endpoint's API key.",
+                    ));
+                }
+                Code::TOO_MANY_REQUESTS => {
+                    return Err(fail(
+                        Code::TOO_MANY_REQUESTS,
+                        "The provider rate-limited the model list. Try again shortly.",
+                    ));
+                }
+                status if status.is_server_error() => {
+                    return Err(fail(
+                        Code::BAD_GATEWAY,
+                        format!(
+                            "The upstream provider returned a server error (HTTP {}). Try again shortly.",
+                            status.as_u16()
+                        ),
+                    ));
+                }
+                status => {
+                    return Err(fail(
+                        Code::BAD_GATEWAY,
+                        format!(
+                            "The upstream provider returned HTTP {} when listing models.",
+                            status.as_u16()
+                        ),
+                    ));
+                }
+            }
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|err| {
+                if err.is_timeout() {
+                    fail(
+                        Code::GATEWAY_TIMEOUT,
+                        "Timed out while reading the upstream model list. Try again shortly.",
+                    )
+                } else {
+                    fail(
+                        Code::BAD_GATEWAY,
+                        "Connection interrupted while reading the upstream model list. Try again shortly.",
+                    )
+                }
+            })? {
+                if body.len() + chunk.len() > 2 * 1024 * 1024 {
+                    return Err(fail(
+                        Code::BAD_GATEWAY,
+                        "The upstream model list is too large.",
+                    ));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            let page: ModelPage = serde_json::from_slice(&body).map_err(|_| {
+                fail(
                     Code::BAD_GATEWAY,
-                    "This endpoint does not expose a model list",
+                    "The upstream endpoint returned an invalid JSON model list. Verify the endpoint URL and API compatibility.",
+                )
+            })?;
+            for model in page.data.into_iter().filter(|model| !model.id.is_empty()) {
+                models.insert(model.id.clone(), model);
+            }
+            if !page.has_more {
+                return Ok(Json(
+                    json!({"models": models.into_values().collect::<Vec<_>>(), "truncated": false}),
                 ));
             }
-            Code::UNAUTHORIZED | Code::FORBIDDEN => {
-                return Err((
-                    Code::BAD_GATEWAY,
-                    "The provider rejected the request. Check the endpoint's API key.",
-                ));
-            }
-            Code::TOO_MANY_REQUESTS => {
-                return Err((
-                    Code::TOO_MANY_REQUESTS,
-                    "The provider rate-limited the model list. Try again shortly.",
-                ));
-            }
-            _ => return Err(failed),
+            let next = page
+                .last_id
+                .filter(|id| !id.is_empty() && Some(id) != cursor.as_ref())
+                .ok_or_else(|| {
+                    fail(
+                        Code::BAD_GATEWAY,
+                        "The upstream endpoint returned invalid pagination metadata for its model list.",
+                    )
+                })?;
+            cursor = Some(next);
         }
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| failed)? {
-            if body.len() + chunk.len() > 2 * 1024 * 1024 {
-                return Err((Code::BAD_GATEWAY, "The upstream model list is too large"));
-            }
-            body.extend_from_slice(&chunk);
-        }
-        let page: ModelPage = serde_json::from_slice(&body).map_err(|_| failed)?;
-        for model in page.data.into_iter().filter(|model| !model.id.is_empty()) {
-            models.insert(model.id.clone(), model);
-        }
-        if !page.has_more {
-            return Ok(Json(
-                json!({"models": models.into_values().collect::<Vec<_>>(), "truncated": false}),
-            ));
-        }
-        let next = page
-            .last_id
-            .filter(|id| !id.is_empty() && Some(id) != cursor.as_ref())
-            .ok_or(failed)?;
-        cursor = Some(next);
-    }
-    Ok(Json(
-        json!({"models": models.into_values().collect::<Vec<_>>(), "truncated": true}),
-    ))
+        Ok(Json(
+            json!({"models": models.into_values().collect::<Vec<_>>(), "truncated": true}),
+        ))
+    };
+    tokio::time::timeout(Duration::from_secs(20), fetch)
+        .await
+        .map_err(|_| {
+            fail(
+                Code::GATEWAY_TIMEOUT,
+                "Listing models timed out after 20 seconds. Try again shortly.",
+            )
+        })?
 }
 
 // Keep discovery off the launch and streaming paths. Recheck the endpoint
@@ -121,6 +176,7 @@ pub async fn list(
 pub async fn refresh_catalogs(s: App) {
     loop {
         let snapshot = s.config.lock().unwrap().clone();
+        let mut set = tokio::task::JoinSet::new();
         for c in &snapshot.connections {
             let client = match c.provider.as_str() {
                 "openai" => "codex",
@@ -130,40 +186,54 @@ pub async fn refresh_catalogs(s: App) {
             if !snapshot.priorities.contains_key(client) || !snapshot.api_keys.contains_key(&c.id) {
                 continue;
             }
-            let mut headers = HeaderMap::new();
-            headers.insert("x-viberouter", "dashboard".parse().unwrap());
-            let response = list(State(s.clone()), headers, Path(c.id.clone())).await;
-            let ids: Vec<String> = match response {
-                Ok(Json(result)) => result["models"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|m| m["id"].as_str())
-                    .filter(|id| {
-                        !id.starts_with('-')
-                            && id.len() <= 256
-                            && id.bytes().all(|b| b.is_ascii_graphic())
-                    })
-                    .take(20000)
-                    .map(str::to_owned)
-                    .collect(),
-                Err(_) => Vec::new(),
+            let s = s.clone();
+            let id = c.id.clone();
+            let url = c.url.clone();
+            let key = snapshot.api_keys.get(&c.id).cloned();
+            set.spawn(async move {
+                let mut headers = HeaderMap::new();
+                headers.insert("x-viberouter", "dashboard".parse().unwrap());
+                let response = list(State(s), headers, Path(id.clone())).await;
+                (client, id, url, key, response)
+            });
+        }
+        drop(snapshot);
+        while let Some(joined) = set.join_next().await {
+            let Ok((client, id, url, saved_key, response)) = joined else {
+                continue;
             };
+            // Preserve last-known-good catalog on transient fetch failures.
+            let Ok(Json(result)) = response else {
+                continue;
+            };
+            let ids: Vec<String> = result["models"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|m| m["id"].as_str())
+                .filter(|id| {
+                    !id.starts_with('-')
+                        && id.len() <= 256
+                        && id.bytes().all(|b| b.is_ascii_graphic())
+                })
+                .take(20000)
+                .map(str::to_owned)
+                .collect();
             let _guard = s.edit.lock().await;
             let current = s.config.lock().unwrap().clone();
             if !current.priorities.contains_key(client)
-                || current.api_keys.get(&c.id) != snapshot.api_keys.get(&c.id)
+                || current.api_keys.get(&id) != saved_key.as_ref()
                 || !current
                     .connections
                     .iter()
-                    .any(|a| a.id == c.id && a.url == c.url)
+                    .any(|a| a.id == id && a.url == url)
             {
                 continue;
             }
             let existing = current
                 .rules
                 .iter()
-                .find(|r| r.endpoint == c.id && r.catalog.is_some());
+                .find(|r| r.endpoint == id && r.catalog.is_some());
             if existing
                 .and_then(|r| r.catalog.as_ref())
                 .is_some_and(|old| *old == ids)
@@ -173,15 +243,14 @@ pub async fn refresh_catalogs(s: App) {
             }
             let mut cfg = Config::clone(&current);
             cfg.rules
-                .retain(|r| r.endpoint != c.id || r.catalog.is_none());
+                .retain(|r| r.endpoint != id || r.catalog.is_none());
             if !ids.is_empty() {
-                cfg.rules.push(routing::catalog(client, c.id.clone(), ids));
+                cfg.rules.push(routing::catalog(client, id, ids));
             }
             if save(&s, Arc::new(cfg)).await.is_err() {
                 eprintln!("Could not save model catalog")
             }
         }
-        drop(snapshot);
         tokio::select! {_=tokio::time::sleep(Duration::from_secs(900))=>{},_=s.catalog_wake.notified()=>{}}
     }
 }

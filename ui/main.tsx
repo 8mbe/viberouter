@@ -15,6 +15,11 @@ import {
   Clock3,
   Cable,
   Settings,
+  RefreshCw,
+  Copy,
+  Check,
+  Eye,
+  EyeOff,
 } from "lucide-react"
 import claude from "@lobehub/icons-static-svg/icons/claude-color.svg"
 import codex from "@lobehub/icons-static-svg/icons/codex-color.svg"
@@ -36,6 +41,7 @@ type Provider = keyof typeof names
 const providers = Object.keys(names) as Provider[]
 const official = (p: Provider) => providers.indexOf(p) < 3
 const cliProviders = providers.filter(official)
+
 type Connection = {
   id: string
   label: string
@@ -58,12 +64,12 @@ type Rule = {
 type Priorities = Partial<Record<"codex" | "claude", boolean>>
 type Bucket = { window: string; remaining_fraction?: number; reset_time?: string; disabled: boolean; history: [number, number][] }
 type Snapshot = {
-  proxies: Record<string,string>
+  proxies: Record<string, string>
   password: boolean
   passkey: boolean
   priorities: Priorities
   rules: Rule[]
-  codex: Record<string,string>
+  codex: Record<string, string>
   accountGroups: Record<string, { name: string; buckets: Bucket[] }[]>
   installed: string[]
   connections: Connection[]
@@ -72,20 +78,289 @@ type Snapshot = {
   port: number
   logs: { time: number; provider: Provider; label?: string; status: number; path: string; ms: number }[]
 }
+
+function readStorage(kind: "local" | "session", key: string): string | null {
+  try {
+    return (kind === "local" ? localStorage : sessionStorage).getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function writeStorage(kind: "local" | "session", key: string, value: string) {
+  try {
+    ;(kind === "local" ? localStorage : sessionStorage).setItem(key, value)
+  } catch {
+    // Ignore storage access errors in restricted browsing contexts.
+  }
+}
+
+function formatError(err: unknown, action?: string): string {
+  const raw = err instanceof Error ? err.message : String(err ?? "")
+  const withoutStack = raw.split("\n    at ")[0] ?? raw
+  const cleaned = withoutStack.replace(/^Error:\s*/i, "").trim()
+  if (/^(failed to fetch|networkerror|load failed|fetch failed)/i.test(cleaned)) {
+    return `Could not reach VibeRouter${action ? ` to ${action}` : ""}. Check that the server is running and try again.`
+  }
+  if (/sign in required/i.test(cleaned)) {
+    return "Your session expired. Sign in to continue."
+  }
+  if (/unexpected (token|end of json)/i.test(cleaned)) {
+    return `VibeRouter returned an unreadable response${action ? ` while trying to ${action}` : ""}. Check server logs and try again.`
+  }
+  if (!cleaned) {
+    return `${action ? `Could not ${action}` : "Request failed"}. Please try again.`
+  }
+  return cleaned
+}
+
+async function parseJson(response: Response): Promise<any> {
+  return response.json().catch(() => null)
+}
+
+async function readErrorBody(response: Response, action?: string): Promise<string> {
+  const text = await response.text().catch(() => "")
+  const trimmed = text.trim()
+  if (trimmed.startsWith("{")) {
+    try {
+      const json = JSON.parse(trimmed)
+      if (typeof json?.error === "string" && json.error.trim()) return json.error.trim()
+      if (typeof json?.message === "string" && json.message.trim()) return json.message.trim()
+    } catch {
+      // Fall through to plain text handling.
+    }
+  }
+  if (trimmed) return trimmed
+  if (response.status === 401) return "Authentication required. Sign in to continue."
+  if (response.status === 403) return "Access denied. Check your permissions or relay token."
+  if (response.status === 404) return "The requested item was not found. Refresh the page and try again."
+  if (response.status >= 500) {
+    return `VibeRouter hit a server error (HTTP ${response.status})${action ? ` while trying to ${action}` : ""}. Check server logs and retry.`
+  }
+  return `Request failed (HTTP ${response.status})${action ? ` while trying to ${action}` : ""}.`
+}
+
+function normalizeBaseUrl(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ""
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return trimmed
+  const host = trimmed.split(/[/:?#]/)[0]?.toLowerCase() ?? ""
+  const isLocal = host === "localhost" || host === "127.0.0.1" || host === "0.0.0.0" || host === "[::1]"
+  return (isLocal ? "http://" : "https://") + trimmed
+}
+
+function validateBaseUrl(raw: string): { normalized: string; error: string; preview?: string } {
+  const trimmed = raw.trim()
+  if (!trimmed) return { normalized: "", error: "Enter a base URL (e.g. https://api.example.com/v1)." }
+  const normalized = normalizeBaseUrl(trimmed)
+  try {
+    const parsed = new URL(normalized)
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return { normalized, error: "Use http:// or https:// for the base URL." }
+    }
+    if (!parsed.hostname) {
+      return { normalized, error: "Include a valid hostname in the base URL." }
+    }
+    const autoPrefixed = normalized !== trimmed
+    return { normalized, error: "", preview: autoPrefixed ? `Will save as ${normalized}` : undefined }
+  } catch {
+    return { normalized, error: "Enter a valid URL (e.g. https://api.example.com/v1)." }
+  }
+}
+
+function validateOptionalUrl(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ""
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return "Favicon URL must start with http:// or https://."
+    }
+    return ""
+  } catch {
+    return "Enter a valid URL starting with https:// or leave blank."
+  }
+}
+
+function validateProxyUrl(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return "Enter a proxy URL."
+  try {
+    const parsed = new URL(trimmed)
+    if (!["http:", "https:", "socks5:", "socks5h:"].includes(parsed.protocol)) {
+      return "Use http://, https://, socks5://, or socks5h://."
+    }
+    if (!parsed.hostname) {
+      return "Include a hostname or IP address."
+    }
+    return ""
+  } catch {
+    return "Enter a valid proxy URL like http://user:pass@host:8080."
+  }
+}
+
+function parseDurationInput(
+  raw: string,
+  unit: "hours" | "days",
+  max: number,
+): { value: number; error: string; hint?: string } {
+  const trimmed = raw.trim().toLowerCase()
+  if (!trimmed) return { value: NaN, error: `Enter remaining ${unit} (0–${max}).` }
+
+  // Allow plain number first (including 0 for imminent reset).
+  if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    const num = Number(trimmed)
+    if (!Number.isFinite(num) || num < 0) return { value: NaN, error: `Enter a number between 0 and ${max}.` }
+    if (num > max) return { value: NaN, error: `Must be ${max} ${unit} or less.` }
+    if (num === 0) {
+      const imminent = unit === "hours" ? 0.01 : 0.001
+      return { value: imminent, error: "", hint: `Imminent reset (recorded as ${imminent}${unit === "hours" ? "h" : "d"})` }
+    }
+    return { value: num, error: "" }
+  }
+
+  // Allow forgiving duration tokens like "2h 30m", "1d 6h", "45m".
+  const regex = /(\d+(?:\.\d+)?)\s*(d|day|days|h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs)/g
+  let matchedChars = 0
+  let totalHours = 0
+  let match: RegExpExecArray | null
+  while ((match = regex.exec(trimmed)) !== null) {
+    matchedChars += match[0].length
+    const n = Number(match[1])
+    const u = match[2]
+    if (u.startsWith("d")) totalHours += n * 24
+    else if (u.startsWith("h")) totalHours += n
+    else if (u.startsWith("m")) totalHours += n / 60
+    else if (u.startsWith("s")) totalHours += n / 3600
+  }
+  const leftover = trimmed.replace(regex, "").replace(/\s+/g, "")
+  if (matchedChars === 0 || leftover.length > 0) {
+    return {
+      value: NaN,
+      error: unit === "hours" ? "Enter hours (0–5) or a duration like 2h 30m." : "Enter days (0–7) or a duration like 3d 12h.",
+    }
+  }
+  const rawValue = unit === "hours" ? totalHours : totalHours / 24
+  if (rawValue > max) return { value: NaN, error: `Must be ${max} ${unit} or less.` }
+  if (rawValue === 0) {
+    const imminent = unit === "hours" ? 0.01 : 0.001
+    return { value: imminent, error: "", hint: `Imminent reset (recorded as ${imminent}${unit === "hours" ? "h" : "d"})` }
+  }
+  const rounded = Math.round(rawValue * 1000) / 1000
+  return { value: rounded, error: "", hint: `≈ ${rounded} ${unit}` }
+}
+
+function parsePercentInput(raw: string): { value: number; error: string } {
+  const trimmed = raw.trim().replace(/%$/, "").trim()
+  if (!trimmed) return { value: NaN, error: "Enter a percentage (0–100)." }
+  const num = Number(trimmed)
+  if (!Number.isFinite(num)) return { value: NaN, error: "Enter a valid number between 0 and 100." }
+  if (num < 0 || num > 100) return { value: NaN, error: "Must be between 0% and 100%." }
+  return { value: num, error: "" }
+}
+
+function Spinner({ lg }: { lg?: boolean }) {
+  return <span className={lg ? "btn-spinner lg" : "btn-spinner"} aria-hidden="true" />
+}
+
+function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
+  const [copied, setCopied] = useState<"idle" | "ok" | "fail">("idle")
+  const timer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(timer.current), [])
+
+  async function onCopy() {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text)
+      } else {
+        const el = document.createElement("textarea")
+        el.value = text
+        el.style.position = "fixed"
+        el.style.opacity = "0"
+        document.body.appendChild(el)
+        el.select()
+        document.execCommand("copy")
+        document.body.removeChild(el)
+      }
+      setCopied("ok")
+    } catch {
+      setCopied("fail")
+    }
+    window.clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => setCopied("idle"), 2000)
+  }
+
+  return (
+    <button
+      type="button"
+      className={"copy-btn " + (copied === "ok" ? "copied" : "")}
+      onClick={onCopy}
+      aria-label={copied === "ok" ? "Copied to clipboard" : label}
+    >
+      {copied === "ok" ? <Check size={12} /> : <Copy size={12} />}
+      <span>{copied === "ok" ? "Copied" : copied === "fail" ? "Failed" : label}</span>
+    </button>
+  )
+}
+
+function CodeBlock({ code }: { code: string }) {
+  return (
+    <div className="code-snippet">
+      <CopyButton text={code} />
+      <pre>{code}</pre>
+    </div>
+  )
+}
+
+class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { error?: Error }> {
+  state: { error?: Error } = {}
+
+  static getDerivedStateFromError(error: Error) {
+    return { error }
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="error-boundary-wrap">
+          <div className="error-panel" role="alert">
+            <h2>Dashboard encountered an unexpected error</h2>
+            <p>{formatError(this.state.error, "render the dashboard")}</p>
+            <button type="button" className="btn btn-primary" onClick={() => location.reload()}>
+              Reload dashboard
+            </button>
+          </div>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
+
 function Icon({ p }: { p: Provider }) {
   return <img width="22" height="22" className={official(p) ? "" : "mono"} src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(brands[p])}`} alt="" />
 }
+
 function EndpointIcon({ endpoint }: { endpoint: Connection }) {
-  const src = endpoint.favicon || new URL("/favicon.ico", endpoint.url).href
   const [failed, setFailed] = useState(false)
+  let src = endpoint.favicon
+  if (!src) {
+    try {
+      src = new URL("/favicon.ico", endpoint.url).href
+    } catch {
+      return <Icon p={endpoint.provider} />
+    }
+  }
   return failed ? <Icon p={endpoint.provider} /> : (
     <img className="endpoint-icon" width={22} height={22} src={src} alt=""
       referrerPolicy="no-referrer" loading="lazy" onError={() => setFailed(true)} />
   )
 }
+
 const time = (t: number) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
 const when = (t: number) =>
   new Date(t).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })
+
 function QuotaMeter({ period, left, reset }: { period: string; left?: number; reset?: number }) {
   const label = period === "5h" ? "5-hour" : period === "weekly" ? "Weekly" : period
   const target = left == null || reset == null ? undefined : evenPaceLeft(period, reset, Date.now())
@@ -109,31 +384,37 @@ function QuotaMeter({ period, left, reset }: { period: string; left?: number; re
 }
 
 function QuotaChart({ account }: { account: Connection }) {
-  const last = account.readings.at(-1)!
+  const [zoom, setZoom] = useState(6)
+  const [hover, setHover] = useState<{ x: number; y: number; width: number; height: number }>()
+  const last = account.readings.at(-1)
+  if (!last) return null
+
   const now = Date.now()
   const { observed, forecast, sparseWeekly, weeklyScale, cachePercent } = combinedTimeline(account.readings, now)
   const pace = paceTimeline(last, now, weeklyScale)
-  const latest = observed.at(-1)!
-  const [zoom, setZoom] = useState(6)
+  const latest = observed.at(-1)
+  if (!latest) return null
+
   const fullStart = Math.min(observed[0].time, last.time - 60000)
   const fullEnd = forecast.at(-1)?.time ?? (pace.length ? Math.min(last.short_reset, last.week_reset) : last.time)
   const start = zoom === 0 ? fullStart : Math.max(fullStart, last.time - zoom * hour / 4)
   const end = zoom === 0 ? fullEnd : Math.min(fullEnd, start + zoom * hour)
-  const x = (t: number) => 100 * (t - start) / (end - start)
+  const span = Math.max(1, end - start)
+  const x = (t: number) => 100 * (t - start) / span
   const empty = forecast.find(point => point.left === 0)
   const stale = now >= Math.min(last.short_reset, last.week_reset)
   const path = (points: typeof observed) =>
     points.map(({ time, left }, i) => (i ? "L" : "M") + x(time) + " " + (100 - left)).join(" ")
-  const [hover, setHover] = useState<{ x: number; y: number; width: number; height: number }>()
-  const hit = hover && nearestQuotaLine([
+  const hit = hover && hover.width > 0 && nearestQuotaLine([
     { label: "Used", points: observed },
     { label: "Projected", points: forecast },
     { label: "Even pace", points: pace },
-  ], start, end, hover.width, hover.height, hover.x, hover.y)
-  const hoverTime = hover === undefined ? undefined : start + (end - start) * hover.x / hover.width
+  ], start, start + span, hover.width, hover.height, hover.x, hover.y)
+  const hoverTime = hover === undefined || hover.width <= 0 ? undefined : start + span * hover.x / hover.width
   const points = hoverTime !== undefined && hoverTime > latest.time ? forecast : observed
   const balance = hoverTime === undefined ? undefined : quotaAt(points, hoverTime)
   const target = hoverTime === undefined ? undefined : quotaAt(pace, hoverTime)
+
   return (
     <>
       <div className="quota-windows">
@@ -197,7 +478,7 @@ function QuotaChart({ account }: { account: Connection }) {
       </div>
       <div className="axis quota-axis">
         {[0, 1, 2, 3].map(step => (
-          <span key={step}>{(end - start >= 24 * hour ? when : time)(start + (end - start) * step / 3)}</span>
+          <span key={step}>{(span >= 24 * hour ? when : time)(start + span * step / 3)}</span>
         ))}
       </div>
       {cachePercent !== undefined && <p className="quota-uncertainty">Recent usage · {cachePercent}% of input tokens served from cache</p>}
@@ -207,6 +488,7 @@ function QuotaChart({ account }: { account: Connection }) {
     </>
   )
 }
+
 function BucketGraph({ bucket }: { bucket: Bucket }) {
   const samples = bucket.history
   const last = samples.at(-1)
@@ -215,7 +497,8 @@ function BucketGraph({ bucket }: { bucket: Bucket }) {
   const start = Math.min(samples[0][0], last[0] - hour)
   const target = evenPaceLeft(bucket.window, reset, last[0])
   const end = target == null ? last[0] : reset
-  const x = (t: number) => 100 * (t - start) / (end - start)
+  const span = Math.max(1, end - start)
+  const x = (t: number) => 100 * (t - start) / span
   const line = samples.map(([t, value], i) => (i ? "L" : "M") + x(t) + " " + (100 - value * 100)).join(" ")
   const duration = bucket.window === "5h" ? 5 * hour : 168 * hour
   return <>
@@ -227,36 +510,104 @@ function BucketGraph({ bucket }: { bucket: Bucket }) {
       </svg>
       <div className="reading-dot" title={when(last[0])} style={{ left: x(last[0]) + "%", top: 100 - last[1] * 100 + "%" }} />
     </div>
-    <div className="axis quota-axis"><span>{when(start)}</span><span>{when(end)}</span></div>
+    <div className="axis quota-axis"><span>{when(start)}</span><span>{when(start + span)}</span></div>
   </>
 }
+
+type Model = { id: string; display_name?: string; owned_by?: string }
+const modelCache = new Map<string, { models: Model[]; truncated: boolean }>()
 
 const pages = { Quotas: Gauge, Providers: Server, APIs: Cable, Logs, Settings }
 type Page = keyof typeof pages | Provider
 type Dialog = { action: "reading" | "add" | "delete" | "update" | "rename"; provider: Provider; id?: string }
+type ModalPayload = Dialog & {
+  label?: string
+  url?: string
+  favicon?: string
+  api_key?: string
+  remove_key?: boolean
+  short?: number
+  hours?: number
+  week?: number
+  days?: number
+}
+
 function App() {
   const [page, setPage] = useState<Page>(() => {
-    const saved = sessionStorage.getItem("viberouter.page")
-    return [...Object.keys(pages) as Page[], ...cliProviders].find(page => page === saved) ?? "Quotas"
-  }),
-    [theme, setTheme] = useState(localStorage.theme || "light"),
-    [collapsed, collapse] = useState(false),
-    [mobile, drawer] = useState(false)
-  const [data, setData] = useState<Snapshot>(),
-    [error, setError] = useState(""),
-    [updated, stamp] = useState(0),
-    [filter, filterBy] = useState("all"),
-    [dialog, modal] = useState<Dialog>(),
-    [catalog, setCatalog] = useState<string>(),
-    [setup, setSetup] = useState<"codex" | "claude">(),
-    [setupStatus, setSetupStatus] = useState<{ text: string; ok: boolean }>(),
-    [busy, setBusy] = useState(false),
-    [viewed, view] = useState<Record<string, string>>({})
-  const [locked,setLocked]=useState<boolean>()
-  const categories=["Routing","Login","Proxy"]
-  const [category,setCategory]=useState(()=>categories.find(x=>x===sessionStorage.getItem("viberouter.category"))??"Routing")
+    const saved = readStorage("session", "viberouter.page")
+    return [...Object.keys(pages) as Page[], ...cliProviders].find(p => p === saved) ?? "Quotas"
+  })
+  const [theme, setTheme] = useState(() => {
+    const saved = readStorage("local", "theme")
+    if (saved === "dark" || saved === "light") return saved
+    return document.documentElement.dataset.theme === "dark" ? "dark" : "light"
+  })
+  const [collapsed, collapse] = useState(false)
+  const [mobile, drawer] = useState(false)
+  const [data, setData] = useState<Snapshot>()
+  const [initialError, setInitialError] = useState("")
+  const [pollError, setPollError] = useState("")
+  const [dialogError, setDialogError] = useState("")
+  const [rowErrors, setRowErrors] = useState<Record<string, string>>({})
+  const [rowNotices, setRowNotices] = useState<Record<string, string>>({})
+  const [loadElapsed, setLoadElapsed] = useState(0)
+  const [updated, stamp] = useState(0)
+  const [filter, filterBy] = useState("all")
+  const [dialog, modal] = useState<Dialog>()
+  const [catalog, setCatalog] = useState<string>()
+  const [setup, setSetup] = useState<"codex" | "claude">()
+  const [setupStatus, setSetupStatus] = useState<{ text: string; ok: boolean }>()
+  const [pending, setPending] = useState<Record<string, string>>({})
+  const [viewed, view] = useState<Record<string, string>>({})
+  const [locked, setLocked] = useState<boolean>()
+  const categories = ["Routing", "Login", "Proxy"]
+  const [category, setCategory] = useState(() => categories.find(x => x === readStorage("session", "viberouter.category")) ?? "Routing")
   const stateTag = useRef("")
-  async function request(url: string, body?: object, tag?: string) {
+  const noticeTimers = useRef<Record<string, number>>({})
+  const hasDataRef = useRef(false)
+  hasDataRef.current = !!data
+
+  function setScopedPending(key: string, label?: string) {
+    setPending(prev => {
+      if (!label) {
+        if (!(key in prev)) return prev
+        const next = { ...prev }
+        delete next[key]
+        return next
+      }
+      return { ...prev, [key]: label }
+    })
+  }
+
+  function showRowNotice(key: string, text: string, ms = 3500) {
+    setRowNotices(prev => ({ ...prev, [key]: text }))
+    window.clearTimeout(noticeTimers.current[key])
+    noticeTimers.current[key] = window.setTimeout(() => {
+      setRowNotices(prev => {
+        if (!(key in prev)) return prev
+        const next = { ...prev }
+        delete next[key]
+        return next
+      })
+    }, ms)
+  }
+
+  function clearRowError(key: string) {
+    setRowErrors(prev => {
+      if (!(key in prev)) return prev
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
+  }
+
+  function closeModal() {
+    if (pending.modal) return
+    setDialogError("")
+    modal(undefined)
+  }
+
+  async function request(url: string, body?: object, tag?: string, action?: string) {
     const response = await fetch(url, {
       headers: {
         "X-VibeRouter": "dashboard",
@@ -267,56 +618,137 @@ function App() {
       body: body ? JSON.stringify(body) : undefined,
       cache: "no-store",
     })
-    if(response.status===401){
-      setLocked((await response.json()).passkey===true)
+    if (response.status === 401) {
+      const payload = await parseJson(response)
+      setLocked(payload?.passkey === true)
       setData(undefined)
-      stateTag.current=""
+      stateTag.current = ""
       throw Error("Sign in required")
     }
-    if (!response.ok && response.status !== 304) throw Error(await response.text())
+    if (!response.ok && response.status !== 304) {
+      throw Error(await readErrorBody(response, action))
+    }
     return response
   }
-  async function refresh() {
+
+  async function refresh(manual = false) {
+    if (manual) setScopedPending("manual-refresh", "Refreshing…")
     try {
-      const result = await request("/api/state", undefined, stateTag.current)
+      const result = await request("/api/state", undefined, stateTag.current, "load dashboard state")
       if (result.status !== 304) {
-        setData(await result.json())
+        const snapshot = await parseJson(result)
+        if (!snapshot) throw Error("VibeRouter returned an empty response. Try again.")
+        setData(snapshot)
         setLocked(undefined)
         stateTag.current = result.headers.get("etag") ?? ""
       }
       stamp(Date.now())
-      setError("")
+      setInitialError("")
+      setPollError("")
     } catch (e) {
-      setError(String(e))
+      const msg = formatError(e, "refresh status")
+      if (!hasDataRef.current) setInitialError(msg)
+      else setPollError(msg)
+    } finally {
+      if (manual) setScopedPending("manual-refresh")
     }
   }
+
   async function applySetup(client: "codex" | "claude") {
-    setBusy(true)
+    const key = "setup:" + client
+    setScopedPending(key, "Applying…")
     setSetupStatus(undefined)
     try {
-      const result = await request("/api/client-setup", { client, base_url: location.origin })
-      const { path, backup } = await result.json()
+      const result = await request("/api/client-setup", { client, base_url: location.origin }, undefined, `configure ${names[client]}`)
+      const payload = await parseJson(result)
+      const path = payload?.path ?? "config file"
+      const backup = payload?.backup
       setSetupStatus({ text: `Saved ${path}. Restart the client.${backup ? ` Backup saved to ${backup}.` : ""}`, ok: true })
     } catch (e) {
-      setSetupStatus({ text: e instanceof Error ? e.message : String(e), ok: false })
+      setSetupStatus({ text: formatError(e, `configure ${names[client]}`), ok: false })
     } finally {
-      setBusy(false)
+      setScopedPending(key)
     }
   }
-  async function edit(body: object) {
-    setBusy(true)
+
+  async function selectConnection(id: string, feedbackKey: string) {
+    if (!data) return
+    const target = data.connections.find(c => c.id === id)
+    if (!target || target.active) return
+    const prevConnections = data.connections
+    clearRowError(feedbackKey)
+    setScopedPending(feedbackKey, "Saving…")
+    // Optimistically reflect active state.
+    setData(cur => cur && {
+      ...cur,
+      connections: cur.connections.map(c =>
+        c.provider === target.provider ? { ...c, active: c.id === id } : c
+      ),
+    })
     try {
-      await request("/api/edit", body)
-      if (dialog?.action === "update" || dialog?.action === "delete") setCatalog(undefined)
+      await request("/api/edit", { action: "select", id }, undefined, "update preferred account")
+      showRowNotice(feedbackKey, official(target.provider) ? "Preferred" : "Active")
+      await refresh()
+    } catch (e) {
+      setData(cur => cur && { ...cur, connections: prevConnections })
+      setRowErrors(prev => ({ ...prev, [feedbackKey]: formatError(e, "change active selection") }))
+    } finally {
+      setScopedPending(feedbackKey)
+    }
+  }
+
+  async function startLogin(provider: Provider, id?: string) {
+    const key = id ? "login:" + id : "login:" + provider
+    clearRowError(key)
+    clearRowError("provider:" + provider)
+    setScopedPending(key, "Opening browser…")
+    try {
+      await request("/api/edit", { action: "login", provider, id }, undefined, `start ${names[provider]} sign-in`)
+      showRowNotice("provider:" + provider, "Check your browser to finish signing in", 6000)
+      if (id) showRowNotice("card:" + id, "Check your browser to finish signing in", 6000)
+      await refresh()
+    } catch (e) {
+      const msg = formatError(e, `start ${names[provider]} sign-in`)
+      setRowErrors(prev => ({ ...prev, ["provider:" + provider]: msg, ...(id ? { ["card:" + id]: msg } : {}) }))
+    } finally {
+      setScopedPending(key)
+    }
+  }
+
+  async function submitModal(body: ModalPayload) {
+    const verb = body.action === "delete" ? "Removing…" : "Saving…"
+    setDialogError("")
+    setScopedPending("modal", verb)
+    try {
+      await request("/api/edit", body, undefined, body.action === "delete" ? "remove connection" : "save changes")
+      if (body.id && (body.action === "update" || body.action === "delete")) {
+        modelCache.delete(body.id)
+        if (catalog === body.id) setCatalog(undefined)
+      }
+      const successMsg =
+        body.action === "delete" ? "Removed"
+        : body.action === "reading" ? "Limits recorded"
+        : body.action === "rename" ? "Profile renamed"
+        : body.action === "update"
+          ? (body.remove_key ? "API key removed" : body.api_key ? "API key updated" : "Endpoint updated")
+        : body.provider && official(body.provider) ? "Profile added" : "Endpoint added"
+      const targetKey = body.action === "delete" || body.action === "add"
+        ? "page:" + page
+        : body.id ? "card:" + body.id : "page:" + page
       modal(undefined)
       view({})
       await refresh()
+      showRowNotice(targetKey, successMsg)
+      if (body.id && (body.action === "update" || body.action === "reading" || body.action === "rename")) {
+        showRowNotice("page:" + page, successMsg)
+      }
     } catch (e) {
-      setError(String(e))
+      setDialogError(formatError(e, body.action === "delete" ? "remove connection" : "save changes"))
     } finally {
-      setBusy(false)
+      setScopedPending("modal")
     }
   }
+
   useEffect(() => {
     const poll = () => {
       if (!document.hidden) refresh()
@@ -329,37 +761,65 @@ function App() {
       document.removeEventListener("visibilitychange", poll)
     }
   }, [])
+
+  useEffect(() => {
+    if (data || initialError || locked !== undefined) return
+    const start = Date.now()
+    setLoadElapsed(0)
+    const id = window.setInterval(() => setLoadElapsed(Math.floor((Date.now() - start) / 1000)), 1000)
+    return () => window.clearInterval(id)
+  }, [data, initialError, locked])
+
   useEffect(() => {
     document.documentElement.dataset.theme = theme
-    localStorage.theme = theme
+    writeStorage("local", "theme", theme)
   }, [theme])
+
   useEffect(() => {
     const esc = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        modal(undefined)
+        if (dialog && !pending.modal) {
+          setDialogError("")
+          modal(undefined)
+        }
         drawer(false)
-        setSetup(undefined)
+        if (setup && !pending["setup:" + setup]) setSetup(undefined)
       }
     }
     window.addEventListener("keydown", esc)
     return () => window.removeEventListener("keydown", esc)
+  }, [dialog, setup, pending])
+
+  useEffect(() => () => {
+    Object.values(noticeTimers.current).forEach(window.clearTimeout)
   }, [])
+
   function go(next: Page) {
-    sessionStorage.setItem("viberouter.page", next)
+    writeStorage("session", "viberouter.page", next)
     setPage(next)
     filterBy("all")
     drawer(false)
+    setRowErrors({})
+    setRowNotices({})
     document.documentElement.scrollTop = 0
   }
+
   const list = data?.connections || []
   const endpoints = list.filter((c) => !official(c.provider))
+  const cliConnections = list.filter((c) => official(c.provider))
   const detail = cliProviders.find(p => p === page)
   const groupsFor = (id: string) => (data?.accountGroups?.[id] ?? []).map(group => ({
     ...group, buckets: group.buckets.filter(bucket => !bucket.disabled && bucket.remaining_fraction != null),
   })).filter(group => group.buckets.length)
+
+  const hasCachedReadings = (c: Connection) => {
+    const status = data?.codex[c.id]
+    return c.readings.length > 0 && (status === "Limits unavailable" || status === "Codex unavailable")
+  }
   const quotaProfiles = list.filter(c => official(c.provider) && (
     (c.provider === "agy" && groupsFor(c.id).length > 0) ||
-    hasQuota(c.provider, c.readings, data?.codex[c.id], updated)
+    hasQuota(c.provider, c.readings, data?.codex[c.id], updated) ||
+    hasCachedReadings(c)
   ))
   const profilesFor = (p: Provider) => quotaProfiles.filter(c => c.provider === p)
   const quotaProviders = cliProviders.filter(p => profilesFor(p).length)
@@ -374,34 +834,53 @@ function App() {
   }).filter(account => account.count > 0)
   const quotaFilter = quotaProviders.some(p => p === filter) ? filter : "all"
   const signingIn = Object.values(data?.codex ?? {}).includes("Signing in")
-  const profileCount = detail ? list.filter(c => c.provider === detail).length : page === "Providers" ? list.length - endpoints.length : quotaProfiles.length
+  const profileCount = detail ? list.filter(c => c.provider === detail).length : page === "Providers" ? cliConnections.length : quotaProfiles.length
   const current = list.find((c) => c.id === dialog?.id)
   const connections = (p: Provider) => list.filter((c) => c.provider === p)
   const installed = (p: Provider) => data?.installed.includes(p)
-  function add(p: Provider) {
-    setError("")
-    modal({ action: "add", provider: p })
+
+  function openDialog(next: Dialog) {
+    setDialogError("")
+    modal(next)
   }
+
+  function add(p: Provider) {
+    openDialog({ action: "add", provider: p })
+  }
+
   const logo = (
     <div className="brand-mark">
-      <b className="logo">V</b>
+      <b className="logo" aria-hidden="true">V</b>
       <span className="brand-name">VibeRouter</span>
     </div>
   )
-  if(locked!==undefined)return <Login passkey={locked}/>
-  const notice = error && <div role="alert">{error}</div>
+
+  if (locked !== undefined) return <Login passkey={locked} />
+
+  const pageNotice = rowNotices["page:" + page]
+  const providerNotice = detail ? rowNotices["provider:" + detail] : undefined
+  const providerError = detail ? rowErrors["provider:" + detail] : undefined
+  const detailLoginPending = detail ? pending["login:" + (connections(detail).find(c => c.active)?.id ?? detail)] || pending["login:" + detail] : undefined
+  const detailLoginDisabledReason = detail
+    ? (detailLoginPending ? "Sign-in is already starting"
+      : signingIn ? "Finish the sign-in currently open in your browser"
+      : !installed(detail) ? `${names[detail]} CLI is not installed on this machine`
+      : undefined)
+    : undefined
+
   return (
     <>
       <div className="mobile-bar">
         <button
+          type="button"
           className="menu-btn"
-          aria-label="Menu"
+          aria-label="Open navigation menu"
           onClick={() => {
             collapse(false)
             drawer(true)
           }}
         >
-          <Menu size={18} />
+          <Menu size={16} />
         </button>
         {logo}
       </div>
@@ -410,25 +889,34 @@ function App() {
         <aside className={"sidebar " + (mobile ? "mobile-open" : "")}>
           <div className="brand-row">
             {logo}
-            <button className="collapse-btn" aria-label="Toggle sidebar" onClick={() => collapse(!collapsed)}>
+            <button
+              type="button"
+              className="collapse-btn"
+              aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+              title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+              onClick={() => collapse(!collapsed)}
+            >
               {collapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
             </button>
           </div>
           <div className="nav-section-title">Workspace</div>
-          <nav className="nav-list">
+          <nav className="nav-list" aria-label="Primary navigation">
             {(Object.keys(pages) as (keyof typeof pages)[]).map((k) => {
               const I = pages[k]
+              const active = k === page
               return (
                 <button
                   key={k}
+                  type="button"
                   title={k}
+                  aria-current={active ? "page" : undefined}
                   onClick={() => go(k)}
-                  className={"nav-item " + (k === page ? "active" : "")}
+                  className={"nav-item " + (active ? "active" : "")}
                 >
                   <I />
                   <span className="nav-label">{k}</span>
                   {k !== "Settings" && <span className="nav-count">
-                    {k === "Logs" ? data?.logs.length : k === "Providers" ? cliProviders.length : k === "APIs" ? endpoints.length : quotaProfiles.length}
+                    {k === "Logs" ? data?.logs.length ?? "—" : k === "Providers" ? cliProviders.length : k === "APIs" ? endpoints.length : quotaProfiles.length}
                   </span>}
                 </button>
               )
@@ -437,20 +925,31 @@ function App() {
           {sidebarAccounts.length > 0 && <>
             <div className="nav-section-title">Accounts</div>
             <nav className="nav-list" aria-label="Provider accounts">
-              {sidebarAccounts.map(({ provider, count }) => (
-                <button key={provider} title={names[provider]} onClick={() => go(provider)}
-                  className={"nav-item " + (detail === provider ? "active" : "")}>
-                  <Icon p={provider} /><span className="nav-label">{names[provider]}</span>
-                  <span className="nav-count">{count}</span>
-                </button>
-              ))}
+              {sidebarAccounts.map(({ provider, count }) => {
+                const active = detail === provider
+                return (
+                  <button
+                    key={provider}
+                    type="button"
+                    title={names[provider]}
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => go(provider)}
+                    className={"nav-item " + (active ? "active" : "")}
+                  >
+                    <Icon p={provider} />
+                    <span className="nav-label">{names[provider]}</span>
+                    <span className="nav-count">{count}</span>
+                  </button>
+                )
+              })}
             </nav>
           </>}
           <div className="sidebar-spacer" />
           <div className="sidebar-footer">
             <button
+              type="button"
               className="theme-btn"
-              aria-label="Change theme"
+              aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
               onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
             >
               {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
@@ -467,69 +966,230 @@ function App() {
               <span className="page-meta">
                 {page === "Settings" ? category : page === "Logs" ? "Compatible API requests" : page === "APIs" ? endpoints.length + " saved" : profileCount + (profileCount === 1 ? " profile" : " profiles")}
               </span>
+              {pageNotice && <span className="status-ok-pill" role="status">{pageNotice}</span>}
             </div>
             {detail ? (
-              <button className="btn btn-primary" disabled={busy || signingIn || !installed(detail)}
-                onClick={() => edit({ action: "login", provider: detail, id: connections(detail).find(c => c.active)?.id })}>
-                <Plus />{connections(detail).some(c => data?.codex[c.id] === "Signing in") ? "Check browser" : "Sign in with " + names[detail]}
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!!detailLoginDisabledReason}
+                aria-busy={!!detailLoginPending || undefined}
+                title={detailLoginDisabledReason}
+                onClick={() => startLogin(detail, connections(detail).find(c => c.active)?.id)}
+              >
+                {detailLoginPending ? <><Spinner />{detailLoginPending}</> : (
+                  <>
+                    <Plus />
+                    {connections(detail).some(c => data?.codex[c.id] === "Signing in") ? "Check browser" : "Sign in with " + names[detail]}
+                  </>
+                )}
               </button>
             ) : page !== "Logs" && page !== "Settings" && (
-              <button className="btn btn-primary" onClick={() => add(page === "APIs" ? "openai" : "claude")}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => add(page === "APIs" ? "openai" : (page === "Quotas" && quotaFilter !== "all" ? (quotaFilter as Provider) : "claude"))}
+              >
                 <Plus />
                 {page === "APIs" ? "Add endpoint" : "Add profile"}
               </button>
             )}
           </header>
-          {!dialog && notice}
+
+          {pollError && data && (
+            <div className="alert-banner alert-error" role="alert">
+              <span>{pollError}</span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={!!pending["manual-refresh"]}
+                aria-busy={!!pending["manual-refresh"] || undefined}
+                title={pending["manual-refresh"] ? "Refreshing dashboard status" : undefined}
+                onClick={() => refresh(true)}
+              >
+                {pending["manual-refresh"] ? <><Spinner />Refreshing…</> : "Retry now"}
+              </button>
+            </div>
+          )}
+
           {!data ? (
-            <p>Connecting to VibeRouter…</p>
+            initialError ? (
+              <div className="error-panel" role="alert">
+                <h2>Could not connect to VibeRouter</h2>
+                <p>{initialError}</p>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!!pending["manual-refresh"]}
+                  aria-busy={!!pending["manual-refresh"] || undefined}
+                  title={pending["manual-refresh"] ? "Retrying connection" : undefined}
+                  onClick={() => refresh(true)}
+                >
+                  {pending["manual-refresh"] ? <><Spinner />Connecting…</> : "Retry now"}
+                </button>
+              </div>
+            ) : (
+              <>
+                <div className="loading-status" role="status">
+                  <span className="loading-status-text">
+                    <Spinner />
+                    {loadElapsed >= 10
+                      ? "Connection is taking longer than expected."
+                      : loadElapsed >= 5
+                        ? "Still connecting to VibeRouter…"
+                        : "Connecting to VibeRouter…"}
+                  </span>
+                  {loadElapsed >= 10 && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={!!pending["manual-refresh"]}
+                      aria-busy={!!pending["manual-refresh"] || undefined}
+                      title={pending["manual-refresh"] ? "Retrying connection" : undefined}
+                      onClick={() => refresh(true)}
+                    >
+                      {pending["manual-refresh"] ? <><Spinner />Retrying…</> : "Retry now"}
+                    </button>
+                  )}
+                </div>
+                <div className="skeleton-grid" aria-hidden="true">
+                  {[0, 1].map(i => (
+                    <div className="skeleton-card" key={i}>
+                      <div className="skeleton-row">
+                        <div className="skeleton-line lg" />
+                        <div className="skeleton-line sm" />
+                      </div>
+                      <div className="skeleton-bar" />
+                      <div className="skeleton-chart" />
+                    </div>
+                  ))}
+                </div>
+              </>
+            )
           ) : page === "Settings" ? (
             <>
-              <div className="filter-strip">{categories.map(tab=><button key={tab} className={"pill "+(category===tab?"active":"")} aria-pressed={category===tab} onClick={()=>{setCategory(tab);sessionStorage.setItem("viberouter.category",tab)}}>{tab}</button>)}</div>
-              {category==="Login"?<Login data={data} passkey={data.passkey}/>:category==="Proxy"?<section className="routing">
-                <h2>Outbound proxy</h2>
-                <p>Use HTTP, HTTPS, SOCKS5 or SOCKS5H. API requests use changes immediately. Relaunch CLI sessions to pick up proxy environment variables.</p>
-                {[undefined,...data.connections.filter(a=>official(a.provider)),...endpoints].map(c=><React.Fragment key={c?.id??"global"}>
-                  {c===data.connections.find(a=>official(a.provider))&&c&&<h2>Accounts</h2>}
-                  {c===endpoints[0]&&c&&<h2>API endpoints</h2>}
-                  <ProxyRow connection={c} data={data} save={async body=>{await request("/api/edit",body);await refresh()}}/>
-                </React.Fragment>)}
-              </section>:<RoutingSettings endpoints={endpoints} saved={data.priorities} rules={data.rules} openAPIs={() => go("APIs")}
-              save={async priorities => {
-                await request("/api/edit", { action: "priorities", priorities })
-                setData(current => current && { ...current, priorities })
-                await refresh()
-              }} />}
+              <div className="filter-strip" role="group" aria-label="Settings sections">
+                {categories.map(tab => (
+                  <button
+                    key={tab}
+                    type="button"
+                    className={"pill " + (category === tab ? "active" : "")}
+                    aria-pressed={category === tab}
+                    onClick={() => {
+                      setCategory(tab)
+                      writeStorage("session", "viberouter.category", tab)
+                    }}
+                  >
+                    {tab}
+                  </button>
+                ))}
+              </div>
+              {category === "Login" ? (
+                <Login data={data} passkey={data.passkey} onUpdated={() => refresh()} />
+              ) : category === "Proxy" ? (
+                <section className="routing">
+                  <h2>Outbound proxy</h2>
+                  <p>Use HTTP, HTTPS, SOCKS5 or SOCKS5H. API requests use changes immediately. Relaunch CLI sessions to pick up proxy environment variables.</p>
+                  {[undefined, ...cliConnections, ...endpoints].map(c => (
+                    <React.Fragment key={c?.id ?? "global"}>
+                      {c === cliConnections[0] && c && <h2>Accounts</h2>}
+                      {c === endpoints[0] && c && <h2>API endpoints</h2>}
+                      <ProxyRow
+                        connection={c}
+                        data={data}
+                        save={async body => {
+                          await request("/api/edit", body, undefined, "save proxy settings")
+                          await refresh()
+                        }}
+                      />
+                    </React.Fragment>
+                  ))}
+                </section>
+              ) : (
+                <RoutingSettings
+                  endpoints={endpoints}
+                  saved={data.priorities}
+                  rules={data.rules}
+                  openAPIs={() => go("APIs")}
+                  save={async priorities => {
+                    await request("/api/edit", { action: "priorities", priorities }, undefined, "save source priority")
+                    setData(cur => cur && { ...cur, priorities })
+                    await refresh()
+                  }}
+                />
+              )}
             </>
           ) : page === "Quotas" && !quotaProfiles.length ? (
             <div className="empty">
-              <span>No quota data available.</span>
-              <button className="btn" onClick={() => go("Providers")}>Manage providers</button>
+              <div className="empty-copy">
+                <strong>{cliConnections.length ? "No quota readings yet" : "No provider accounts connected"}</strong>
+                <span>
+                  {cliConnections.length
+                    ? "Quotas tracks 5-hour and weekly usage limits across your CLI accounts. Sign in, launch a session through VibeRouter, or record limits manually."
+                    : "Quotas tracks 5-hour and weekly usage limits, pace markers, and depletion forecasts for Claude Code, Codex, and Antigravity."}
+                </span>
+              </div>
+              <div className="empty-actions">
+                {cliConnections.length ? (
+                  <>
+                    <button type="button" className="btn btn-primary" onClick={() => go("Providers")}>Manage providers</button>
+                    {cliConnections.some(c => c.provider !== "codex") && (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => {
+                          const target = cliConnections.find(c => c.provider !== "codex")!
+                          openDialog({ action: "reading", provider: target.provider, id: target.id })
+                        }}
+                      >
+                        Record limits
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <button type="button" className="btn btn-primary" onClick={() => add("claude")}>Add profile</button>
+                    <button type="button" className="btn" onClick={() => go("Providers")}>Manage providers</button>
+                  </>
+                )}
+              </div>
             </div>
           ) : page === "Quotas" || detail ? (
             <>
-              {detail ? <div className="account-toolbar">
-                <button className="expand-trigger" onClick={() => go("Providers")}><ChevronLeft size={14} /> All providers</button>
-                <button className="btn" onClick={() => add(detail)}><Plus size={14} /> Add profile</button>
-              </div> : <div className="filter-strip">
-                {["all" as const, ...quotaProviders].map((p: Provider | "all") => (
-                  <button
-                    key={p}
-                    className={"pill " + (quotaFilter === p ? "active" : "")}
-                    onClick={() => filterBy(p)}
-                  >
-                    {p === "all" ? (
-                      "All"
-                    ) : (
-                      <>
-                        <Icon p={p} />
-                        {names[p]}
-                      </>
-                    )}
-                    <span className="pill-count">{p === "all" ? profileCount : profilesFor(p).length}</span>
+              {detail ? (
+                <div className="account-toolbar">
+                  <button type="button" className="expand-trigger" onClick={() => go("Providers")}>
+                    <ChevronLeft size={14} /> All providers
                   </button>
-                ))}
-              </div>}
+                  <button type="button" className="btn" onClick={() => add(detail)}>
+                    <Plus size={14} /> Add profile
+                  </button>
+                </div>
+              ) : (
+                <div className="filter-strip" role="group" aria-label="Filter quotas by provider">
+                  {["all" as const, ...quotaProviders].map((p: Provider | "all") => (
+                    <button
+                      key={p}
+                      type="button"
+                      className={"pill " + (quotaFilter === p ? "active" : "")}
+                      aria-pressed={quotaFilter === p}
+                      onClick={() => filterBy(p)}
+                    >
+                      {p === "all" ? "All" : (
+                        <>
+                          <Icon p={p} />
+                          {names[p]}
+                        </>
+                      )}
+                      <span className="pill-count">{p === "all" ? profileCount : profilesFor(p).length}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {providerNotice && <div className="status-ok-pill inline-feedback" role="status">{providerNotice}</div>}
+              {providerError && <div className="alert-error inline-feedback" role="alert">{providerError}</div>}
+
               <div className="toolbar">
                 <div className="legend">
                   <span>Used</span>
@@ -538,13 +1198,54 @@ function App() {
                 </div>
                 <div className="sync-time">
                   <Clock3 size={14} />
-                  Checked {time(updated)}
+                  <span>
+                    Checked {updated ? time(updated) : "—"}
+                    {pollError && <span className="stale-label"> (stale)</span>}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={!!pending["manual-refresh"]}
+                    aria-busy={!!pending["manual-refresh"] || undefined}
+                    title={pending["manual-refresh"] ? "Refreshing quotas" : "Refresh quotas now"}
+                    onClick={() => refresh(true)}
+                  >
+                    {pending["manual-refresh"] ? <><Spinner />Refreshing…</> : <><RefreshCw size={12} />Refresh</>}
+                  </button>
                 </div>
               </div>
+
               <div className="cards-stack">
-                {detail && !connections(detail).length && <div className="empty">
-                  {installed(detail) ? "Sign in or add a profile to track quotas." : "Install " + names[detail] + " to sign in."}
-                </div>}
+                {detail && !connections(detail).length && (
+                  <div className="empty">
+                    <div className="empty-copy">
+                      <strong>No {names[detail]} profiles yet</strong>
+                      <span>
+                        {installed(detail)
+                          ? `Sign in with ${names[detail]} or add a named profile to track usage quotas and switch accounts.`
+                          : `Install the ${names[detail]} CLI on this machine to sign in, or add a profile to prepare its configuration.`}
+                      </span>
+                    </div>
+                    <div className="empty-actions">
+                      {installed(detail) ? (
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          disabled={!!detailLoginDisabledReason}
+                          aria-busy={!!detailLoginPending || undefined}
+                          title={detailLoginDisabledReason}
+                          onClick={() => startLogin(detail)}
+                        >
+                          {detailLoginPending ? <><Spinner />{detailLoginPending}</> : "Sign in"}
+                        </button>
+                      ) : null}
+                      <button type="button" className={installed(detail) ? "btn" : "btn btn-primary"} onClick={() => add(detail)}>
+                        Add profile
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {(detail ? connections(detail) : quotaProviders
                   .filter(p => quotaFilter === "all" || quotaFilter === p)
                   .map(p => {
@@ -554,31 +1255,72 @@ function App() {
                     const p = c.provider
                     const group = profilesFor(p)
                     const quotaGroups = groupsFor(c.id)
-                    const available = quotaProfiles.includes(c)
                     const status = data.codex[c.id]
+                    const cachedFallback = hasCachedReadings(c)
+                    const available = quotaProfiles.includes(c)
+                    const selectKey = "select:" + c.id
+                    const loginKey = "login:" + c.id
+                    const removeDisabledReason = pending["delete:" + c.id]
+                      ? "Removing profile"
+                      : status === "Signing in"
+                        ? "Finish signing in before removing this profile"
+                        : undefined
+                    const loginDisabledReason = pending[loginKey]
+                      ? "Starting browser sign-in"
+                      : signingIn
+                        ? "Finish the sign-in currently open in your browser"
+                        : !installed(p)
+                          ? `${names[p]} CLI is not installed on this machine`
+                          : undefined
+                    const cardError = rowErrors[selectKey] || rowErrors["card:" + c.id]
+                    const cardNotice = rowNotices[selectKey] || rowNotices["card:" + c.id]
+
                     return (
                       <article
                         className="provider-card"
                         key={c.id}
-                        style={
-                          {
-                            "--tone": "var(--c-" + (p === "agy" ? "antigravity" : p) + ")",
-                          } as React.CSSProperties
-                        }
+                        style={{ "--tone": "var(--c-" + (p === "agy" ? "antigravity" : p) + ")" } as React.CSSProperties}
                       >
                         <div className="card-body">
                           <div className="card-top">
                             <div className="card-id">
                               <Icon p={p} />
                               <span className="provider-name">{detail ? c.label : names[p]}</span>
-                              {detail ? c.active && <span className="mode-tag cli">Preferred</span> : <span className="mode-tag cli">Official CLI</span>}
+                              {detail && c.active && <span className="mode-tag cli">Preferred</span>}
+                              {cachedFallback && (
+                                <span className="status-warn-pill">Limits unavailable — showing last reading</span>
+                              )}
+                              {cardNotice && <span className="status-ok-pill" role="status">{cardNotice}</span>}
                             </div>
-                            {detail ? <div className="client-actions">
-                              {!c.active && <button className="btn" disabled={busy} onClick={() => edit({ action: "select", id: c.id })}>Make preferred</button>}
-                              <button className="btn" onClick={() => modal({ action: "rename", provider: p, id: c.id })}>Rename</button>
-                              <button className="quota-link" disabled={busy || status === "Signing in"} aria-label={"Remove " + c.label}
-                                title="Remove profile" onClick={() => modal({ action: "delete", provider: p, id: c.id })}><Trash2 size={16} /></button>
-                            </div> : group.length > 1 ? (
+                            {detail ? (
+                              <div className="client-actions">
+                                {!c.active && (
+                                  <button
+                                    type="button"
+                                    className="btn"
+                                    disabled={!!pending[selectKey]}
+                                    aria-busy={!!pending[selectKey] || undefined}
+                                    title={pending[selectKey] ? "Updating preferred profile" : undefined}
+                                    onClick={() => selectConnection(c.id, selectKey)}
+                                  >
+                                    {pending[selectKey] ? <><Spinner />Saving…</> : "Make preferred"}
+                                  </button>
+                                )}
+                                <button type="button" className="btn" onClick={() => openDialog({ action: "rename", provider: p, id: c.id })}>
+                                  Rename
+                                </button>
+                                <button
+                                  type="button"
+                                  className="quota-link"
+                                  disabled={!!removeDisabledReason}
+                                  aria-label={"Remove " + c.label}
+                                  title={removeDisabledReason || "Remove profile"}
+                                  onClick={() => openDialog({ action: "delete", provider: p, id: c.id })}
+                                >
+                                  <Trash2 size={16} />
+                                </button>
+                              </div>
+                            ) : group.length > 1 ? (
                               <select
                                 aria-label="Viewing profile"
                                 className="select-pill"
@@ -586,47 +1328,94 @@ function App() {
                                 onChange={(e) => view({ ...viewed, [p]: e.target.value })}
                               >
                                 {group.map((a) => (
-                                  <option key={a.id} value={a.id}>
-                                    {a.label}
-                                  </option>
+                                  <option key={a.id} value={a.id}>{a.label}</option>
                                 ))}
                               </select>
                             ) : (
-                              <span className="page-meta">{c?.label}</span>
+                              <span className="page-meta">{c.label}</span>
                             )}
                           </div>
-                          {!detail && p==="codex" && group.length>1 && <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBlock:12}}>
- {group.map(a=>{const r=a.readings.at(-1);return <button key={a.id} className="btn" aria-pressed={a.id===c.id} style={{borderColor:a.id===c.id?"currentColor":undefined}} onClick={()=>view({...viewed,codex:a.id})}>{a.label}{a.active?" (default)":""} · {r?"5h "+r.short+"% · Week "+r.week+"%":data.codex[a.id]||"Checking"}</button>})}
- </div>}
+
+                          {cardError && <div className="alert-error inline-feedback" role="alert">{cardError}</div>}
+
+                          {!detail && p === "codex" && group.length > 1 && (
+                            <div className="profile-switcher" role="group" aria-label="Codex profiles">
+                              {group.map(a => {
+                                const r = a.readings.at(-1)
+                                return (
+                                  <button
+                                    key={a.id}
+                                    type="button"
+                                    className="btn profile-chip"
+                                    aria-pressed={a.id === c.id}
+                                    onClick={() => view({ ...viewed, codex: a.id })}
+                                  >
+                                    {a.label}{a.active ? " (default)" : ""} · {r ? `5h ${r.short}% · Week ${r.week}%` : data.codex[a.id] || "Checking"}
+                                  </button>
+                                )
+                              })}
+                            </div>
+                          )}
+
                           {!available ? (
-                            <p className="account-status">{status === "Signing in" ? "Complete sign-in in your browser." :
-                              p === "claude" ? "Launch Claude Code through VibeRouter or record limits to see quota history." : "No quota data available."}</p>
+                            <p className="account-status">
+                              {status === "Signing in"
+                                ? "Complete sign-in in your browser."
+                                : p === "claude"
+                                  ? "Launch Claude Code through VibeRouter or record limits to see quota history."
+                                  : p === "codex"
+                                    ? "Sign in with Codex or wait for the next check to read your usage limits."
+                                    : "Sign in and open Antigravity to populate usage buckets."}
+                            </p>
                           ) : p === "agy" && quotaGroups.length ? (
                             <div className="agy-usage">
-                              {quotaGroups.map(group => <section key={group.name}>
-                                <h3>{group.name}</h3>
-                                {group.buckets.map(bucket => (
-                                  <div key={bucket.window}>
-                                  <QuotaMeter period={bucket.window}
-                                    left={bucket.disabled || bucket.remaining_fraction == null ? undefined : Math.round(bucket.remaining_fraction * 100)}
-                                    reset={bucket.reset_time ? Date.parse(bucket.reset_time) : undefined} />
-                                  {detail && <BucketGraph bucket={bucket} />}
-                                  </div>
-                                ))}
-                              </section>)}
+                              {quotaGroups.map(group => (
+                                <section key={group.name}>
+                                  <h3>{group.name}</h3>
+                                  {group.buckets.map(bucket => (
+                                    <div key={bucket.window}>
+                                      <QuotaMeter
+                                        period={bucket.window}
+                                        left={bucket.disabled || bucket.remaining_fraction == null ? undefined : Math.round(bucket.remaining_fraction * 100)}
+                                        reset={bucket.reset_time ? Date.parse(bucket.reset_time) : undefined}
+                                      />
+                                      {detail && <BucketGraph bucket={bucket} />}
+                                    </div>
+                                  ))}
+                                </section>
+                              ))}
                             </div>
                           ) : (
                             <QuotaChart key={c.id} account={c} />
                           )}
                         </div>
                         <footer className="card-footer">
-                          <span>{status || (installed(p) ? "CLI installed" : "CLI missing")}</span>
+                          <div className="card-footer-status">
+                            <span>{status || (installed(p) ? "CLI installed" : "CLI missing")}</span>
+                          </div>
                           <div className="client-actions">
-                            {detail && !available && <button className="btn" disabled={busy || signingIn || !installed(p)}
-                              onClick={() => edit({ action: "login", id: c.id })}>Sign in</button>}
-                            {p !== "codex" && !quotaGroups.length && <button className="btn"
-                              onClick={() => modal({ action: "reading", provider: p, id: c.id })}>Record limits</button>}
-                            {!detail && <button className="expand-trigger" onClick={() => go(p)}>Manage accounts <ChevronRight size={14} /></button>}
+                            {detail && !available && (
+                              <button
+                                type="button"
+                                className="btn"
+                                disabled={!!loginDisabledReason}
+                                aria-busy={!!pending[loginKey] || undefined}
+                                title={loginDisabledReason}
+                                onClick={() => startLogin(p, c.id)}
+                              >
+                                {pending[loginKey] ? <><Spinner />Opening browser…</> : "Sign in"}
+                              </button>
+                            )}
+                            {p !== "codex" && !quotaGroups.length && (
+                              <button type="button" className="btn" onClick={() => openDialog({ action: "reading", provider: p, id: c.id })}>
+                                Record limits
+                              </button>
+                            )}
+                            {!detail && (
+                              <button type="button" className="expand-trigger" onClick={() => go(p)}>
+                                Manage accounts <ChevronRight size={14} />
+                              </button>
+                            )}
                           </div>
                         </footer>
                       </article>
@@ -643,140 +1432,234 @@ function App() {
                   <span>Account setup</span>
                 </div>
                 <div className="directory-list">
-                    {cliProviders.map((p) => {
-                        const group = connections(p),
-                          c = group.find((c) => c.active)
-                        return (
-                          <div key={p} className="connection connection-grid">
-                            <div className="connection-id">
-                              <Icon p={p} />
-                              <div>
-                                <button className="connection-name expand-trigger" onClick={() => go(p)}>{names[p]}</button>
-                                <span className="connection-note">
-                                  {installed(p) ? "Installed" : "CLI missing"}
-                                </span>
-                              </div>
-                            </div>
-                            <div>
-                                <select
-                                  className="select-pill"
-                                  aria-label={names[p]}
-                                  disabled={busy}
-                                  value={c?.id || ""}
-                                  onChange={(e) =>
-                                    e.target.value === "add"
-                                      ? add(p)
-                                      : edit({ action: "select", id: e.target.value })
-                                  }
-                                >
-                                  {!c && (
-                                    <option disabled value="">
-                                      Select connection
-                                    </option>
-                                  )}
-                                  {group.map((a) => (
-                                    <option value={a.id} key={a.id}>
-                                      {a.label}
-                                    </option>
-                                  ))}
-                                  <option value="add">+ Add profile</option>
-                                </select>
-                              <span className="connection-note">{c && data.codex[c.id]}</span>
-                            </div>
-                            <div className="client-actions">
-                              <button className="btn" disabled={busy || !installed(p) || signingIn}
-                                onClick={() => { go(p); edit({ action: "login", provider: p, id: c?.id }) }}>
-                                {group.some(a => data.codex[a.id] === "Signing in") ? "Check browser" : "Sign in with " + names[p]}
-                              </button>
-                              {c && p !== "codex" && !quotaProfiles.includes(c) && (
-                                <button className="btn" onClick={() => modal({ action: "reading", provider: p, id: c.id })}>
-                                  Record limits
-                                </button>
-                              )}
-                              {(p === "codex" || p === "claude") && (
-                                <button className="btn" onClick={() => {
-                                  setSetupStatus(undefined)
-                                  setSetup(p)
-                                }}>{data.localSetup ? "Set up proxy" : "Setup instructions"}</button>
-                              )}
-                            </div>
-                            <button className="quota-link" aria-label={"Manage " + names[p] + " accounts"}
-                              title="Manage accounts" onClick={() => go(p)}><ChevronRight size={17} /></button>
-                          </div>
-                        )
-                      })}
-                  </div>
-                </section>
-              <div className="provider-help codex-launch-help">
-                <span>Launch with the most available quota</span>
-                <code>viberouter launch codex</code>
-                <span>Pin an account for one session</span>
-                <code>viberouter launch codex --account "Work"</code>
-                <span>Monitor Claude Code during a session</span>
-                <code>viberouter launch claude</code>
-                <span>Use the native Antigravity account</span>
-                <code>viberouter launch agy</code>
-              </div>
-            </>
-          ) : page === "APIs" ? (
-              <section className="connections">
-                <div className="directory-list">
-                  {!endpoints.length && <p className="endpoint-empty">No API endpoints yet.</p>}
-                  {endpoints.map((c) => (
-                    <div className="connection" key={c.id}>
-                      <div className="endpoint-row">
+                  {cliProviders.map((p) => {
+                    const group = connections(p)
+                    const c = group.find((item) => item.active)
+                    const selectKey = "select-provider:" + p
+                    const loginKey = "login:" + p
+                    const loginDisabledReason = pending[loginKey]
+                      ? "Starting browser sign-in"
+                      : !installed(p)
+                        ? `${names[p]} CLI is not installed on this machine`
+                        : signingIn
+                          ? "Finish the sign-in currently open in your browser"
+                          : undefined
+                    return (
+                      <div key={p} className="connection connection-grid">
                         <div className="connection-id">
-                          <EndpointIcon key={c.favicon || c.url} endpoint={c} />
+                          <Icon p={p} />
                           <div>
-                            <div className="connection-name">{c.label}</div>
-                            <span className="connection-note" title={c.url}>{c.url}</span>
+                            <button type="button" className="connection-name expand-trigger" onClick={() => go(p)}>
+                              {names[p]}
+                            </button>
+                            <span className="connection-note">{installed(p) ? "Installed" : "CLI missing"}</span>
                           </div>
                         </div>
                         <div>
-                          <span className="connection-note">{names[c.provider]} compatible</span>
-                          <span className="connection-note">{c.hasKey ? "Key saved" : "No saved key"}</span>
+                          <select
+                            className="select-pill"
+                            aria-label={names[p] + " preferred account"}
+                            disabled={!!pending[selectKey]}
+                            value={c?.id || ""}
+                            onChange={(e) =>
+                              e.target.value === "add"
+                                ? add(p)
+                                : selectConnection(e.target.value, selectKey)
+                            }
+                          >
+                            {!c && <option disabled value="">Select connection</option>}
+                            {group.map((a) => (
+                              <option value={a.id} key={a.id}>{a.label}</option>
+                            ))}
+                            <option value="add">+ Add profile</option>
+                          </select>
+                          <span className="connection-note">{c && data.codex[c.id]}</span>
+                          {rowNotices[selectKey] && <span className="status-ok-pill inline-feedback" role="status">{rowNotices[selectKey]}</span>}
+                          {rowErrors[selectKey] && <div className="alert-error inline-feedback" role="alert">{rowErrors[selectKey]}</div>}
                         </div>
-                        <div className="endpoint-actions">
-                          {c.active ? <span className="mode-tag api">Active</span> : (
-                            <button className="btn" disabled={busy} onClick={() => edit({ action: "select", id: c.id })}>
-                              Use endpoint
+                        <div className="client-actions">
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={!!loginDisabledReason}
+                            aria-busy={!!pending[loginKey] || undefined}
+                            title={loginDisabledReason}
+                            onClick={() => {
+                              go(p)
+                              startLogin(p, c?.id)
+                            }}
+                          >
+                            {pending[loginKey]
+                              ? <><Spinner />Opening browser…</>
+                              : group.some(a => data.codex[a.id] === "Signing in")
+                                ? "Check browser"
+                                : "Sign in with " + names[p]}
+                          </button>
+                          {c && p !== "codex" && !quotaProfiles.includes(c) && (
+                            <button type="button" className="btn" onClick={() => openDialog({ action: "reading", provider: p, id: c.id })}>
+                              Record limits
                             </button>
                           )}
-                          <button className="btn" aria-expanded={catalog === c.id} onClick={() =>
-                            setCatalog(catalog === c.id ? undefined : c.id)
-                          }>{catalog === c.id ? "Hide models" : "View models"}</button>
-                          <button className="btn" disabled={busy} onClick={() => {
-                            setError("")
-                            modal({ action: "update", provider: c.provider, id: c.id })
-                          }}>Edit</button>
-                          <button className="quota-link" aria-label={"Remove " + c.label}
-                            onClick={() => modal({ action: "delete", provider: c.provider, id: c.id })}>
-                            <Trash2 size={16} />
-                          </button>
+                          {(p === "codex" || p === "claude") && (
+                            <button
+                              type="button"
+                              className="btn"
+                              onClick={() => {
+                                setSetupStatus(undefined)
+                                setSetup(p)
+                              }}
+                            >
+                              {data.localSetup ? "Set up proxy" : "Setup instructions"}
+                            </button>
+                          )}
                         </div>
+                        <button
+                          type="button"
+                          className="quota-link"
+                          aria-label={"Manage " + names[p] + " accounts"}
+                          title="Manage accounts"
+                          onClick={() => go(p)}
+                        >
+                          <ChevronRight size={16} />
+                        </button>
                       </div>
-                      {catalog === c.id && <EndpointModels id={c.id} />}
-                    </div>
-                  ))}
+                    )
+                  })}
                 </div>
-                <p className="provider-help api-forwarding-help">
-                  {data.relayTokenRequired ? "API forwarding requires the relay token." : <>
+              </section>
+              <div className="provider-help codex-launch-help">
+                <span>Launch with the most available quota</span>
+                <span className="inline-code-copy"><code>viberouter launch codex</code><CopyButton text="viberouter launch codex" /></span>
+                <span>Pin an account for one session</span>
+                <span className="inline-code-copy"><code>viberouter launch codex --account "Work"</code><CopyButton text='viberouter launch codex --account "Work"' /></span>
+                <span>Monitor Claude Code during a session</span>
+                <span className="inline-code-copy"><code>viberouter launch claude</code><CopyButton text="viberouter launch claude" /></span>
+                <span>Use the native Antigravity account</span>
+                <span className="inline-code-copy"><code>viberouter launch agy</code><CopyButton text="viberouter launch agy" /></span>
+              </div>
+            </>
+          ) : page === "APIs" ? (
+            <section className="connections">
+              {!endpoints.length ? (
+                <div className="empty">
+                  <div className="empty-copy">
+                    <strong>No API endpoints yet</strong>
+                    <span>
+                      Add OpenAI- or Anthropic-compatible API endpoints so VibeRouter can forward requests, inspect available models, and fall back when subscriptions hit their limits.
+                    </span>
+                  </div>
+                  <div className="empty-actions">
+                    <button type="button" className="btn btn-primary" onClick={() => add("openai")}>
+                      <Plus /> Add endpoint
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="directory-list">
+                  {endpoints.map((c) => {
+                    const selectKey = "select:" + c.id
+                    const isDeleting = !!pending["delete:" + c.id] || (!!pending.modal && dialog?.action === "delete" && dialog.id === c.id)
+                    const cardError = rowErrors[selectKey]
+                    const cardNotice = rowNotices[selectKey] || rowNotices["card:" + c.id]
+                    return (
+                      <div className="connection" key={c.id}>
+                        <div className="endpoint-row">
+                          <div className="connection-id">
+                            <EndpointIcon key={c.favicon || c.url} endpoint={c} />
+                            <div>
+                              <div className="connection-name">{c.label}</div>
+                              <span className="connection-note" title={c.url}>{c.url}</span>
+                            </div>
+                          </div>
+                          <div>
+                            <span className="connection-note">{names[c.provider]} compatible</span>
+                            <span className="connection-note">{c.hasKey ? "Key saved" : "No saved key"}</span>
+                          </div>
+                          <div className="endpoint-actions">
+                            {cardNotice && <span className="status-ok-pill" role="status">{cardNotice}</span>}
+                            {c.active ? (
+                              <span className="mode-tag api">Active</span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn"
+                                disabled={!!pending[selectKey] || isDeleting}
+                                aria-busy={!!pending[selectKey] || undefined}
+                                title={pending[selectKey] ? "Switching active endpoint" : isDeleting ? "Removal in progress" : undefined}
+                                onClick={() => selectConnection(c.id, selectKey)}
+                              >
+                                {pending[selectKey] ? <><Spinner />Saving…</> : "Use endpoint"}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="btn"
+                              aria-expanded={catalog === c.id}
+                              disabled={isDeleting}
+                              title={isDeleting ? "Removal in progress" : undefined}
+                              onClick={() => setCatalog(catalog === c.id ? undefined : c.id)}
+                            >
+                              {catalog === c.id ? "Hide models" : "View models"}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn"
+                              disabled={isDeleting}
+                              title={isDeleting ? "Removal in progress" : undefined}
+                              onClick={() => openDialog({ action: "update", provider: c.provider, id: c.id })}
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              className="quota-link"
+                              disabled={isDeleting}
+                              aria-label={"Remove " + c.label}
+                              title={isDeleting ? "Removing endpoint" : "Remove endpoint"}
+                              onClick={() => openDialog({ action: "delete", provider: c.provider, id: c.id })}
+                            >
+                              <Trash2 size={16} />
+                            </button>
+                          </div>
+                        </div>
+                        {cardError && <div className="alert-error" style={{ margin: "0 20px 14px" }} role="alert">{cardError}</div>}
+                        {catalog === c.id && <EndpointModels id={c.id} />}
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+              <p className="provider-help">
+                {data.relayTokenRequired ? "API forwarding requires the relay token." : (
+                  <>
                     The relay accepts any nonempty API key. Anyone who can reach it can use saved endpoint keys.
                     Set <code>VIBEROUTER_TOKEN</code> to restrict access.
-                  </>}
-                </p>
-              </section>
+                  </>
+                )}
+              </p>
+            </section>
           ) : (
             <div className="table-card table-scroll">
               {!data.logs.length ? (
-                <div className="empty">No API requests yet.</div>
+                <div className="empty">
+                  <div className="empty-copy">
+                    <strong>No API requests yet</strong>
+                    <span>Requests relayed through VibeRouter appear here with status codes and header latency once a client sends traffic.</span>
+                  </div>
+                  <div className="empty-actions">
+                    <button type="button" className="btn btn-primary" onClick={() => go("Providers")}>Set up a provider</button>
+                    <button type="button" className="btn" onClick={() => go("APIs")}>Manage APIs</button>
+                  </div>
+                </div>
               ) : (
                 <table className="log-table">
                   <thead>
                     <tr>
-                      {["Time", "Provider", "Path", "Status", "Headers in"].map((x) => (
-                        <th key={x}>{x}</th>
-                      ))}
+                      <th>Time</th>
+                      <th>Provider</th>
+                      <th>Path</th>
+                      <th className="num">Status</th>
+                      <th className="num">Latency</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -784,9 +1667,9 @@ function App() {
                       <tr key={i}>
                         <td>{when(log.time)}</td>
                         <td>{log.label || names[log.provider]}</td>
-                        <td>{log.path}</td>
-                        <td>{log.status}</td>
-                        <td>{log.ms.toFixed(1)} ms</td>
+                        <td className="path-cell">{log.path}</td>
+                        <td className="num">{log.status}</td>
+                        <td className="num">{log.ms.toFixed(1)} ms</td>
                       </tr>
                     ))}
                   </tbody>
@@ -796,71 +1679,284 @@ function App() {
           )}
         </main>
       </div>
+
       {setup && data && (
-        <ClientSetup client={setup} data={data} busy={busy} status={setupStatus}
-          onApply={() => applySetup(setup)} onClose={() => setSetup(undefined)} />
+        <ClientSetup
+          client={setup}
+          data={data}
+          busy={!!pending["setup:" + setup]}
+          status={setupStatus}
+          onApply={() => applySetup(setup)}
+          onClose={() => { if (!pending["setup:" + setup]) setSetup(undefined) }}
+        />
       )}
+
       {dialog && (
-        <div className="modal-overlay open">
-          <form
-            className="modal"
-            role="dialog"
-            aria-modal="true"
-            onSubmit={(e) => {
-              e.preventDefault()
-              const fields = Object.fromEntries(new FormData(e.currentTarget))
-              if (dialog.action === "reading") for (const k in fields) fields[k] = Number(fields[k]) as any
-              edit({ ...dialog, ...fields, remove_key: fields.remove_key === "on" })
-            }}
+        <DialogModal
+          dialog={dialog}
+          current={current}
+          page={page}
+          detail={detail}
+          hasRules={!!data?.rules.some(rule => rule.endpoint === dialog.id)}
+          error={dialogError}
+          pendingLabel={pending.modal}
+          onChangeProvider={(provider) => modal({ ...dialog, provider })}
+          onClose={closeModal}
+          onSubmit={submitModal}
+        />
+      )}
+    </>
+  )
+}
+
+function DialogModal({
+  dialog,
+  current,
+  page,
+  detail,
+  hasRules,
+  error,
+  pendingLabel,
+  onChangeProvider,
+  onClose,
+  onSubmit,
+}: {
+  dialog: Dialog
+  current?: Connection
+  page: Page
+  detail?: Provider
+  hasRules: boolean
+  error: string
+  pendingLabel?: string
+  onChangeProvider: (provider: Provider) => void
+  onClose: () => void
+  onSubmit: (body: ModalPayload) => void
+}) {
+  const isOfficial = official(dialog.provider)
+  const isBusy = !!pendingLabel
+  const latestReading = current?.readings.at(-1)
+  const now = Date.now()
+  const prefillHours = latestReading && latestReading.short_reset > now
+    ? String(Math.min(5, Math.max(0.01, Math.round(((latestReading.short_reset - now) / hour) * 100) / 100)))
+    : ""
+  const prefillDays = latestReading && latestReading.week_reset > now
+    ? String(Math.min(7, Math.max(0.001, Math.round(((latestReading.week_reset - now) / (24 * hour)) * 100) / 100)))
+    : ""
+
+  const [label, setLabel] = useState(current?.label ?? "")
+  const [url, setUrl] = useState(current?.url ?? "")
+  const [favicon, setFavicon] = useState(current?.favicon ?? "")
+  const [apiKey, setApiKey] = useState("")
+  const [removeKey, setRemoveKey] = useState(false)
+  const [shortStr, setShortStr] = useState(latestReading ? String(latestReading.short) : "")
+  const [hoursStr, setHoursStr] = useState(prefillHours)
+  const [weekStr, setWeekStr] = useState(latestReading ? String(latestReading.week) : "")
+  const [daysStr, setDaysStr] = useState(prefillDays)
+  const [touched, setTouched] = useState<Record<string, boolean>>({})
+
+  const markTouched = (k: string) => setTouched(prev => (prev[k] ? prev : { ...prev, [k]: true }))
+
+  // Validation
+  const nameError = !label.trim() ? "Name is required." : label.length > 80 ? "Keep the name to 80 characters or fewer." : ""
+  const urlCheck = !isOfficial && (dialog.action === "add" || dialog.action === "update")
+    ? validateBaseUrl(url)
+    : { normalized: "", error: "", preview: undefined }
+  const faviconError = !isOfficial && (dialog.action === "add" || dialog.action === "update")
+    ? validateOptionalUrl(favicon)
+    : ""
+
+  const shortCheck = dialog.action === "reading" ? parsePercentInput(shortStr) : { value: 0, error: "" }
+  const hoursCheck = dialog.action === "reading" ? parseDurationInput(hoursStr, "hours", 5) : { value: 0, error: "" }
+  const weekCheck = dialog.action === "reading" ? parsePercentInput(weekStr) : { value: 0, error: "" }
+  const daysCheck = dialog.action === "reading" ? parseDurationInput(daysStr, "days", 7) : { value: 0, error: "" }
+
+  let formMissingHint = ""
+  if (dialog.action === "reading") {
+    if (shortCheck.error || hoursCheck.error || weekCheck.error || daysCheck.error) {
+      formMissingHint = "Enter valid quota percentages and reset times."
+    }
+  } else if (dialog.action !== "delete") {
+    if (nameError) formMissingHint = "Enter a name to continue."
+    else if (urlCheck.error) formMissingHint = "Enter a valid base URL to continue."
+    else if (faviconError) formMissingHint = "Fix the favicon URL under Advanced."
+  }
+
+  const canSubmit = !isBusy && !formMissingHint
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    if (isBusy) return
+    if (dialog.action === "delete") {
+      onSubmit({ ...dialog })
+      return
+    }
+    if (dialog.action === "reading") {
+      setTouched({ short: true, hours: true, week: true, days: true })
+      if (formMissingHint) return
+      onSubmit({
+        ...dialog,
+        short: shortCheck.value,
+        hours: hoursCheck.value,
+        week: weekCheck.value,
+        days: daysCheck.value,
+      })
+      return
+    }
+    setTouched({ label: true, url: true, favicon: true })
+    if (formMissingHint) return
+    onSubmit({
+      ...dialog,
+      label: label.trim(),
+      ...(!isOfficial ? {
+        url: urlCheck.normalized,
+        favicon: favicon.trim(),
+        api_key: removeKey ? "" : apiKey,
+        remove_key: removeKey,
+      } : {}),
+    })
+  }
+
+  const title = dialog.action === "reading"
+    ? "Record limits"
+    : dialog.action === "delete"
+      ? "Remove connection?"
+      : dialog.action === "rename"
+        ? "Rename profile"
+        : dialog.action === "update"
+          ? "Edit endpoint"
+          : page === "APIs"
+            ? "Add endpoint"
+            : "Add profile"
+
+  return (
+    <div className="modal-overlay open" onClick={onClose}>
+      <form
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="dialog-modal-title"
+        noValidate
+        onClick={(e) => e.stopPropagation()}
+        onSubmit={handleSubmit}
+      >
+        <div className="modal-head">
+          <h2 className="modal-title" id="dialog-modal-title">{title}</h2>
+          <button
+            type="button"
+            className="icon-sm-btn"
+            aria-label="Close dialog"
+            disabled={isBusy}
+            title={isBusy ? "Please wait for the current action to finish" : "Close dialog"}
+            onClick={onClose}
           >
-            <div className="modal-head">
-              <h2 className="modal-title">
-                {dialog.action === "reading"
-                  ? "Record limits"
-                  : dialog.action === "delete"
-                    ? "Remove connection?"
-                    : dialog.action === "rename" ? "Rename profile" : dialog.action === "update" ? "Edit endpoint" : page === "APIs" ? "Add endpoint" : "Add profile"}
-              </h2>
-              <button type="button" className="icon-sm-btn" onClick={() => modal(undefined)}>
-                <X size={15} />
-              </button>
-            </div>
-            <div className="modal-body">
-              {notice}
-              {dialog.action === "delete" ? (
-                <p>
-                  Remove {current?.label}? {data?.rules.some(rule => rule.endpoint === dialog.id) && "This also removes its model rules."}
-                  {official(dialog.provider) && " This removes its quota history. CLI files stay on disk."}
-                </p>
-              ) : dialog.action === "reading" ? (
-                <>
-                  {[
-                    ["short", "5-hour remaining (%)", 100],
-                    ["hours", "Hours until reset", 5],
-                    ["week", "Weekly remaining (%)", 100],
-                    ["days", "Days until weekly reset", 7],
-                  ].map(([k, label, max]) => (
-                    <label key={k}>
-                      {label}
-                      <input
-                        className="field-input"
-                        type="number"
-                        step="any"
-                        min={k === "hours" || k === "days" ? 0.001 : 0}
-                        max={max}
-                        name={String(k)}
-                        required
-                      />
-                    </label>
-                  ))}
-                </>
-              ) : (
-                <>
-                  {dialog.action === "add" && !detail && <select
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="modal-body">
+          {error && <div className="alert-error" role="alert">{error}</div>}
+
+          {dialog.action === "delete" ? (
+            <p>
+              Remove <strong>{current?.label}</strong>? {hasRules && "This also removes its model rules. "}
+              {isOfficial && "This removes its quota history. CLI files stay on disk."}
+            </p>
+          ) : dialog.action === "reading" ? (
+            <>
+              <div className="field-group">
+                <div className="field-header">
+                  <label htmlFor="reading-short">5-hour remaining (%)</label>
+                  <span className="char-count">0–100%</span>
+                </div>
+                <input
+                  id="reading-short"
+                  className="field-input"
+                  type="text"
+                  inputMode="decimal"
+                  autoFocus
+                  placeholder="e.g. 65"
+                  value={shortStr}
+                  aria-invalid={touched.short && !!shortCheck.error || undefined}
+                  aria-describedby={touched.short && shortCheck.error ? "reading-short-err" : undefined}
+                  onChange={e => setShortStr(e.target.value)}
+                  onBlur={() => markTouched("short")}
+                />
+                {touched.short && shortCheck.error && <span className="field-error" id="reading-short-err">{shortCheck.error}</span>}
+              </div>
+
+              <div className="field-group">
+                <div className="field-header">
+                  <label htmlFor="reading-hours">Time until 5-hour reset</label>
+                  <span className="char-count">0–5 hours</span>
+                </div>
+                <input
+                  id="reading-hours"
+                  className="field-input"
+                  type="text"
+                  placeholder="e.g. 2h 30m, 1.5, or 0"
+                  value={hoursStr}
+                  aria-invalid={touched.hours && !!hoursCheck.error || undefined}
+                  aria-describedby={touched.hours && hoursCheck.error ? "reading-hours-err" : "reading-hours-hint"}
+                  onChange={e => setHoursStr(e.target.value)}
+                  onBlur={() => markTouched("hours")}
+                />
+                {touched.hours && hoursCheck.error
+                  ? <span className="field-error" id="reading-hours-err">{hoursCheck.error}</span>
+                  : <span className="field-hint" id="reading-hours-hint">{hoursCheck.hint || "Accepts hours or durations like 2h 30m. Enter 0 for imminent reset."}</span>}
+              </div>
+
+              <div className="field-group">
+                <div className="field-header">
+                  <label htmlFor="reading-week">Weekly remaining (%)</label>
+                  <span className="char-count">0–100%</span>
+                </div>
+                <input
+                  id="reading-week"
+                  className="field-input"
+                  type="text"
+                  inputMode="decimal"
+                  placeholder="e.g. 42"
+                  value={weekStr}
+                  aria-invalid={touched.week && !!weekCheck.error || undefined}
+                  aria-describedby={touched.week && weekCheck.error ? "reading-week-err" : undefined}
+                  onChange={e => setWeekStr(e.target.value)}
+                  onBlur={() => markTouched("week")}
+                />
+                {touched.week && weekCheck.error && <span className="field-error" id="reading-week-err">{weekCheck.error}</span>}
+              </div>
+
+              <div className="field-group">
+                <div className="field-header">
+                  <label htmlFor="reading-days">Time until weekly reset</label>
+                  <span className="char-count">0–7 days</span>
+                </div>
+                <input
+                  id="reading-days"
+                  className="field-input"
+                  type="text"
+                  placeholder="e.g. 3d 12h, 2.5, or 0"
+                  value={daysStr}
+                  aria-invalid={touched.days && !!daysCheck.error || undefined}
+                  aria-describedby={touched.days && daysCheck.error ? "reading-days-err" : "reading-days-hint"}
+                  onChange={e => setDaysStr(e.target.value)}
+                  onBlur={() => markTouched("days")}
+                />
+                {touched.days && daysCheck.error
+                  ? <span className="field-error" id="reading-days-err">{daysCheck.error}</span>
+                  : <span className="field-hint" id="reading-days-hint">{daysCheck.hint || "Accepts days or durations like 3d 12h. Enter 0 for imminent reset."}</span>}
+              </div>
+            </>
+          ) : (
+            <>
+              {dialog.action === "add" && !detail && (
+                <div className="field-group">
+                  <label className="field-header" htmlFor="dialog-provider">Provider</label>
+                  <select
+                    id="dialog-provider"
                     aria-label="Provider"
                     className="field-select"
                     value={dialog.provider}
-                    onChange={(e) => modal({ ...dialog, provider: e.target.value as Provider })}
+                    onChange={(e) => onChangeProvider(e.target.value as Provider)}
                   >
                     {providers
                       .filter((p) => official(p) === (page !== "APIs"))
@@ -869,59 +1965,144 @@ function App() {
                           {names[p]} {official(p) ? "CLI" : "compatible API"}
                         </option>
                       ))}
-                  </select>}
-                  <label>
-                    Name
-                    <input name="label" defaultValue={current?.label} placeholder={official(dialog.provider) ? "Work" : "My endpoint"} required maxLength={80} className="field-input" />
-                  </label>
-                  {official(dialog.provider) ? (
-                    dialog.action === "add" && <p>Saving makes this profile preferred. Sign in on the {names[dialog.provider]} accounts page.</p>
-                  ) : (
-                    <>
-                      <label>
-                        Base URL
-                        <input
-                          className="field-input"
-                          type="url"
-                          required
-                          name="url"
-                          defaultValue={current?.url}
-                          placeholder="https://api.example.com/v1"
-                        />
-                      </label>
-                      <label>
-                        Favicon URL (optional)
-                        <input className="field-input" type="url" name="favicon"
-                          defaultValue={current?.favicon} placeholder="https://example.com/favicon.ico" />
-                      </label>
-                      <label>
-                        API key (optional)
-                        <input className="field-input" type="password" autoComplete="new-password" name="api_key"
-                          maxLength={8192} placeholder={current?.hasKey ? "Leave blank to keep saved key" : "Enter an API key"} />
-                      </label>
-                      {current?.hasKey && <label className="remove-api-key">
-                        <input type="checkbox" name="remove_key" /> Remove saved key
-                      </label>}
-                      {current?.hasKey && <p>Changing the base URL clears the saved key unless you enter a replacement.</p>}
-                    </>
+                  </select>
+                </div>
+              )}
+
+              <div className="field-group">
+                <div className="field-header">
+                  <label htmlFor="dialog-name">Name</label>
+                  <span className={"char-count " + (label.length >= 75 ? "limit" : "")}>{label.length}/80</span>
+                </div>
+                <input
+                  id="dialog-name"
+                  name="label"
+                  autoFocus
+                  value={label}
+                  maxLength={80}
+                  placeholder={isOfficial ? "Work" : "My endpoint"}
+                  className="field-input"
+                  aria-invalid={touched.label && !!nameError || undefined}
+                  aria-describedby={touched.label && nameError ? "dialog-name-err" : undefined}
+                  onChange={e => setLabel(e.target.value)}
+                  onBlur={() => markTouched("label")}
+                />
+                {touched.label && nameError && <span className="field-error" id="dialog-name-err">{nameError}</span>}
+              </div>
+
+              {isOfficial ? (
+                dialog.action === "add" && (
+                  <p>Saving makes this profile preferred. Sign in on the {names[dialog.provider]} accounts page.</p>
+                )
+              ) : (
+                <>
+                  <div className="field-group">
+                    <label className="field-header" htmlFor="dialog-url">Base URL</label>
+                    <input
+                      id="dialog-url"
+                      className="field-input"
+                      type="text"
+                      name="url"
+                      value={url}
+                      placeholder="https://api.example.com/v1"
+                      aria-invalid={touched.url && !!urlCheck.error || undefined}
+                      aria-describedby={touched.url && urlCheck.error ? "dialog-url-err" : "dialog-url-hint"}
+                      onChange={e => setUrl(e.target.value)}
+                      onBlur={() => markTouched("url")}
+                    />
+                    {touched.url && urlCheck.error
+                      ? <span className="field-error" id="dialog-url-err">{urlCheck.error}</span>
+                      : urlCheck.preview && <span className="field-hint" id="dialog-url-hint">{urlCheck.preview}</span>}
+                  </div>
+
+                  <div className="field-group">
+                    <label className="field-header" htmlFor="dialog-api-key">API key (optional)</label>
+                    <input
+                      id="dialog-api-key"
+                      className="field-input"
+                      type="password"
+                      autoComplete="new-password"
+                      name="api_key"
+                      maxLength={8192}
+                      disabled={removeKey}
+                      value={apiKey}
+                      placeholder={removeKey ? "Saved key will be removed on save" : current?.hasKey ? "Leave blank to keep saved key" : "Enter an API key"}
+                      onChange={e => {
+                        setApiKey(e.target.value)
+                        if (e.target.value && removeKey) setRemoveKey(false)
+                      }}
+                    />
+                  </div>
+
+                  {current?.hasKey && (
+                    <label className="remove-api-key">
+                      <input
+                        type="checkbox"
+                        checked={removeKey}
+                        onChange={e => {
+                          setRemoveKey(e.target.checked)
+                          if (e.target.checked) setApiKey("")
+                        }}
+                      />
+                      Remove saved key
+                    </label>
                   )}
+
+                  {current?.hasKey && (
+                    <p>Changing the base URL clears the saved key unless you enter a replacement.</p>
+                  )}
+
+                  <details className="advanced-details" open={!!current?.favicon || !!faviconError}>
+                    <summary>Advanced</summary>
+                    <div className="field-group">
+                      <label className="field-header" htmlFor="dialog-favicon">Favicon URL (optional)</label>
+                      <input
+                        id="dialog-favicon"
+                        className="field-input"
+                        type="text"
+                        name="favicon"
+                        value={favicon}
+                        placeholder="https://example.com/favicon.ico"
+                        aria-invalid={!!faviconError || undefined}
+                        aria-describedby={faviconError ? "dialog-favicon-err" : undefined}
+                        onChange={e => setFavicon(e.target.value)}
+                        onBlur={() => markTouched("favicon")}
+                      />
+                      {faviconError && <span className="field-error" id="dialog-favicon-err">{faviconError}</span>}
+                    </div>
+                  </details>
                 </>
               )}
-            </div>
-            <div className="modal-foot">
-              <button type="button" className="btn" onClick={() => modal(undefined)}>
-                Cancel
-              </button>
-              <button disabled={busy} className="btn btn-primary">
-                {dialog.action === "delete" ? "Remove" : "Save"}
-              </button>
-            </div>
-          </form>
+            </>
+          )}
         </div>
-      )}
-    </>
+
+        <div className="modal-foot">
+          {!isBusy && formMissingHint && <span className="form-hint">{formMissingHint}</span>}
+          <button
+            type="button"
+            className="btn"
+            disabled={isBusy}
+            title={isBusy ? "Please wait for the current action to finish" : undefined}
+            onClick={onClose}
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={!canSubmit}
+            aria-busy={isBusy || undefined}
+            title={isBusy ? pendingLabel : formMissingHint || undefined}
+            className={dialog.action === "delete" ? "btn btn-danger" : "btn btn-primary"}
+          >
+            {isBusy ? <><Spinner />{pendingLabel}</> : dialog.action === "delete" ? "Remove" : "Save"}
+          </button>
+        </div>
+      </form>
+    </div>
   )
 }
+
 function RoutingSettings({ endpoints, saved, rules, save, openAPIs }: {
   endpoints: Connection[]
   saved: Priorities
@@ -929,75 +2110,136 @@ function RoutingSettings({ endpoints, saved, rules, save, openAPIs }: {
   save: (priorities: Priorities) => Promise<void>
   openAPIs: () => void
 }) {
-  const [pending, setPending] = useState<Priorities>()
-  const [feedback, setFeedback] = useState("")
+  const [pendingClient, setPendingClient] = useState<keyof Priorities>()
+  const [pendingPriorities, setPendingPriorities] = useState<Priorities>()
+  const [statusByClient, setStatusByClient] = useState<Partial<Record<keyof Priorities, { text: string; kind: "ok" | "error" | "saving" }>>>({})
+  const timers = useRef<Partial<Record<keyof Priorities, number>>>({})
   const clients = ["codex", "claude"] as const
+
+  useEffect(() => () => {
+    Object.values(timers.current).forEach(t => window.clearTimeout(t))
+  }, [])
+
   async function choose(client: keyof Priorities, first: boolean) {
-    if (pending || saved[client] === first) return
+    if (pendingClient || saved[client] === first) return
     const next = { ...saved, [client]: first }
-    setPending(next)
-    setFeedback("Saving…")
+    setPendingClient(client)
+    setPendingPriorities(next)
+    setStatusByClient(prev => ({ ...prev, [client]: { text: "Saving…", kind: "saving" } }))
     try {
       await save(next)
-      setFeedback("Saved")
+      setStatusByClient(prev => ({ ...prev, [client]: { text: "Saved", kind: "ok" } }))
+      window.clearTimeout(timers.current[client])
+      timers.current[client] = window.setTimeout(() => {
+        setStatusByClient(prev => {
+          if (prev[client]?.kind !== "ok") return prev
+          const copy = { ...prev }
+          delete copy[client]
+          return copy
+        })
+      }, 2500)
     } catch (e) {
-      setFeedback("Could not save your preference. " + (e instanceof Error ? e.message : String(e)))
+      setStatusByClient(prev => ({
+        ...prev,
+        [client]: { text: formatError(e, "save your preference"), kind: "error" },
+      }))
     } finally {
-      setPending(undefined)
+      setPendingClient(undefined)
+      setPendingPriorities(undefined)
     }
   }
-  return <section className="routing">
-    <div className="routing-heading">
-      <h2>Source priority</h2>
-      <button type="button" className="btn" onClick={openAPIs}>Manage APIs</button>
-    </div>
-    <p>Choose which source each client tries first for every model. Running sessions keep their current source.</p>
-    <div className="directory-list">
-      {clients.map(client => {
-        const family = client === "codex" ? "openai" : "anthropic"
-        const eligible = endpoints.filter(c => c.provider === family && c.hasKey)
-        const catalogs = rules.filter(r => r.client === client && r.catalog && eligible.some(c => c.id === r.endpoint))
-        const models = new Set(catalogs.flatMap(r => r.catalog || []))
-        const selected = (pending ?? saved)[client]
-        return <section className="connection source-priority" key={client}>
-          <div className="routing-heading">
-            <div className="card-id"><Icon p={client} /><b>{names[client]}</b></div>
-            <div className="source-options" role="group" aria-label={names[client] + " source priority"}>
-              {[false, true].map(first => <button key={String(first)} type="button"
-                disabled={!!pending} aria-pressed={selected === first}
-                onClick={() => choose(client, first)}>
-                {first ? "API first" : "Subscription first"}
-              </button>)}
-            </div>
-          </div>
-          <p>{selected === undefined ? "Using your existing launch settings."
-            : selected ? "Use a matching API first. Fall back to the subscription when no API matches."
-            : "Use the subscription until the available accounts run out of quota, then use a matching API."}</p>
-          <span className="connection-note">{eligible.length
-            ? `${eligible.length} compatible ${eligible.length === 1 ? "endpoint" : "endpoints"} with saved keys${saved[client] !== undefined ? " · " + models.size + " model IDs indexed" : ""}`
-            : `Save a key for an ${names[family]}-compatible endpoint in APIs.`}</span>
-        </section>
-      })}
-    </div>
-    <p>API requests use the endpoint’s billing. VibeRouter checks all compatible catalogs and favors the active endpoint for equally good matches.</p>
-    <p role="status">{feedback}</p>
-  </section>
+
+  return (
+    <section className="routing">
+      <div className="routing-heading">
+        <h2>Source priority</h2>
+        <button type="button" className="btn" onClick={openAPIs}>Manage APIs</button>
+      </div>
+      <p>Choose which source each client tries first for every model. Running sessions keep their current source.</p>
+      <div className="directory-list">
+        {clients.map(client => {
+          const family = client === "codex" ? "openai" : "anthropic"
+          const eligible = endpoints.filter(c => c.provider === family && c.hasKey)
+          const catalogs = rules.filter(r => r.client === client && r.catalog && eligible.some(c => c.id === r.endpoint))
+          const models = new Set(catalogs.flatMap(r => r.catalog || []))
+          const selected = (pendingPriorities ?? saved)[client]
+          const state = statusByClient[client]
+          return (
+            <section className="connection source-priority" key={client}>
+              <div className="routing-heading">
+                <div className="card-id">
+                  <Icon p={client} />
+                  <b>{names[client]}</b>
+                  {state?.kind === "ok" && <span className="status-ok-pill" role="status">{state.text}</span>}
+                  {state?.kind === "saving" && <span className="page-meta" role="status">{state.text}</span>}
+                </div>
+                <div className="source-options" role="group" aria-label={names[client] + " source priority"}>
+                  {[false, true].map(first => {
+                    const isSavingThis = pendingClient === client && pendingPriorities?.[client] === first
+                    return (
+                      <button
+                        key={String(first)}
+                        type="button"
+                        disabled={!!pendingClient}
+                        aria-pressed={selected === first}
+                        aria-busy={isSavingThis || undefined}
+                        title={pendingClient ? "Saving preference" : undefined}
+                        onClick={() => choose(client, first)}
+                      >
+                        {isSavingThis && <Spinner />}
+                        {first ? "API first" : "Subscription first"}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+              <p>
+                {selected === undefined
+                  ? "Using your existing launch settings."
+                  : selected
+                    ? "Use a matching API first. Fall back to the subscription when no API matches."
+                    : "Use the subscription until the available accounts run out of quota, then use a matching API."}
+              </p>
+              <span className="connection-note">
+                {eligible.length
+                  ? `${eligible.length} compatible ${eligible.length === 1 ? "endpoint" : "endpoints"} with saved keys${saved[client] !== undefined ? " · " + models.size + " model IDs indexed" : ""}`
+                  : `Save a key for an ${names[family]}-compatible endpoint in APIs.`}
+              </span>
+              {state?.kind === "error" && (
+                <div className="alert-error inline-feedback" role="alert">{state.text}</div>
+              )}
+            </section>
+          )
+        })}
+      </div>
+      <p>API requests use the endpoint’s billing. VibeRouter checks all compatible catalogs and favors the active endpoint for equally good matches.</p>
+    </section>
+  )
 }
 
-type Model = { id: string; display_name?: string; owned_by?: string }
 function EndpointModels({ id }: { id: string }) {
-  const [result, setResult] = useState<{ models: Model[]; truncated: boolean }>()
+  const cached = modelCache.get(id)
+  const [result, setResult] = useState<{ models: Model[]; truncated: boolean } | undefined>(cached)
+  const [loading, setLoading] = useState(!cached)
+  const [elapsed, setElapsed] = useState(0)
   const [failure, setFailure] = useState("")
   const [attempt, retry] = useState(0)
   const [query, setQuery] = useState("")
-  const found = result?.models.filter(model =>
-    [model.id, model.display_name, model.owned_by].some(value => value?.toLowerCase().includes(query.trim().toLowerCase())),
-  ) || []
 
   useEffect(() => {
+    if (attempt === 0 && modelCache.has(id)) {
+      setResult(modelCache.get(id))
+      setLoading(false)
+      setFailure("")
+      return
+    }
     const controller = new AbortController()
-    setResult(undefined)
+    setLoading(true)
     setFailure("")
+    setElapsed(0)
+    const start = Date.now()
+    const timer = window.setInterval(() => setElapsed(Math.floor((Date.now() - start) / 1000)), 1000)
+
     void (async () => {
       try {
         const response = await fetch("/api/models/" + encodeURIComponent(id), {
@@ -1005,38 +2247,109 @@ function EndpointModels({ id }: { id: string }) {
           cache: "no-store",
           signal: controller.signal,
         })
-        if (!response.ok) throw Error(await response.text())
-        const data = await response.json()
-        if (!controller.signal.aborted) setResult(data)
+        if (!response.ok) throw Error(await readErrorBody(response, "load models"))
+        const data = await parseJson(response)
+        if (!data || !Array.isArray(data.models)) {
+          throw Error("The endpoint returned an unexpected models payload.")
+        }
+        if (!controller.signal.aborted) {
+          modelCache.set(id, data)
+          setResult(data)
+        }
       } catch (error) {
-        if (!controller.signal.aborted) setFailure(error instanceof Error ? error.message : String(error))
+        if (!controller.signal.aborted) setFailure(formatError(error, "load models from endpoint"))
+      } finally {
+        window.clearInterval(timer)
+        if (!controller.signal.aborted) setLoading(false)
       }
     })()
-    return () => controller.abort()
+    return () => {
+      window.clearInterval(timer)
+      controller.abort()
+    }
   }, [id, attempt])
+
+  const trimmedQuery = query.trim().toLowerCase()
+  const found = result?.models.filter(model =>
+    [model.id, model.display_name, model.owned_by].some(value => value?.toLowerCase().includes(trimmedQuery)),
+  ) || []
 
   return (
     <div className="endpoint-models" aria-label="Available models">
       <div className="endpoint-models-head">
         <h3>{result ? `Models (${result.models.length})` : "Models"}</h3>
-        <button className="btn" disabled={!result && !failure} onClick={() => retry(attempt + 1)}>Refresh</button>
+        <button
+          type="button"
+          className="btn btn-sm"
+          disabled={loading}
+          aria-busy={loading || undefined}
+          title={loading ? "Fetching models from endpoint" : "Refresh model list"}
+          onClick={() => retry(attempt + 1)}
+        >
+          {loading ? <><Spinner />Refreshing…</> : <><RefreshCw size={12} />Refresh</>}
+        </button>
       </div>
-      {failure ? <p role="status">{failure}</p> : !result ? <p role="status">Loading models…</p> : (
+
+      {failure && <div className="alert-error inline-feedback" role="alert">{failure}</div>}
+
+      {loading && !result ? (
+        <p role="status">
+          <Spinner />{" "}
+          {elapsed >= 5 ? "Still fetching models from endpoint…" : "Loading models…"}
+        </p>
+      ) : result ? (
         <>
           {result.truncated && <p role="status">Showing the first 10 pages returned by the endpoint.</p>}
-          {result.models.length > 0 && <input className="field-input" aria-label="Filter models" placeholder="Filter models"
-            value={query} onChange={(e) => setQuery(e.target.value)} />}
-          {found.length ? <ul>
-            {found.map(model => <li key={model.id}>
-              <code>{model.id}</code>
-              <span>{model.display_name || model.owned_by}</span>
-            </li>)}
-          </ul> : <p>{result.models.length ? "No matching models." : "This endpoint returned no models."}</p>}
+          {result.models.length > 0 && (
+            <div className="filter-input-bar">
+              <div className="filter-input-wrap">
+                <input
+                  className="field-input"
+                  aria-label="Filter models"
+                  placeholder="Filter models"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+                {query && (
+                  <button
+                    type="button"
+                    className="filter-clear-btn"
+                    aria-label="Clear filter"
+                    title="Clear filter"
+                    onClick={() => setQuery("")}
+                  >
+                    <X size={14} />
+                  </button>
+                )}
+              </div>
+              <span className="filter-count">
+                Showing {found.length} of {result.models.length}
+              </span>
+            </div>
+          )}
+          {found.length ? (
+            <ul>
+              {found.map(model => (
+                <li key={model.id}>
+                  <code>{model.id}</code>
+                  <span>{model.display_name || model.owned_by}</span>
+                </li>
+              ))}
+            </ul>
+          ) : result.models.length ? (
+            <div className="inline-feedback">
+              <p>No models match “{query.trim()}”.</p>
+              <button type="button" className="btn btn-sm inline-feedback" onClick={() => setQuery("")}>Clear filter</button>
+            </div>
+          ) : (
+            <p>This endpoint returned no models. Verify its base URL ends with the right API path (such as <code>/v1</code>) and that its API key has permission to list models.</p>
+          )}
         </>
-      )}
+      ) : null}
     </div>
   )
 }
+
 function ClientSetup({ client, data, busy, status, onApply, onClose }: {
   client: "codex" | "claude"
   data: Snapshot
@@ -1045,67 +2358,98 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
   onApply: () => void
   onClose: () => void
 }) {
-  const codex = client === "codex"
+  const isCodex = client === "codex"
   const port = data.port
   const baseUrl = location.origin
-  const family = codex ? "openai" : "anthropic"
-  const key = codex ? "OPENAI_API_KEY" : "ANTHROPIC_API_KEY"
+  const family = isCodex ? "openai" : "anthropic"
+  const key = isCodex ? "OPENAI_API_KEY" : "ANTHROPIC_API_KEY"
   const endpoint = data.connections.find(c => c.active && c.provider === family)
   const ready = !!endpoint
+  const sshSnippet = `ssh -N -L 127.0.0.1:${port}:127.0.0.1:${port} user@server`
+  const headerSnippet = 'export ANTHROPIC_CUSTOM_HEADERS="X-VibeRouter-Token: $VIBEROUTER_TOKEN"'
   const codexSnippet = [
     'model_provider = "viberouter"',
-    '',
-    '[model_providers.viberouter]',
+    "",
+    "[model_providers.viberouter]",
     'name = "VibeRouter"',
     `base_url = "${baseUrl}/v1"`,
     'wire_api = "responses"',
     'env_key = "OPENAI_API_KEY"',
-    'supports_websockets = true',
+    "supports_websockets = true",
     ...(data.relayTokenRequired ? ['env_http_headers = { "X-VibeRouter-Token" = "VIBEROUTER_TOKEN" }'] : []),
   ].join("\n")
   const claudeSnippet = JSON.stringify({ env: { ANTHROPIC_BASE_URL: `${baseUrl}/claude` } }, null, 2)
+
   return (
     <div className="modal-overlay open" onClick={onClose}>
       <section className="modal client-setup" role="dialog" aria-modal="true" aria-labelledby="client-setup-title"
         onClick={e => e.stopPropagation()}>
         <div className="modal-head">
           <h2 className="modal-title" id="client-setup-title">Set up {names[client]}</h2>
-          <button type="button" className="icon-sm-btn" aria-label="Close setup" onClick={onClose}><X size={15} /></button>
+          <button
+            type="button"
+            className="icon-sm-btn"
+            aria-label="Close dialog"
+            disabled={busy}
+            title={busy ? "Applying configuration" : "Close dialog"}
+            onClick={onClose}
+          >
+            <X size={16} />
+          </button>
         </div>
         <div className="modal-body">
-          {!ready && <p className="client-setup-notice warn" role="status">No {names[family]}-compatible endpoint is active yet. Select one in APIs so routed requests can succeed.</p>}
-          <p>Target URL: <code>{codex ? `${baseUrl}/v1` : `${baseUrl}/claude`}</code></p>
+          {!ready && (
+            <p className="client-setup-notice warn" role="status">
+              No {names[family]}-compatible endpoint is active yet. Select one in APIs so routed requests can succeed.
+            </p>
+          )}
+          <p>Target URL: <code>{isCodex ? `${baseUrl}/v1` : `${baseUrl}/claude`}</code></p>
           <p>Set <code>{key}</code> to {endpoint?.hasKey ? "any nonempty value. VibeRouter uses the saved endpoint key." : "the endpoint's API key."}</p>
           {data.relayTokenRequired && <p>Set <code>VIBEROUTER_TOKEN</code> to your server's relay token.</p>}
-          {!codex && data.relayTokenRequired && <p>Also set Claude Code's request header before starting it.</p>}
-          {!codex && data.relayTokenRequired && <pre>{'export ANTHROPIC_CUSTOM_HEADERS="X-VibeRouter-Token: $VIBEROUTER_TOKEN"'}</pre>}
+          {!isCodex && data.relayTokenRequired && <p>Also set Claude Code's request header before starting it.</p>}
+          {!isCodex && data.relayTokenRequired && <CodeBlock code={headerSnippet} />}
           {data.localSetup ? (
             <p>Apply updates the existing user config and saves a backup. Reopen <code>{client}</code> to use the proxy.</p>
           ) : (
             <>
               <p>If VibeRouter runs on a server, open an SSH tunnel from your computer and leave it running.</p>
-              <pre>{`ssh -N -L 127.0.0.1:${port}:127.0.0.1:${port} user@server`}</pre>
-              {codex ? (
+              <CodeBlock code={sshSnippet} />
+              {isCodex ? (
                 <p>In <code>~/.codex/config.toml</code>, set <code>model_provider</code> before the first table and add or update the provider table below.</p>
               ) : (
                 <p>In <code>~/.claude/settings.json</code>, merge this setting into the existing <code>env</code> object.</p>
               )}
-              <pre>{codex ? codexSnippet : claudeSnippet}</pre>
+              <CodeBlock code={isCodex ? codexSnippet : claudeSnippet} />
               <p>Then run <code>{client}</code> as usual. On your own computer, start VibeRouter with <code>VIBEROUTER_LOCAL_SETUP=1</code> to enable Apply.</p>
             </>
           )}
           <p>Proxy requests use the API endpoint's billing.</p>
-          {status && <p className={`client-setup-notice ${status.ok ? "ok" : "warn"}`} role="status">{status.text}</p>}
+          {status && (
+            status.ok
+              ? <p className="client-setup-notice ok" role="status">{status.text}</p>
+              : <div className="alert-error" role="alert">{status.text}</div>
+          )}
         </div>
         <div className="modal-foot">
-          <button className="btn" onClick={onClose}>Close</button>
+          <button
+            type="button"
+            className="btn"
+            disabled={busy}
+            title={busy ? "Applying configuration" : undefined}
+            onClick={onClose}
+          >
+            Close
+          </button>
           {data.localSetup && (
             <button
+              type="button"
               className="btn btn-primary"
               disabled={busy}
+              aria-busy={busy || undefined}
+              title={busy ? "Applying configuration" : undefined}
               onClick={onApply}
             >
-              {busy ? "Applying…" : `Apply to ${names[client]}`}
+              {busy ? <><Spinner />Applying…</> : `Apply to ${names[client]}`}
             </button>
           )}
         </div>
@@ -1113,103 +2457,442 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
     </div>
   )
 }
-createRoot(document.getElementById("root")!).render(<App />)
 
-async function auth(action:string, fields:object={}) {
-  const response=await fetch("/api/auth",{method:"POST",headers:{"X-VibeRouter":"dashboard","Content-Type":"application/json"},body:JSON.stringify({action,...fields})})
-  if(!response.ok) throw Error(await response.text())
-  return response.json()
+async function auth(action: string, fields: object = {}) {
+  const response = await fetch("/api/auth", {
+    method: "POST",
+    headers: { "X-VibeRouter": "dashboard", "Content-Type": "application/json" },
+    body: JSON.stringify({ action, ...fields }),
+  })
+  if (!response.ok) throw Error(await readErrorBody(response, action))
+  return (await parseJson(response)) ?? {}
 }
-function Login({data,passkey}:{data?:Snapshot;passkey:boolean}) {
-  const [message,setMessage]=useState("")
-  const [busy,setBusy]=useState(false)
-  const [password,setPassword]=useState("")
-  const [next,setNext]=useState("")
-  const [confirmPassword,setConfirm]=useState("")
-  const local=location.hostname==="localhost"
-  async function run(action:string) {
-    setBusy(true)
+
+function Login({ data, passkey, onUpdated }: { data?: Snapshot; passkey: boolean; onUpdated?: () => void }) {
+  const [message, setMessage] = useState("")
+  const [success, setSuccess] = useState("")
+  const [pendingAction, setPendingAction] = useState<string>()
+  const [password, setPassword] = useState("")
+  const [next, setNext] = useState("")
+  const [confirmPassword, setConfirm] = useState("")
+  const [showCurrent, setShowCurrent] = useState(false)
+  const [showNew, setShowNew] = useState(false)
+  const [showConfirm, setShowConfirm] = useState(false)
+  const [confirmingDisable, setConfirmingDisable] = useState(false)
+  const [touchedConfirm, setTouchedConfirm] = useState(false)
+  const local = location.hostname === "localhost"
+  const enabled = data?.password
+  const busy = !!pendingAction
+
+  const passwordLongEnough = next.length >= 12
+  const passwordsMatch = next.length > 0 && confirmPassword.length > 0 && next === confirmPassword
+  const confirmMismatch = !!confirmPassword && next !== confirmPassword
+
+  const submitDisabledReason = busy
+    ? "Request in progress"
+    : !data
+      ? (!password ? "Enter your password" : undefined)
+      : enabled && !password
+        ? "Enter your current password"
+        : !passwordLongEnough
+          ? "New password must be at least 12 characters"
+          : confirmPassword !== next
+            ? "New passwords do not match"
+            : undefined
+
+  async function run(action: string) {
+    setPendingAction(action)
     setMessage("")
+    setSuccess("")
     try {
-      if(action==="register"||action==="challenge"){
-        if(!window.PublicKeyCredential?.parseCreationOptionsFromJSON) throw Error("Use a browser with WebAuthn JSON support.")
-        const result=await auth(action,{password})
-        if(action==="register"){
-          const credential=await navigator.credentials.create({publicKey:PublicKeyCredential.parseCreationOptionsFromJSON(result.publicKey)})
-          await auth("enroll",{credential})
-        }else{
-          const credential=await navigator.credentials.get({publicKey:PublicKeyCredential.parseRequestOptionsFromJSON(result.options.publicKey)})
-          await auth("authenticate",{credential,challenge:result.challenge})
+      if (action === "register" || action === "challenge") {
+        if (!window.PublicKeyCredential?.parseCreationOptionsFromJSON) {
+          throw Error("Use a browser with WebAuthn JSON support.")
         }
-      }else{
-        if(action==="password" && next!==confirmPassword) throw Error("The new passwords do not match.")
-        if(action==="disable"&&!confirm("Disable dashboard login and remove the passkey?"))return
-        await auth(action,{password,new_password:next})
+        const result = await auth(action, { password })
+        if (action === "register") {
+          const credential = await navigator.credentials.create({
+            publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(result.publicKey),
+          })
+          await auth("enroll", { credential })
+        } else {
+          const credential = await navigator.credentials.get({
+            publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(result.options.publicKey),
+          })
+          await auth("authenticate", { credential, challenge: result.challenge })
+        }
+      } else {
+        if (action === "password" && next !== confirmPassword) {
+          setTouchedConfirm(true)
+          return
+        }
+        await auth(action, { password, new_password: next })
       }
-      location.reload()
-    } catch(e){setMessage(e instanceof Error?e.message:String(e))}
-    finally{setBusy(false)}
+
+      if (!data || action === "logout") {
+        location.reload()
+        return
+      }
+      setConfirmingDisable(false)
+      setNext("")
+      setConfirm("")
+      setTouchedConfirm(false)
+      if (action === "password") setSuccess(enabled ? "Password updated." : "Dashboard login enabled.")
+      else if (action === "disable") setSuccess("Dashboard login disabled.")
+      else if (action === "register") setSuccess("Passkey added.")
+      else if (action === "remove") setSuccess("Passkey removed.")
+      onUpdated?.()
+    } catch (e) {
+      setMessage(formatError(e, action === "challenge" || action === "register" ? "use passkey" : action))
+    } finally {
+      setPendingAction(undefined)
+    }
   }
-  const enabled=data?.password
-  return <section className={data?"routing":"sign-in routing"}>
-    <div className="routing-heading"><h2>{data?"Dashboard login":"Sign in to VibeRouter"}</h2>
-      {enabled&&<button className="btn" disabled={busy} onClick={()=>run("logout")}>Sign out</button>}
-    </div>
-    {data&&<p>{enabled?"Login is on. Enter your current password to change login settings.":"Login is off. Set a password to protect the dashboard. CLI and API access stay separate."}</p>}
-    <form className="login-fields" onSubmit={e=>{e.preventDefault();run(data?"password":"login")}}>
-      <input hidden readOnly autoComplete="username" value="admin"/>
-      {(!data||enabled)&&<label>{data?"Current password":"Password"}<input className="field-input" type="password" autoComplete="current-password" required value={password} onChange={e=>setPassword(e.target.value)}/></label>}
-      {data&&<>
-        <label>New password<input className="field-input" autoComplete="new-password" type="password" minLength={12} required placeholder="At least 12 characters" value={next} onChange={e=>setNext(e.target.value)}/></label>
-        <label>Confirm password<input className="field-input" autoComplete="new-password" type="password" required value={confirmPassword} onChange={e=>setConfirm(e.target.value)}/></label>
-      </>}
-      <div className="setting-actions">
-        <button className="btn btn-primary" disabled={busy}>{!data?"Sign in":enabled?"Change password":"Enable login"}</button>
-        {enabled&&<button type="button" className="btn" disabled={busy||!password} onClick={()=>run("disable")}>Disable login</button>}
+
+  const passkeyDisabledReason = busy
+    ? "Request in progress"
+    : data && !password
+      ? "Enter your current password first"
+      : undefined
+
+  return (
+    <section className={data ? "routing" : "sign-in routing"}>
+      <div className="routing-heading">
+        <h2>{data ? "Dashboard login" : "Sign in to VibeRouter"}</h2>
+        {enabled && (
+          <button
+            type="button"
+            className="btn"
+            disabled={busy}
+            aria-busy={pendingAction === "logout" || undefined}
+            title={busy ? "Request in progress" : undefined}
+            onClick={() => run("logout")}
+          >
+            {pendingAction === "logout" ? <><Spinner />Signing out…</> : "Sign out"}
+          </button>
+        )}
       </div>
-    </form>
-    {(data||passkey)&&<><h2>Passkey</h2>
-      {data&&!enabled?<p>Enable password login first so you have a backup.</p>
-      :!local?<p><a href={`http://localhost:${location.port}/`}>Open VibeRouter on localhost</a> to use a passkey.</p>
-      :<div className="setting-actions"><button className="btn" disabled={busy||!!data&&!password} onClick={()=>run(!data?"challenge":passkey?"remove":"register")}>{!data?"Sign in with passkey":passkey?"Remove passkey":"Add passkey"}</button></div>}
-    </>}
-    {message&&<div role="alert">{message}</div>}
-  </section>
+
+      {data && (
+        <p>
+          {enabled
+            ? "Login is on. Enter your current password to change login settings."
+            : "Login is off. Set a password to protect the dashboard. CLI and API access stay separate."}
+        </p>
+      )}
+
+      {success && <div className="status-ok-pill" role="status">{success}</div>}
+
+      <form
+        className="login-fields"
+        noValidate
+        onSubmit={e => {
+          e.preventDefault()
+          if (submitDisabledReason) return
+          run(data ? "password" : "login")
+        }}
+      >
+        <input hidden readOnly autoComplete="username" value="admin" />
+
+        {(!data || enabled) && (
+          <div className="field-group">
+            <label className="field-header" htmlFor="login-current">{data ? "Current password" : "Password"}</label>
+            <div className="password-wrap">
+              <input
+                id="login-current"
+                className="field-input"
+                type={showCurrent ? "text" : "password"}
+                autoComplete="current-password"
+                required
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+              />
+              <button
+                type="button"
+                className="password-toggle"
+                aria-label={showCurrent ? "Hide password" : "Show password"}
+                onClick={() => setShowCurrent(v => !v)}
+              >
+                {showCurrent ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {data && (
+          <>
+            <div className="field-group">
+              <label className="field-header" htmlFor="login-new">New password</label>
+              <div className="password-wrap">
+                <input
+                  id="login-new"
+                  className="field-input"
+                  autoComplete="new-password"
+                  type={showNew ? "text" : "password"}
+                  minLength={12}
+                  required
+                  placeholder="At least 12 characters"
+                  value={next}
+                  onChange={e => setNext(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="password-toggle"
+                  aria-label={showNew ? "Hide new password" : "Show new password"}
+                  onClick={() => setShowNew(v => !v)}
+                >
+                  {showNew ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </div>
+              <ul className="check-list" aria-live="polite">
+                <li className={"check-item " + (passwordLongEnough ? "met" : "")}>
+                  {passwordLongEnough ? <Check size={12} /> : <span aria-hidden="true">○</span>}
+                  <span>12+ characters ({next.length}/12)</span>
+                </li>
+              </ul>
+            </div>
+
+            <div className="field-group">
+              <label className="field-header" htmlFor="login-confirm">Confirm password</label>
+              <div className="password-wrap">
+                <input
+                  id="login-confirm"
+                  className="field-input"
+                  autoComplete="new-password"
+                  type={showConfirm ? "text" : "password"}
+                  required
+                  value={confirmPassword}
+                  aria-invalid={(confirmMismatch || (touchedConfirm && confirmPassword !== next)) || undefined}
+                  aria-describedby={confirmMismatch ? "login-confirm-err" : undefined}
+                  onChange={e => setConfirm(e.target.value)}
+                  onBlur={() => setTouchedConfirm(true)}
+                />
+                <button
+                  type="button"
+                  className="password-toggle"
+                  aria-label={showConfirm ? "Hide confirm password" : "Show confirm password"}
+                  onClick={() => setShowConfirm(v => !v)}
+                >
+                  {showConfirm ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </div>
+              {confirmMismatch ? (
+                <span className="field-error" id="login-confirm-err" role="alert">The new passwords do not match.</span>
+              ) : passwordsMatch ? (
+                <span className="check-item met"><Check size={12} /><span>Passwords match</span></span>
+              ) : null}
+            </div>
+          </>
+        )}
+
+        <div className="setting-actions">
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={!!submitDisabledReason}
+            aria-busy={pendingAction === "login" || pendingAction === "password" || undefined}
+            title={submitDisabledReason}
+          >
+            {pendingAction === "login"
+              ? <><Spinner />Signing in…</>
+              : pendingAction === "password"
+                ? <><Spinner />Saving…</>
+                : !data ? "Sign in" : enabled ? "Change password" : "Enable login"}
+          </button>
+
+          {enabled && (confirmingDisable ? (
+            <span className="inline-confirm" role="group" aria-label="Confirm disabling login">
+              <span>Disable login &amp; remove passkey?</span>
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                disabled={busy || !password}
+                aria-busy={pendingAction === "disable" || undefined}
+                title={busy ? "Request in progress" : !password ? "Enter your current password first" : undefined}
+                onClick={() => run("disable")}
+              >
+                {pendingAction === "disable" ? <><Spinner />Disabling…</> : "Confirm disable"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={busy}
+                title={busy ? "Request in progress" : undefined}
+                onClick={() => setConfirmingDisable(false)}
+              >
+                Cancel
+              </button>
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="btn"
+              disabled={busy || !password}
+              title={busy ? "Request in progress" : !password ? "Enter your current password first" : undefined}
+              onClick={() => setConfirmingDisable(true)}
+            >
+              Disable login
+            </button>
+          ))}
+        </div>
+      </form>
+
+      {(data || passkey) && (
+        <>
+          <h2>Passkey</h2>
+          {data && !enabled ? (
+            <p>Enable password login first so you have a backup.</p>
+          ) : !local ? (
+            <p><a href={`http://localhost:${location.port}/`}>Open VibeRouter on localhost</a> to use a passkey.</p>
+          ) : (
+            <div className="setting-actions">
+              <button
+                type="button"
+                className="btn"
+                disabled={!!passkeyDisabledReason}
+                aria-busy={pendingAction === "challenge" || pendingAction === "register" || pendingAction === "remove" || undefined}
+                title={passkeyDisabledReason}
+                onClick={() => run(!data ? "challenge" : passkey ? "remove" : "register")}
+              >
+                {pendingAction === "challenge" || pendingAction === "register"
+                  ? <><Spinner />Waiting for passkey…</>
+                  : pendingAction === "remove"
+                    ? <><Spinner />Removing…</>
+                    : !data ? "Sign in with passkey" : passkey ? "Remove passkey" : "Add passkey"}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+
+      {message && <div className="alert-error" role="alert">{message}</div>}
+    </section>
+  )
 }
 
-function ProxyRow({connection,data,save}:{connection?:Connection;data:Snapshot;save:(body:object)=>Promise<void>}) {
-  const id=connection?.id??"global"
-  const stored=data.proxies[id]
-  const mode=!stored?(connection?"inherit":"direct"):stored==="direct"?"direct":"custom"
-  const [editing,setEditing]=useState(false)
-  const [url,setUrl]=useState("")
-  const [busy,setBusy]=useState(false)
-  const [error,setError]=useState("")
-  async function apply(label:string) {
+function ProxyRow({ connection, data, save }: { connection?: Connection; data: Snapshot; save: (body: object) => Promise<void> }) {
+  const id = connection?.id ?? "global"
+  const stored = data.proxies[id]
+  const mode = !stored ? (connection ? "inherit" : "direct") : stored === "direct" ? "direct" : "custom"
+  const [editing, setEditing] = useState(false)
+  const [url, setUrl] = useState("")
+  const [touched, setTouched] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const [savedOk, setSavedOk] = useState(false)
+  const timer = useRef<number | undefined>(undefined)
+
+  useEffect(() => () => window.clearTimeout(timer.current), [])
+
+  const urlError = editing ? validateProxyUrl(url) : ""
+  const title = connection ? names[connection.provider] + " · " + connection.label : "Global proxy"
+
+  async function apply(label: string) {
     setBusy(true)
     setError("")
-    try{
-      await save({action:"proxy",id,label,url:label==="custom"?url:""})
+    setSavedOk(false)
+    try {
+      await save({ action: "proxy", id, label, url: label === "custom" ? url.trim() : "" })
       setEditing(false)
       setUrl("")
-    }catch(e){setError(e instanceof Error?e.message:String(e))}
-    finally{setBusy(false)}
+      setTouched(false)
+      setSavedOk(true)
+      window.clearTimeout(timer.current)
+      timer.current = window.setTimeout(() => setSavedOk(false), 2500)
+    } catch (e) {
+      setError(formatError(e, "save proxy setting"))
+    } finally {
+      setBusy(false)
+    }
   }
-  const title=connection?names[connection.provider]+" · "+connection.label:"Global proxy"
-  return <div className="proxy-row">
-    <div className="routing-heading">
-      <div className="card-id">{connection&&<Icon p={connection.provider}/>}<b>{title}</b></div>
-      <select aria-label={title} className="field-select" disabled={busy} value={editing?"custom":mode}
-        onChange={e=>e.target.value==="custom"?setEditing(true):apply(e.target.value)}>
-        {connection&&<option value="inherit">Use global</option>}
-        <option value="direct">Direct</option><option value="custom">Custom proxy</option>
-      </select>
+
+  function startEdit() {
+    setUrl(mode === "custom" && stored ? stored : "")
+    setTouched(false)
+    setError("")
+    setEditing(true)
+  }
+
+  return (
+    <div className="proxy-row">
+      <div className="routing-heading">
+        <div className="card-id">
+          {connection && <Icon p={connection.provider} />}
+          <b>{title}</b>
+          {savedOk && <span className="status-ok-pill" role="status">Saved</span>}
+        </div>
+        <select
+          aria-label={title}
+          className="field-select"
+          disabled={busy}
+          value={editing ? "custom" : mode}
+          onChange={e => e.target.value === "custom" ? startEdit() : apply(e.target.value)}
+        >
+          {connection && <option value="inherit">Use global</option>}
+          <option value="direct">Direct</option>
+          <option value="custom">Custom proxy</option>
+        </select>
+      </div>
+
+      {editing ? (
+        <form
+          className="field-group"
+          noValidate
+          onSubmit={e => {
+            e.preventDefault()
+            setTouched(true)
+            if (!urlError) apply("custom")
+          }}
+        >
+          <div className="setting-actions">
+            <input
+              aria-label="Proxy URL"
+              className="field-input"
+              type="text"
+              autoComplete="off"
+              autoFocus
+              placeholder="http://user:password@host:port"
+              value={url}
+              aria-invalid={touched && !!urlError || undefined}
+              aria-describedby={touched && urlError ? `proxy-err-${id}` : undefined}
+              onChange={e => setUrl(e.target.value)}
+              onBlur={() => setTouched(true)}
+            />
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={busy || !!urlError}
+              aria-busy={busy || undefined}
+              title={busy ? "Saving proxy URL" : urlError || undefined}
+            >
+              {busy ? <><Spinner />Saving…</> : "Apply"}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              title={busy ? "Saving proxy URL" : undefined}
+              onClick={() => { setEditing(false); setUrl(""); setTouched(false); setError("") }}
+            >
+              Cancel
+            </button>
+          </div>
+          {touched && urlError && <span className="field-error" id={`proxy-err-${id}`}>{urlError}</span>}
+        </form>
+      ) : mode === "custom" ? (
+        <div className="setting-actions">
+          <p>{stored}</p>
+          <button type="button" className="btn" onClick={startEdit}>Change</button>
+        </div>
+      ) : null}
+
+      {error && <div className="alert-error" role="alert">{error}</div>}
     </div>
-    {editing?<form className="setting-actions" onSubmit={e=>{e.preventDefault();apply("custom")}}>
-      <input aria-label="Proxy URL" className="field-input" type="password" autoComplete="off" placeholder="http://user:password@host:port" required value={url} onChange={e=>setUrl(e.target.value)}/>
-      <button className="btn btn-primary" disabled={busy}>Apply</button>
-      <button type="button" className="btn" disabled={busy} onClick={()=>{setEditing(false);setUrl("");setError("")}}>Cancel</button>
-    </form>:mode==="custom"?<div className="setting-actions"><p>{stored}</p><button className="btn" onClick={()=>setEditing(true)}>Change</button></div>:null}
-    {error&&<div role="alert">{error}</div>}
-  </div>
+  )
 }
+
+createRoot(document.getElementById("root")!).render(
+  <ErrorBoundary>
+    <App />
+  </ErrorBoundary>
+)

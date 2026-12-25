@@ -149,16 +149,28 @@ pub struct Limits {
 pub async fn receive(
     State(s): State<App>,
     h: HeaderMap,
-    Json(v): Json<Limits>,
+    CleanJson(v): CleanJson<Limits>,
 ) -> Result<Code, Failure> {
     management(&h)?;
     let _guard = s.edit.lock().await;
     let time = now();
-    if !(0.0..=100.).contains(&v.short)
-        || !(0.0..=100.).contains(&v.week)
-        || v.short_reset.min(v.week_reset) <= time
-    {
-        return Err(BAD);
+    if !(0.0..=100.).contains(&v.short) {
+        return Err(fail(
+            Code::BAD_REQUEST,
+            "5-hour remaining quota must be between 0% and 100%.",
+        ));
+    }
+    if !(0.0..=100.).contains(&v.week) {
+        return Err(fail(
+            Code::BAD_REQUEST,
+            "Weekly remaining quota must be between 0% and 100%.",
+        ));
+    }
+    if v.short_reset.min(v.week_reset) <= time {
+        return Err(fail(
+            Code::BAD_REQUEST,
+            "Quota reset timestamps must be in the future.",
+        ));
     }
     {
         let cfg = s.config.lock().unwrap();
@@ -166,7 +178,12 @@ pub async fn receive(
             .connections
             .iter()
             .find(|c| c.id == v.id && c.provider == "claude")
-            .ok_or(BAD)?;
+            .ok_or_else(|| {
+                fail(
+                    Code::BAD_REQUEST,
+                    "Claude profile not found. Refresh the dashboard and try again.",
+                )
+            })?;
         if c.readings.last().is_some_and(|r| {
             r.short == v.short
                 && r.week == v.week
@@ -212,45 +229,55 @@ struct Bucket {
 pub async fn antigravity(s: App) {
     loop {
         let cfg = s.config.lock().unwrap().clone();
+        let mut set = tokio::task::JoinSet::new();
         for account in cfg.connections.iter().filter(|c| c.provider == "agy") {
-            let id = &account.id;
-            if s.codex.lock().unwrap().get(id) == Some(&"Signing in") {
+            let id = account.id.clone();
+            if s.codex.lock().unwrap().get(&id) == Some(&"Signing in") {
                 continue;
             }
-            let mut cmd = Command::new("agy");
-            if profile_env(cmd.as_std_mut(), "agy", id).is_err() {
+            let cfg = cfg.clone();
+            set.spawn(async move {
+                let mut cmd = Command::new("agy");
+                if profile_env(cmd.as_std_mut(), "agy", &id).is_err() {
+                    return None;
+                }
+                proxy::configure(cmd.as_std_mut(), &cfg, &id);
+                let result = tokio::time::timeout(
+                    Duration::from_secs(20),
+                    cmd.args(["usage", "--json"])
+                        .env_remove("VIBEROUTER_TOKEN")
+                        .kill_on_drop(true)
+                        .stdin(Stdio::null())
+                        .stderr(Stdio::null())
+                        .output(),
+                )
+                .await;
+                let groups = result
+                    .ok()
+                    .and_then(Result::ok)
+                    .filter(|r| r.status.success())
+                    .and_then(|r| serde_json::from_slice::<Value>(&r.stdout).ok())
+                    .and_then(|v| {
+                        serde_json::from_value::<Vec<Group>>(v["command"]["data"]["groups"].clone())
+                            .ok()
+                    })
+                    .unwrap_or_default();
+                Some((id, groups))
+            });
+        }
+        while let Some(joined) = set.join_next().await {
+            let Ok(Some((id, mut groups))) = joined else {
                 continue;
-            }
-            proxy::configure(cmd.as_std_mut(), &cfg, id);
-            let result = tokio::time::timeout(
-                Duration::from_secs(20),
-                cmd.args(["usage", "--json"])
-                    .env_remove("VIBEROUTER_TOKEN")
-                    .kill_on_drop(true)
-                    .stdin(Stdio::null())
-                    .stderr(Stdio::null())
-                    .output(),
-            )
-            .await;
-            let mut groups = result
-                .ok()
-                .and_then(Result::ok)
-                .filter(|r| r.status.success())
-                .and_then(|r| serde_json::from_slice::<Value>(&r.stdout).ok())
-                .and_then(|v| {
-                    serde_json::from_value::<Vec<Group>>(v["command"]["data"]["groups"].clone())
-                        .ok()
-                })
-                .unwrap_or_default();
+            };
             let _guard = s.edit.lock().await;
-            if s.codex.lock().unwrap().get(id) == Some(&"Signing in")
+            if s.codex.lock().unwrap().get(&id) == Some(&"Signing in")
                 || !s
                     .config
                     .lock()
                     .unwrap()
                     .connections
                     .iter()
-                    .any(|c| c.id == *id)
+                    .any(|c| c.id == id)
             {
                 continue;
             }

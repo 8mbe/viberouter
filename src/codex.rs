@@ -209,34 +209,43 @@ pub async fn monitor(s: App) {
             .filter(|c| c.provider == "codex")
             .map(|c| c.id.clone())
             .collect();
+        let mut set = tokio::task::JoinSet::new();
         for id in accounts {
             if s.codex.lock().unwrap().get(&id) == Some(&"Signing in") {
                 continue;
             }
-            let (mut status, r) = timeout(Duration::from_secs(15), probe(&s, &id))
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or(("Codex unavailable", None));
-            let mut r = r;
-            if let Some(reading) = r.as_mut() {
-                let since = s
-                    .config
-                    .lock()
-                    .unwrap()
-                    .connections
-                    .iter()
-                    .find(|c| c.id == id)
-                    .and_then(|c| c.readings.last())
-                    .map_or(0, |r| r.time)
-                    .max(now().saturating_sub(120000));
-                let profile = id.clone();
-                reading.tokens =
-                    tokio::task::spawn_blocking(move || cache::recent(&profile, since))
-                        .await
-                        .ok()
-                        .flatten();
-            }
+            let s = s.clone();
+            set.spawn(async move {
+                let (status, mut r) = timeout(Duration::from_secs(15), probe(&s, &id))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or(("Codex unavailable", None));
+                if let Some(reading) = r.as_mut() {
+                    let since = s
+                        .config
+                        .lock()
+                        .unwrap()
+                        .connections
+                        .iter()
+                        .find(|c| c.id == id)
+                        .and_then(|c| c.readings.last())
+                        .map_or(0, |r| r.time)
+                        .max(now().saturating_sub(120000));
+                    let profile = id.clone();
+                    reading.tokens =
+                        tokio::task::spawn_blocking(move || cache::recent(&profile, since))
+                            .await
+                            .ok()
+                            .flatten();
+                }
+                (id, status, r)
+            });
+        }
+        while let Some(joined) = set.join_next().await {
+            let Ok((id, mut status, r)) = joined else {
+                continue;
+            };
             let _guard = s.edit.lock().await;
             if s.codex.lock().unwrap().get(&id) == Some(&"Signing in") {
                 continue;

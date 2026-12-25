@@ -13,26 +13,29 @@ pub struct Setup {
 pub async fn apply(
     State(s): State<App>,
     headers: HeaderMap,
-    Json(input): Json<Setup>,
+    CleanJson(input): CleanJson<Setup>,
 ) -> Result<Json<Value>, Failure> {
     management(&headers)?;
     if !s.local_setup {
-        return Err((
+        return Err(fail(
             Code::FORBIDDEN,
             "Use the setup instructions on your computer",
         ));
     }
     if !matches!(input.client.as_str(), "codex" | "claude") {
-        return Err(BAD);
+        return Err(fail(
+            Code::BAD_REQUEST,
+            "Unsupported client. Choose 'codex' or 'claude'.",
+        ));
     }
     let base = resolve_base_url(input.base_url.as_deref(), s.port)?;
     let _guard = s.edit.lock().await;
     tokio::task::spawn_blocking(move || update(&input.client, &base, !s.token.is_empty()))
         .await
         .map_err(|_| {
-            (
+            fail(
                 Code::INTERNAL_SERVER_ERROR,
-                "Could not update client config",
+                "Could not update client config. Try again or use the manual setup instructions.",
             )
         })?
 }
@@ -41,7 +44,12 @@ fn resolve_base_url(requested: Option<&str>, port: u16) -> Result<String, Failur
     let Some(raw) = requested.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(format!("http://127.0.0.1:{port}"));
     };
-    let parsed = reqwest::Url::parse(raw).map_err(|_| BAD)?;
+    let parsed = reqwest::Url::parse(raw).map_err(|_| {
+        fail(
+            Code::BAD_REQUEST,
+            "Invalid VibeRouter base URL. Use an http:// or https:// origin such as http://127.0.0.1:8317.",
+        )
+    })?;
     if !matches!(parsed.scheme(), "http" | "https")
         || parsed.host_str().is_none()
         || !parsed.username().is_empty()
@@ -50,9 +58,31 @@ fn resolve_base_url(requested: Option<&str>, port: u16) -> Result<String, Failur
         || parsed.fragment().is_some()
         || parsed.path() != "/"
     {
-        return Err(BAD);
+        return Err(fail(
+            Code::BAD_REQUEST,
+            "Base URL must be an http:// or https:// origin with no path, credentials, query, or fragment.",
+        ));
     }
     Ok(parsed.origin().ascii_serialization())
+}
+
+fn fs_failure(action: &str, err: io::Error) -> Failure {
+    if err.kind() == io::ErrorKind::PermissionDenied {
+        fail(
+            Code::INTERNAL_SERVER_ERROR,
+            format!(
+                "Permission denied while {action}. Check file permissions or use the manual setup instructions."
+            ),
+        )
+    } else {
+        fail(
+            Code::INTERNAL_SERVER_ERROR,
+            format!(
+                "Could not {action} ({}). Use the manual setup instructions.",
+                err.kind()
+            ),
+        )
+    }
 }
 
 fn update(client: &str, base: &str, token_required: bool) -> Result<Json<Value>, Failure> {
@@ -68,25 +98,21 @@ fn update(client: &str, base: &str, token_required: bool) -> Result<Json<Value>,
                 .or_else(|| env::var_os("USERPROFILE"))
                 .map(|h| PathBuf::from(h).join(dir))
         })
-        .ok_or((Code::CONFLICT, "Could not locate client config"))?;
+        .ok_or_else(|| fail(Code::CONFLICT, "Could not locate client config"))?;
     let path = folder.join(file);
-    let fs_error = (
-        Code::INTERNAL_SERVER_ERROR,
-        "Could not read or write client config",
-    );
     let original = match fs::symlink_metadata(&path) {
         Ok(meta) if meta.is_file() => Some((
-            fs::read_to_string(&path).map_err(|_| fs_error)?,
+            fs::read_to_string(&path).map_err(|e| fs_failure("reading the client config", e))?,
             meta.permissions(),
         )),
         Ok(_) => {
-            return Err((
+            return Err(fail(
                 Code::CONFLICT,
                 "Use the manual instructions for a linked or special config file",
             ))
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(_) => return Err(fs_error),
+        Err(e) => return Err(fs_failure("inspecting the client config", e)),
     };
     let old = original.as_ref().map(|(bytes, _)| bytes.as_str());
     let updated = if client == "codex" {
@@ -95,19 +121,23 @@ fn update(client: &str, base: &str, token_required: bool) -> Result<Json<Value>,
         claude_config(old.unwrap_or("{}"), base)?
     };
     let backup = if Some(updated.as_str()) != old {
-        fs::create_dir_all(&folder).map_err(|_| fs_error)?;
+        fs::create_dir_all(&folder)
+            .map_err(|e| fs_failure("creating the client config directory", e))?;
         let backup = old
             .map(|old| backup(&folder, file, old))
             .transpose()
-            .map_err(|_| fs_error)?;
-        let mut temp = tempfile::NamedTempFile::new_in(&folder).map_err(|_| fs_error)?;
-        temp.write_all(updated.as_bytes()).map_err(|_| fs_error)?;
+            .map_err(|e| fs_failure("backing up the client config", e))?;
+        let mut temp = tempfile::NamedTempFile::new_in(&folder)
+            .map_err(|e| fs_failure("creating a temporary client config", e))?;
+        temp.write_all(updated.as_bytes())
+            .map_err(|e| fs_failure("writing the client config", e))?;
         if let Some((_, permissions)) = original {
             temp.as_file()
                 .set_permissions(permissions)
-                .map_err(|_| fs_error)?;
+                .map_err(|e| fs_failure("preserving client config permissions", e))?;
         }
-        temp.persist(&path).map_err(|_| fs_error)?;
+        temp.persist(&path)
+            .map_err(|e| fs_failure("saving the client config", e.error))?;
         backup
     } else {
         None
@@ -125,17 +155,19 @@ fn backup(directory: &Path, file: &str, content: &str) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-const INVALID: Failure = (
-    Code::CONFLICT,
-    "Client config has an incompatible format. Use the manual instructions.",
-);
+fn invalid_config() -> Failure {
+    fail(
+        Code::CONFLICT,
+        "Client config has an incompatible format. Use the manual instructions.",
+    )
+}
 
 fn codex_config(old: &str, base: &str, token_required: bool) -> Result<String, Failure> {
-    let mut config = old.parse::<DocumentMut>().map_err(|_| INVALID)?;
+    let mut config = old.parse::<DocumentMut>().map_err(|_| invalid_config())?;
     let providers = config
         .entry("model_providers")
         .or_insert(Item::Table(Table::new()));
-    let providers = providers.as_table_like_mut().ok_or(INVALID)?;
+    let providers = providers.as_table_like_mut().ok_or_else(invalid_config)?;
     let mut provider = Table::new();
     provider["name"] = value("VibeRouter");
     provider["base_url"] = value(format!("{base}/v1"));
@@ -153,13 +185,13 @@ fn codex_config(old: &str, base: &str, token_required: bool) -> Result<String, F
 }
 
 fn claude_config(old: &str, base: &str) -> Result<String, Failure> {
-    let mut config: Value = serde_json::from_str(old).map_err(|_| INVALID)?;
-    let config_obj = config.as_object_mut().ok_or(INVALID)?;
+    let mut config: Value = serde_json::from_str(old).map_err(|_| invalid_config())?;
+    let config_obj = config.as_object_mut().ok_or_else(invalid_config)?;
     let vars = config_obj
         .entry("env")
         .or_insert_with(|| json!({}))
         .as_object_mut()
-        .ok_or(INVALID)?;
+        .ok_or_else(invalid_config)?;
     vars.insert("ANTHROPIC_BASE_URL".into(), json!(format!("{base}/claude")));
     Ok(serde_json::to_string_pretty(&config).unwrap() + "\n")
 }

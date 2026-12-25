@@ -20,18 +20,21 @@ pub struct Access {
     registration: Option<(String, u64, PasskeyRegistration)>,
     challenges: HashMap<String, (u64, PasskeyAuthentication)>,
 }
-const DENIED: Failure = (
-    Code::UNAUTHORIZED,
-    "Sign-in failed. Check your password or passkey.",
-);
-const INTERNAL: Failure = (
-    Code::INTERNAL_SERVER_ERROR,
-    "Could not update login settings.",
-);
-const KEY: Failure = (
-    Code::BAD_REQUEST,
-    "Passkey verification failed. Try again on localhost.",
-);
+fn denied() -> Failure {
+    fail(
+        Code::UNAUTHORIZED,
+        "Sign-in failed. Check your password or passkey.",
+    )
+}
+fn internal() -> Failure {
+    fail(
+        Code::INTERNAL_SERVER_ERROR,
+        "Could not update login settings.",
+    )
+}
+fn key_error(message: impl Into<Cow<'static, str>>) -> Failure {
+    fail(Code::BAD_REQUEST, message)
+}
 fn bytes<const N: usize>() -> [u8; N] {
     let mut buffer = [0; N];
     getrandom::fill(&mut buffer).expect("Random source unavailable");
@@ -97,7 +100,7 @@ async fn verify(s: &App, hash: String, password: String) -> Result<(), Failure> 
         let mut a = s.access.lock().unwrap();
         a.attempts.retain(|ts| *ts + 60000 > now());
         if a.attempts.len() >= 8 {
-            return Err((
+            return Err(fail(
                 Code::TOO_MANY_REQUESTS,
                 "Too many attempts. Try again in a minute.",
             ));
@@ -112,9 +115,9 @@ async fn verify(s: &App, hash: String, password: String) -> Result<(), Failure> 
         })
     })
     .await
-    .map_err(|_| INTERNAL)?;
+    .map_err(|_| internal())?;
     if !valid {
-        return Err(DENIED);
+        return Err(denied());
     }
     s.access.lock().unwrap().attempts.clear();
     Ok(())
@@ -122,15 +125,21 @@ async fn verify(s: &App, hash: String, password: String) -> Result<(), Failure> 
 pub async fn handle(
     State(s): State<App>,
     h: HeaderMap,
-    Json(input): Json<Input>,
+    CleanJson(input): CleanJson<Input>,
 ) -> Result<Response, Failure> {
     management(&h)?;
-    if input.password.len() > 1024 || input.new_password.len() > 1024 {
-        return Err(BAD);
+    if input.password.len() > 1024 {
+        return Err(fail(
+            Code::BAD_REQUEST,
+            "Password must be 1024 characters or fewer.",
+        ));
     }
-    let _guard = s.edit.lock().await;
-    let current = s.config.lock().unwrap().clone();
-    let login = &current.login;
+    if input.new_password.len() > 1024 {
+        return Err(fail(
+            Code::BAD_REQUEST,
+            "New password must be 1024 characters or fewer.",
+        ));
+    }
     let authorized = allowed(&s, &h);
     let id = cookie(&h, s.port);
     match input.action.as_str() {
@@ -139,30 +148,57 @@ pub async fn handle(
             return Ok(session(&s, false));
         }
         "login" => {
-            verify(&s, login.hash.clone().ok_or(DENIED)?, input.password).await?;
+            let hash = s
+                .config
+                .lock()
+                .unwrap()
+                .login
+                .hash
+                .clone()
+                .ok_or_else(denied)?;
+            verify(&s, hash.clone(), input.password).await?;
+            if s.config.lock().unwrap().login.hash.as_deref() != Some(hash.as_str()) {
+                return Err(denied());
+            }
             return Ok(session(&s, true));
         }
         "password" | "disable" if authorized => {
-            if let Some(hash) = &login.hash {
+            let old_hash = s.config.lock().unwrap().login.hash.clone();
+            if let Some(hash) = &old_hash {
                 verify(&s, hash.clone(), input.password).await?;
             }
-            let mut cfg = Config::clone(&current);
             let enable = input.action == "password";
-            if enable {
+            let new_hash = if enable {
                 if input.new_password.chars().count() < 12 {
-                    return Err((Code::BAD_REQUEST, "Use at least 12 characters."));
+                    return Err(fail(Code::BAD_REQUEST, "Use at least 12 characters."));
                 }
-                cfg.login.hash = Some(
+                let new_password = input.new_password;
+                Some(
                     tokio::task::spawn_blocking(move || {
-                        let salt = SaltString::encode_b64(&bytes::<16>()).map_err(|_| INTERNAL)?;
+                        let salt =
+                            SaltString::encode_b64(&bytes::<16>()).map_err(|_| internal())?;
                         Argon2::default()
-                            .hash_password(input.new_password.as_bytes(), &salt)
+                            .hash_password(new_password.as_bytes(), &salt)
                             .map(|p| p.to_string())
-                            .map_err(|_| INTERNAL)
+                            .map_err(|_| internal())
                     })
                     .await
-                    .map_err(|_| INTERNAL)??,
-                );
+                    .map_err(|_| internal())??,
+                )
+            } else {
+                None
+            };
+            let _guard = s.edit.lock().await;
+            let current = s.config.lock().unwrap().clone();
+            if current.login.hash != old_hash {
+                return Err(fail(
+                    Code::CONFLICT,
+                    "Login settings changed while verifying. Refresh the page and try again.",
+                ));
+            }
+            let mut cfg = Config::clone(&current);
+            if enable {
+                cfg.login.hash = new_hash;
             } else {
                 cfg.login = Login::default();
             }
@@ -170,8 +206,20 @@ pub async fn handle(
             *s.access.lock().unwrap() = Access::default();
             return Ok(session(&s, enable));
         }
-        "remove" if authorized && login.enabled() => {
-            verify(&s, login.hash.clone().unwrap(), input.password).await?;
+        "remove" if authorized => {
+            let old_hash = s.config.lock().unwrap().login.hash.clone();
+            let Some(hash) = old_hash.clone() else {
+                return Err(denied());
+            };
+            verify(&s, hash, input.password).await?;
+            let _guard = s.edit.lock().await;
+            let current = s.config.lock().unwrap().clone();
+            if current.login.hash != old_hash {
+                return Err(fail(
+                    Code::CONFLICT,
+                    "Login settings changed while verifying. Refresh the page and try again.",
+                ));
+            }
             let mut cfg = Config::clone(&current);
             cfg.login.key = None;
             save(&s, Arc::new(cfg)).await?;
@@ -180,28 +228,60 @@ pub async fn handle(
         }
         _ => {}
     }
-    if !login.enabled() {
-        return Err(DENIED);
+    let current = s.config.lock().unwrap().clone();
+    if !current.login.enabled() {
+        return Err(denied());
     }
-    let origin = Url::parse(&format!("http://localhost:{}", s.port)).map_err(|_| KEY)?;
-    if h.get(header::HOST).and_then(|v| v.to_str().ok()) != Some(&format!("localhost:{}", s.port)) {
-        return Err(KEY);
+    if !matches!(
+        input.action.as_str(),
+        "register" | "enroll" | "challenge" | "authenticate"
+    ) {
+        return Err(fail(
+            Code::BAD_REQUEST,
+            "Unknown authentication action. Refresh the page and try again.",
+        ));
+    }
+    let expected_host = format!("localhost:{}", s.port);
+    let origin = Url::parse(&format!("http://{expected_host}"))
+        .map_err(|_| key_error("Could not configure passkey origin for localhost."))?;
+    if h.get(header::HOST).and_then(|v| v.to_str().ok()) != Some(expected_host.as_str()) {
+        return Err(key_error(format!(
+            "Passkeys require http://{expected_host}. Reopen VibeRouter at http://{expected_host} instead of 127.0.0.1 and try again."
+        )));
     }
     let web = WebauthnBuilder::new("localhost", &origin)
-        .map_err(|_| KEY)?
+        .map_err(|_| key_error("Could not initialize passkey verification on localhost."))?
         .rp_name("VibeRouter")
         .build()
-        .map_err(|_| KEY)?;
+        .map_err(|_| key_error("Could not initialize passkey verification on localhost."))?;
     match input.action.as_str() {
-        "register" if authorized && login.key.is_none() => {
-            verify(&s, login.hash.clone().unwrap(), input.password).await?;
+        "register" if authorized && current.login.key.is_none() => {
+            let old_hash = current.login.hash.clone().ok_or_else(denied)?;
+            verify(&s, old_hash.clone(), input.password).await?;
+            let _guard = s.edit.lock().await;
+            let latest = s.config.lock().unwrap().clone();
+            if latest.login.hash.as_deref() != Some(old_hash.as_str()) || latest.login.key.is_some()
+            {
+                return Err(fail(
+                    Code::CONFLICT,
+                    "Login settings changed while verifying. Refresh the page and try again.",
+                ));
+            }
             let (options, state) = web
                 .start_passkey_registration(Uuid::from_bytes(bytes()), "admin", "VibeRouter", None)
-                .map_err(|_| KEY)?;
+                .map_err(|_| key_error("Could not start passkey registration. Try again."))?;
             s.access.lock().unwrap().registration = Some((id.into(), now() + 120000, state));
             Ok(Json(options).into_response())
         }
-        "enroll" if authorized && login.key.is_none() => {
+        "enroll" if authorized && current.login.key.is_none() => {
+            let _guard = s.edit.lock().await;
+            let latest = s.config.lock().unwrap().clone();
+            if !latest.login.enabled() || latest.login.key.is_some() {
+                return Err(fail(
+                    Code::CONFLICT,
+                    "Passkey registration state changed. Refresh the page and try again.",
+                ));
+            }
             let (_, _, state) = s
                 .access
                 .lock()
@@ -209,25 +289,41 @@ pub async fn handle(
                 .registration
                 .take()
                 .filter(|(owner, until, _)| owner == id && *until > now())
-                .ok_or(KEY)?;
-            let credential = serde_json::from_value(input.credential).map_err(|_| KEY)?;
-            let mut cfg = Config::clone(&current);
+                .ok_or_else(|| {
+                    key_error("Passkey registration expired. Start passkey setup again.")
+                })?;
+            let credential = serde_json::from_value(input.credential).map_err(|_| {
+                key_error("Invalid passkey credential payload. Try registering again.")
+            })?;
+            let mut cfg = Config::clone(&latest);
             cfg.login.key = Some(
                 web.finish_passkey_registration(&credential, &state)
-                    .map_err(|_| KEY)?,
+                    .map_err(|_| {
+                        key_error("Passkey registration verification failed. Try again on localhost.")
+                    })?,
             );
             save(&s, Arc::new(cfg)).await?;
             Ok(Json(json!({})).into_response())
         }
         "challenge" => {
+            let passkey = current.login.key.as_ref().ok_or_else(|| {
+                key_error(
+                    "No passkey is registered for this dashboard. Sign in with your password instead.",
+                )
+            })?;
             let (options, state) = web
-                .start_passkey_authentication(std::slice::from_ref(login.key.as_ref().ok_or(KEY)?))
-                .map_err(|_| KEY)?;
+                .start_passkey_authentication(std::slice::from_ref(passkey))
+                .map_err(|_| {
+                    key_error("Could not start passkey sign-in. Try again or use your password.")
+                })?;
             let challenge = random();
             let mut a = s.access.lock().unwrap();
             a.challenges.retain(|_, (until, _)| *until > now());
             if a.challenges.len() >= 32 {
-                return Err((Code::TOO_MANY_REQUESTS, "Try again in two minutes."));
+                return Err(fail(
+                    Code::TOO_MANY_REQUESTS,
+                    "Try again in two minutes.",
+                ));
             }
             a.challenges
                 .insert(challenge.clone(), (now() + 120000, state));
@@ -241,24 +337,41 @@ pub async fn handle(
                 .challenges
                 .remove(&input.challenge)
                 .filter(|(until, _)| *until > now())
-                .ok_or(KEY)?;
-            let credential = serde_json::from_value(input.credential).map_err(|_| KEY)?;
+                .ok_or_else(|| {
+                    key_error(
+                        "Passkey challenge expired. Click Sign in with passkey to try again.",
+                    )
+                })?;
+            let credential = serde_json::from_value(input.credential).map_err(|_| {
+                key_error("Invalid passkey response. Try signing in again.")
+            })?;
             let result = web
                 .finish_passkey_authentication(&credential, &state)
-                .map_err(|_| KEY)?;
-            let mut cfg = Config::clone(&current);
-            if cfg
+                .map_err(|_| {
+                    key_error("Passkey verification failed. Try again or sign in with your password.")
+                })?;
+            let _guard = s.edit.lock().await;
+            let mut cfg = Config::clone(&s.config.lock().unwrap());
+            let updated = cfg
                 .login
                 .key
                 .as_mut()
-                .ok_or(KEY)?
+                .ok_or_else(|| {
+                    key_error(
+                        "No passkey is registered for this dashboard. Sign in with your password instead.",
+                    )
+                })?
                 .update_credential(&result)
-                .ok_or(KEY)?
-            {
+                .ok_or_else(|| {
+                    key_error(
+                        "Passkey credential could not be updated. Try again or sign in with your password.",
+                    )
+                })?;
+            if updated {
                 save(&s, Arc::new(cfg)).await?;
             }
             Ok(session(&s, true))
         }
-        _ => Err(DENIED),
+        _ => Err(denied()),
     }
 }

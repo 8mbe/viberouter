@@ -71,15 +71,14 @@ fn append(entry: &Entry) -> io::Result<u64> {
 
 /// Stores one reading. The caller holds the edit lock.
 pub async fn record(s: &App, id: &str, reading: Reading) -> Result<(), Failure> {
-    let err = (Code::INTERNAL_SERVER_ERROR, "Could not save limits");
     let entry = Entry {
         id: id.into(),
         reading: reading.clone(),
     };
     let size = tokio::task::spawn_blocking(move || append(&entry))
         .await
-        .map_err(|_| err)?
-        .map_err(|_| err)?;
+        .map_err(|_| fail(Code::INTERNAL_SERVER_ERROR, "Could not save limits"))?
+        .map_err(|_| fail(Code::INTERNAL_SERVER_ERROR, "Could not save limits"))?;
     {
         let mut cfg = s.config.lock().unwrap();
         // Updates in place unless a dashboard response still holds the old snapshot.

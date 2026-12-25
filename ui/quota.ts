@@ -260,7 +260,7 @@ export function nearestQuotaLine(series: { label: string; points: Point[] }[], s
   width: number, height: number, x: number, y: number) {
   let nearest: (Point & { label: string }) | undefined
   let distance = 8
-  const scale = width / (end - start)
+  const scale = width / Math.max(1, end - start)
   for (const { label, points } of series) {
     for (let i = 0; i < points.length; i++) {
       const a = points[Math.max(0, i - 1)], b = points[i]
