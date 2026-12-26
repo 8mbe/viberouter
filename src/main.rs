@@ -897,7 +897,13 @@ async fn edit(
     }
     if e.action == "delete" {
         s.codex.lock().unwrap().remove(&e.id);
-        s.groups.lock().unwrap().remove(&e.id);
+        let removed = {
+            let mut groups = s.groups.lock().unwrap();
+            groups.remove(&e.id).map(|_| groups.clone())
+        };
+        if let Some(snapshot) = removed {
+            let _ = tokio::task::spawn_blocking(move || accounts::save_agy_groups(&snapshot)).await;
+        }
         s.touch();
     }
     if e.provider == "agy" {
@@ -1502,9 +1508,10 @@ async fn serve() {
             .expect("Protect existing keys before migrating configuration");
     }
     let journaled = history::replay(&mut config);
+    let agy_groups = accounts::load_agy_groups(&config);
     let app = App {
         launcher_token: routing::issue_token().expect("Create private launcher token"),
-        groups: Default::default(),
+        groups: Arc::new(Mutex::new(agy_groups)),
         agy_wake: Default::default(),
         catalog_wake: Default::default(),
         local_setup: env::var("VIBEROUTER_LOCAL_SETUP").as_deref() == Ok("1"),

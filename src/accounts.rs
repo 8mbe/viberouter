@@ -211,6 +211,8 @@ pub async fn receive(
     Ok(Code::NO_CONTENT)
 }
 
+const AGY_HISTORY_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
+
 #[derive(Deserialize, Serialize, Clone, PartialEq)]
 pub struct Group {
     name: String,
@@ -223,8 +225,56 @@ struct Bucket {
     reset_time: Option<String>,
     #[serde(default)]
     disabled: bool,
-    #[serde(skip_deserializing)]
+    #[serde(default)]
     history: VecDeque<(u64, f64)>,
+}
+
+fn agy_history_path() -> PathBuf {
+    home().join("agy-groups.json")
+}
+
+pub fn load_agy_groups(cfg: &Config) -> HashMap<String, Vec<Group>> {
+    let Ok(bytes) = fs::read(agy_history_path()) else {
+        return HashMap::new();
+    };
+    let Ok(mut saved) = serde_json::from_slice::<HashMap<String, Vec<Group>>>(&bytes) else {
+        return HashMap::new();
+    };
+    let time = now();
+    saved.retain(|id, groups| {
+        if !cfg
+            .connections
+            .iter()
+            .any(|c| c.id == *id && c.provider == "agy")
+        {
+            return false;
+        }
+        for group in groups {
+            for bucket in &mut group.buckets {
+                while bucket
+                    .history
+                    .front()
+                    .is_some_and(|(t, _)| *t + AGY_HISTORY_WINDOW_MS < time)
+                {
+                    bucket.history.pop_front();
+                }
+            }
+        }
+        true
+    });
+    saved
+}
+
+pub fn save_agy_groups(groups: &HashMap<String, Vec<Group>>) {
+    let Ok(bytes) = serde_json::to_vec(groups) else {
+        return;
+    };
+    let dir = home();
+    if let Ok(mut temp) = tempfile::NamedTempFile::new_in(&dir) {
+        if temp.write_all(&bytes).is_ok() {
+            let _ = temp.persist(agy_history_path());
+        }
+    }
 }
 pub async fn antigravity(s: App) {
     loop {
@@ -289,34 +339,45 @@ pub async fn antigravity(s: App) {
                     "Monitoring"
                 },
             );
-            let mut saved = s.groups.lock().unwrap();
-            let old = saved.entry(id.clone()).or_default();
-            let time = now();
-            for group in &mut groups {
-                let prev = old.iter().find(|g| g.name == group.name);
-                for bucket in &mut group.buckets {
-                    if bucket.disabled {
-                        continue;
-                    }
-                    if let Some(value) = bucket.remaining_fraction {
-                        if let Some(prior) =
-                            prev.and_then(|g| g.buckets.iter().find(|b| b.window == bucket.window))
-                        {
-                            bucket.history.clone_from(&prior.history);
+            if groups.is_empty() {
+                continue;
+            }
+            let snapshot = {
+                let mut saved = s.groups.lock().unwrap();
+                let old = saved.entry(id.clone()).or_default();
+                let time = now();
+                for group in &mut groups {
+                    let prev = old.iter().find(|g| g.name == group.name);
+                    for bucket in &mut group.buckets {
+                        if bucket.disabled {
+                            continue;
                         }
-                        bucket.history.push_back((time, value));
-                        while bucket
-                            .history
-                            .front()
-                            .is_some_and(|(t, _)| *t + 604800000 < time)
-                        {
-                            bucket.history.pop_front();
+                        if let Some(value) = bucket.remaining_fraction {
+                            if let Some(prior) = prev
+                                .and_then(|g| g.buckets.iter().find(|b| b.window == bucket.window))
+                            {
+                                bucket.history.clone_from(&prior.history);
+                            }
+                            bucket.history.push_back((time, value));
+                            while bucket
+                                .history
+                                .front()
+                                .is_some_and(|(t, _)| *t + AGY_HISTORY_WINDOW_MS < time)
+                            {
+                                bucket.history.pop_front();
+                            }
                         }
                     }
                 }
-            }
-            if *old != groups {
-                *old = groups;
+                if *old != groups {
+                    *old = groups;
+                    Some(saved.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(snapshot) = snapshot {
+                let _ = tokio::task::spawn_blocking(move || save_agy_groups(&snapshot)).await;
                 s.touch();
             }
         }
