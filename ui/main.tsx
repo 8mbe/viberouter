@@ -1381,7 +1381,7 @@ function App() {
                                         left={bucket.disabled || bucket.remaining_fraction == null ? undefined : Math.round(bucket.remaining_fraction * 100)}
                                         reset={bucket.reset_time ? Date.parse(bucket.reset_time) : undefined}
                                       />
-                                      {detail && <BucketGraph bucket={bucket} />}
+                                      <BucketGraph bucket={bucket} />
                                     </div>
                                   ))}
                                 </section>
