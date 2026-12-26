@@ -1,7 +1,12 @@
 const root=await Bun.$`mktemp -d`.text().then(s=>s.trim())
 const port=18764
 const server=Bun.serve({port:0,hostname:"127.0.0.1",fetch:()=>Response.json({data:[{id:"proxied"}]})})
-const child=Bun.spawn(["target/release/viberouter"],{env:{...process.env,VIBEROUTER_HOME:root,VIBEROUTER_PORT:String(port)},stderr:"inherit"})
+const pinned=Bun.serve({port:0,hostname:"127.0.0.1",fetch:req=>Response.json({
+ data:[{id:"pinned"}],
+ proxyAuth:req.headers.get("proxy-authorization"),
+})})
+const start=()=>Bun.spawn(["target/release/viberouter"],{env:{...process.env,VIBEROUTER_HOME:root,VIBEROUTER_PORT:String(port),VIBEROUTER_TOKEN:"settings-test"},stderr:"inherit"})
+let child=start()
 let cookie=""
 async function api(path:string,body?:object,status=200){
  const result=await fetch("http://localhost:"+port+"/api/"+path,{method:body?"POST":"GET",headers:{"X-VibeRouter":"dashboard","Content-Type":"application/json",cookie},body:body?JSON.stringify(body):undefined})
@@ -38,7 +43,54 @@ try{
  await api("models/"+id,undefined,502)
  await api("edit",{action:"proxy",id,label:"inherit"})
  await api("models/"+id)
+ await api("edit",{action:"save-proxy",label:"Pinned",url:`http://user-{sessionId}:pin-password@127.0.0.1:${pinned.port}`})
+ await api("edit",{action:"save-proxy",label:"Spare",url:`http://127.0.0.1:${server.port}`})
+ const proxyState=await api("state")
+ const [saved,spare]=proxyState.savedProxies
+ if(!saved || !spare || saved.id===spare.id)throw Error("Expected two named proxies")
+ if([JSON.stringify(proxyState),await Bun.file(root+"/config.json").text()].some(text=>text.includes("pin-password"))){
+  throw Error("Saved proxy credentials exposed")
+ }
+ await api("edit",{action:"save-proxy",id:saved.id,label:"Renamed proxy"})
+ await api("edit",{action:"add",provider:"openai",label:"Alternate",url:"http://127.0.0.1:1",proxy:saved.id})
+ const alternate=(await api("state")).connections.find((connection:{label:string})=>connection.label==="Alternate")
+ if((await api("models/"+alternate.id)).models[0].id!=="pinned")throw Error("Add did not assign the saved proxy")
+ await api("edit",{action:"update",id,label:"test",url:"http://127.0.0.1:1",proxy:saved.id})
+ await api("edit",{action:"delete-proxy",id:saved.id},409)
+ const relay=async(session?:string)=>{
+  const response=await fetch("http://localhost:"+port+"/v1/responses",{
+   method:"POST",body:"{}",headers:{"x-viberouter-token":"settings-test",...(session?{session_id:session}:{})},
+  })
+  if(!response.ok)throw Error("Proxy relay failed: "+await response.text())
+  const {proxyAuth}=await response.json()
+  return atob(proxyAuth.slice("Basic ".length))
+ }
+ if(await relay("session-one")!=="user-session-one:pin-password" || await relay("session-two")!=="user-session-two:pin-password" || await relay("session-one")!=="user-session-one:pin-password"){
+  throw Error("Session IDs were not substituted into the proxy credentials")
+ }
+ if(await relay()!==await relay())throw Error("Proxy session fallback changed between requests")
+ await api("edit",{action:"proxy",id:"global",label:saved.id})
+ await api("edit",{action:"proxy",id:"codex",label:"inherit"})
+ const launched=await launch()
+ if(!/^http:\/\/user-[a-f0-9]{32}:pin-password@127\.0\.0\.1:/.test(launched) || launched===await launch()){
+  throw Error("CLI launches did not receive distinct proxy session IDs")
+ }
+ child.kill()
+ await child.exited
+ child=start()
+ await Bun.sleep(350)
+ await api("auth",{action:"login",password})
+ const restarted=await api("state")
+ if(restarted.proxies[id]!==saved.id || restarted.savedProxies[0].label!=="Renamed proxy" || await relay("session-one")!=="user-session-one:pin-password"){
+  throw Error("Saved proxy settings did not survive restart")
+ }
+ await api("edit",{action:"proxy",id:"global",label:"direct"})
+ await api("edit",{action:"update",id,label:"test",url:"http://127.0.0.1:1",proxy:"direct"})
+ await api("models/"+id,undefined,502)
+ await api("edit",{action:"delete",id:alternate.id})
+ await api("edit",{action:"delete-proxy",id:saved.id})
+ if((await api("state")).savedProxies[0]?.id!==spare.id)throw Error("Removing a proxy affected another saved proxy")
  await api("auth",{action:"disable",password})
  if((await api("state")).password)throw Error("Disable failed")
- console.log("Dashboard access, passkey challenge, proxy inheritance, direct override and credential storage passed")
-}finally{child.kill();await child.exited;server.stop(true);await Bun.$`rm -r ${root}`}
+ console.log("Dashboard access, passkey challenge, proxy inheritance, saved proxies, session pinning and credential storage passed")
+}finally{child.kill();await child.exited;server.stop(true);pinned.stop(true);await Bun.$`rm -r ${root}`}

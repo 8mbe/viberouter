@@ -63,7 +63,9 @@ type Rule = {
 }
 type Priorities = Partial<Record<"codex" | "claude", boolean>>
 type Bucket = { window: string; remaining_fraction?: number; reset_time?: string; disabled: boolean; history: [number, number][] }
+type SavedProxy = { id: string; label: string; address: string }
 type Snapshot = {
+  savedProxies: SavedProxy[]
   proxies: Record<string, string>
   password: boolean
   passkey: boolean
@@ -187,12 +189,14 @@ function validateProxyUrl(raw: string): string {
   const trimmed = raw.trim()
   if (!trimmed) return "Enter a proxy URL."
   try {
-    const parsed = new URL(trimmed)
+    const parsed = new URL(trimmed.replaceAll("{sessionId}", "viberouter-session-placeholder"))
     if (!["http:", "https:", "socks5:", "socks5h:"].includes(parsed.protocol)) {
       return "Use http://, https://, socks5://, or socks5h://."
     }
-    if (!parsed.hostname) {
-      return "Include a hostname or IP address."
+    if (!parsed.hostname) return "Include a hostname or IP address."
+    if (parsed.protocol.startsWith("socks") && !parsed.port) return "Include a proxy port number."
+    if ((parsed.pathname && parsed.pathname !== "/") || parsed.search || parsed.hash) {
+      return "Remove any path, query, or fragment from the proxy URL."
     }
     return ""
   } catch {
@@ -534,6 +538,7 @@ type ModalPayload = Dialog & {
   favicon?: string
   api_key?: string
   remove_key?: boolean
+  proxy?: string
   short?: number
   hours?: number
   week?: number
@@ -1099,24 +1104,16 @@ function App() {
               ) : category === "T3 Code" ? (
                 <T3UsageSettings data={data} updated={updated} />
               ) : category === "Proxy" ? (
-                <section className="routing">
-                  <h2>Outbound proxy</h2>
-                  <p>Use HTTP, HTTPS, SOCKS5 or SOCKS5H. API requests use changes immediately. Relaunch CLI sessions to pick up proxy environment variables.</p>
-                  {[undefined, ...cliConnections, ...endpoints].map(c => (
-                    <React.Fragment key={c?.id ?? "global"}>
-                      {c === cliConnections[0] && c && <h2>Accounts</h2>}
-                      {c === endpoints[0] && c && <h2>API endpoints</h2>}
-                      <ProxyRow
-                        connection={c}
-                        data={data}
-                        save={async body => {
-                          await request("/api/edit", body, undefined, "save proxy settings")
-                          await refresh()
-                        }}
-                      />
-                    </React.Fragment>
-                  ))}
-                </section>
+                <ProxySettings
+                  data={data}
+                  accounts={cliConnections}
+                  endpoints={endpoints}
+                  save={async body => {
+                    await request("/api/edit", body, undefined, "save proxy settings")
+                    modelCache.clear()
+                    await refresh()
+                  }}
+                />
               ) : (
                 <RoutingSettings
                   endpoints={endpoints}
@@ -1721,6 +1718,8 @@ function App() {
         <DialogModal
           dialog={dialog}
           current={current}
+          proxies={data?.savedProxies ?? []}
+          currentProxy={dialog.id ? data?.proxies[dialog.id] : undefined}
           page={page}
           detail={detail}
           hasRules={!!data?.rules.some(rule => rule.endpoint === dialog.id)}
@@ -1738,6 +1737,8 @@ function App() {
 function DialogModal({
   dialog,
   current,
+  proxies,
+  currentProxy,
   page,
   detail,
   hasRules,
@@ -1749,6 +1750,8 @@ function DialogModal({
 }: {
   dialog: Dialog
   current?: Connection
+  proxies: SavedProxy[]
+  currentProxy?: string
   page: Page
   detail?: Provider
   hasRules: boolean
@@ -1772,6 +1775,7 @@ function DialogModal({
   const [label, setLabel] = useState(current?.label ?? "")
   const [url, setUrl] = useState(current?.url ?? "")
   const [favicon, setFavicon] = useState(current?.favicon ?? "")
+  const [proxy, setProxy] = useState(proxyMode(currentProxy, true))
   const [apiKey, setApiKey] = useState("")
   const [removeKey, setRemoveKey] = useState(false)
   const [shortStr, setShortStr] = useState(latestReading ? String(latestReading.short) : "")
@@ -1838,6 +1842,7 @@ function DialogModal({
         favicon: favicon.trim(),
         api_key: removeKey ? "" : apiKey,
         remove_key: removeKey,
+        proxy: proxy === "custom" ? undefined : proxy,
       } : {}),
     })
   }
@@ -2039,6 +2044,13 @@ function DialogModal({
                     {touched.url && urlCheck.error
                       ? <span className="field-error" id="dialog-url-err">{urlCheck.error}</span>
                       : urlCheck.preview && <span className="field-hint" id="dialog-url-hint">{urlCheck.preview}</span>}
+                  </div>
+
+                  <div className="field-group">
+                    <label className="field-header" htmlFor="dialog-proxy">Proxy</label>
+                    <select id="dialog-proxy" className="field-select" value={proxy} disabled={isBusy} onChange={e => setProxy(e.target.value)}>
+                      <ProxyOptions proxies={proxies} inherit custom={proxyMode(currentProxy, true) === "custom"} />
+                    </select>
                   </div>
 
                   <div className="field-group">
@@ -3027,10 +3039,128 @@ function Login({ data, passkey, onUpdated }: { data?: Snapshot; passkey: boolean
   )
 }
 
+function proxyMode(stored: string | undefined, inherit: boolean) {
+  if (!stored) return inherit ? "inherit" : "direct"
+  return stored === "direct" || stored.startsWith("saved:") ? stored : "custom"
+}
+
+function ProxyOptions({ proxies, inherit, custom }: { proxies: SavedProxy[]; inherit: boolean; custom: boolean }) {
+  return (
+    <>
+      {inherit && <option value="inherit">Use global</option>}
+      <option value="direct">Direct</option>
+      {proxies.map(proxy => <option key={proxy.id} value={proxy.id}>{proxy.label}</option>)}
+      {custom && <option value="custom">Custom proxy</option>}
+    </>
+  )
+}
+
+function ProxySettings({ data, accounts, endpoints, save }: {
+  data: Snapshot
+  accounts: Connection[]
+  endpoints: Connection[]
+  save: (body: object) => Promise<void>
+}) {
+  const [editing, setEditing] = useState<string>()
+  const [label, setLabel] = useState("")
+  const [url, setUrl] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const urlError = url.trim() || editing === "" ? validateProxyUrl(url) : ""
+
+  function start(proxy?: SavedProxy) {
+    setEditing(proxy?.id ?? "")
+    setLabel(proxy?.label ?? "")
+    setUrl("")
+    setError("")
+  }
+
+  async function submit(body: object) {
+    setBusy(true)
+    setError("")
+    try {
+      await save(body)
+      setEditing(undefined)
+      setUrl("")
+    } catch (e) {
+      setError(formatError(e, "save proxy settings"))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="routing">
+      <div className="routing-heading">
+        <h2>Saved proxies</h2>
+        <button type="button" className="btn" disabled={busy || editing !== undefined} onClick={() => start()}>
+          <Plus size={16} /> Add proxy
+        </button>
+      </div>
+      <p>Use HTTP, HTTPS, SOCKS5 or SOCKS5H. Put <code>{"{sessionId}"}</code> in the proxy URL to request a pinned session, for example <code>{"http://user-session-{sessionId}:password@host:8080"}</code>. API clients can send <code>X-Session-Id</code> to reuse a pin.</p>
+      {data.savedProxies.map(proxy => (
+        <div className="proxy-row" key={proxy.id}>
+          <div className="routing-heading">
+            <div className="card-id">
+              <b>{proxy.label}</b>
+              <p>{proxy.address}</p>
+            </div>
+            <div className="setting-actions">
+              <button type="button" className="btn" disabled={busy || editing !== undefined} aria-label={`Edit ${proxy.label}`} onClick={() => start(proxy)}>Edit</button>
+              <button type="button" className="btn" disabled={busy || editing !== undefined} aria-label={`Remove ${proxy.label}`} onClick={() => submit({ action: "delete-proxy", id: proxy.id })}>Remove</button>
+            </div>
+          </div>
+        </div>
+      ))}
+      {editing !== undefined && (
+        <form className="proxy-row" onSubmit={e => {
+          e.preventDefault()
+          if (!busy && label.trim() && !urlError) submit({ action: "save-proxy", id: editing, label, url })
+        }}>
+          <div className="field-group">
+            <label className="field-header" htmlFor="saved-proxy-name">Name</label>
+            <input id="saved-proxy-name" className="field-input" maxLength={80} autoFocus value={label} onChange={e => setLabel(e.target.value)} />
+          </div>
+          <div className="field-group">
+            <label className="field-header" htmlFor="saved-proxy-url">Proxy URL</label>
+            <input
+              id="saved-proxy-url"
+              className="field-input"
+              type="password"
+              autoComplete="new-password"
+              maxLength={2048}
+              placeholder={editing ? "Leave blank to keep the saved URL" : "http://user:password@host:8080"}
+              value={url}
+              aria-invalid={!!url.trim() && !!urlError || undefined}
+              aria-describedby={url.trim() && urlError ? "saved-proxy-url-error" : undefined}
+              onChange={e => setUrl(e.target.value)}
+            />
+            {url.trim() && urlError && <span className="field-error" id="saved-proxy-url-error">{urlError}</span>}
+          </div>
+          <div className="setting-actions">
+            <button type="submit" className="btn btn-primary" disabled={busy || !label.trim() || !!urlError}>{busy ? "Saving…" : "Save proxy"}</button>
+            <button type="button" className="btn" disabled={busy} onClick={() => { setEditing(undefined); setUrl(""); setError("") }}>Cancel</button>
+          </div>
+        </form>
+      )}
+      {error && <div className="alert-error" role="alert">{error}</div>}
+      <h2>Proxy assignments</h2>
+      <p>API requests use changes immediately. Relaunch CLI sessions to apply proxy changes.</p>
+      <ProxyRow data={data} save={save} />
+      {([["Accounts", accounts], ["API endpoints", endpoints]] as const).map(([title, connections]) => connections.length > 0 && (
+        <React.Fragment key={title}>
+          <h2>{title}</h2>
+          {connections.map(connection => <ProxyRow key={connection.id} connection={connection} data={data} save={save} />)}
+        </React.Fragment>
+      ))}
+    </section>
+  )
+}
+
 function ProxyRow({ connection, data, save }: { connection?: Connection; data: Snapshot; save: (body: object) => Promise<void> }) {
   const id = connection?.id ?? "global"
   const stored = data.proxies[id]
-  const mode = !stored ? (connection ? "inherit" : "direct") : stored === "direct" ? "direct" : "custom"
+  const mode = proxyMode(stored, !!connection)
   const [editing, setEditing] = useState(false)
   const [url, setUrl] = useState("")
   const [touched, setTouched] = useState(false)
@@ -3064,7 +3194,7 @@ function ProxyRow({ connection, data, save }: { connection?: Connection; data: S
   }
 
   function startEdit() {
-    setUrl(mode === "custom" && stored ? stored : "")
+    setUrl("")
     setTouched(false)
     setError("")
     setEditing(true)
@@ -3085,9 +3215,7 @@ function ProxyRow({ connection, data, save }: { connection?: Connection; data: S
           value={editing ? "custom" : mode}
           onChange={e => e.target.value === "custom" ? startEdit() : apply(e.target.value)}
         >
-          {connection && <option value="inherit">Use global</option>}
-          <option value="direct">Direct</option>
-          <option value="custom">Custom proxy</option>
+          <ProxyOptions proxies={data.savedProxies} inherit={!!connection} custom />
         </select>
       </div>
 
@@ -3105,8 +3233,8 @@ function ProxyRow({ connection, data, save }: { connection?: Connection; data: S
             <input
               aria-label="Proxy URL"
               className="field-input"
-              type="text"
-              autoComplete="off"
+              type="password"
+              autoComplete="new-password"
               autoFocus
               placeholder="http://user:password@host:port"
               value={url}

@@ -510,6 +510,7 @@ mod tests {
         Config {
             login: Default::default(),
             proxies: Default::default(),
+            saved_proxies: vec![],
             priorities: Default::default(),
             rules: vec![],
             disabled_models: Default::default(),

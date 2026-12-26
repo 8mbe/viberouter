@@ -76,6 +76,8 @@ struct Config {
     #[serde(default)]
     proxies: HashMap<String, String>,
     #[serde(default)]
+    saved_proxies: Vec<proxy::SavedProxy>,
+    #[serde(default)]
     priorities: HashMap<String, bool>,
     #[serde(default)]
     rules: Vec<routing::Rule>,
@@ -96,6 +98,7 @@ fn load() -> Config {
     Config {
         login: Default::default(),
         proxies: Default::default(),
+        saved_proxies: vec![],
         priorities: Default::default(),
         rules: vec![],
         disabled_models: Default::default(),
@@ -278,6 +281,7 @@ struct ConnectionView<'a> {
 #[serde(rename_all = "camelCase")]
 struct Snapshot<'a> {
     proxies: &'a HashMap<String, String>,
+    saved_proxies: &'a [proxy::SavedProxy],
     password: bool,
     passkey: bool,
     priorities: &'a HashMap<String, bool>,
@@ -391,6 +395,7 @@ async fn status(State(s): State<App>, h: HeaderMap) -> Result<Response, Failure>
     let account_groups = s.groups.lock().unwrap().clone();
     let snapshot = Snapshot {
         proxies: &config.proxies,
+        saved_proxies: &config.saved_proxies,
         password: config.login.enabled(),
         passkey: config.login.key.is_some(),
         priorities: &config.priorities,
@@ -430,6 +435,7 @@ struct Edit {
     favicon: String,
     api_key: String,
     remove_key: bool,
+    proxy: Option<String>,
     model: String,
     disabled: Option<bool>,
     short: f64,
@@ -642,6 +648,10 @@ async fn edit(
     let list = &mut cfg.connections;
     if e.action == "proxy" {
         proxy::change(&mut cfg, &e)?;
+    } else if e.action == "save-proxy" {
+        proxy::save(&mut cfg, &e)?;
+    } else if e.action == "delete-proxy" {
+        proxy::delete(&mut cfg, &e.id)?;
     } else if e.action == "priorities" {
         let priorities = e.priorities.ok_or_else(|| {
             fail(
@@ -708,7 +718,7 @@ async fn edit(
             cfg.api_keys.insert(id.clone(), key.into());
         }
         list.push(Connection {
-            id,
+            id: id.clone(),
             provider: p.into(),
             label: label.into(),
             active,
@@ -716,6 +726,9 @@ async fn edit(
             favicon,
             readings: vec![],
         });
+        if let Some(selection) = e.proxy.as_deref().filter(|_| !CLIS.contains(&p)) {
+            proxy::assign(&mut cfg, &id, selection)?;
+        }
     } else {
         let i = list.iter().position(|a| a.id == e.id).ok_or_else(|| {
             fail(
@@ -793,6 +806,9 @@ async fn edit(
                 list[i].label = label.into();
                 list[i].url = url;
                 list[i].favicon = favicon;
+                if let Some(selection) = &e.proxy {
+                    proxy::assign(&mut cfg, &e.id, selection)?;
+                }
             }
             "model-availability" => {
                 let disabled = e.disabled.ok_or_else(|| {
@@ -916,9 +932,15 @@ async fn edit(
             })?;
     }
     let refresh_catalogs = (!cfg.priorities.is_empty() || !cfg.api_keys.is_empty())
-        && matches!(e.action.as_str(), "priorities" | "add" | "update" | "proxy");
+        && matches!(
+            e.action.as_str(),
+            "priorities" | "add" | "update" | "proxy" | "save-proxy"
+        );
     save(&s, Arc::new(cfg)).await?;
-    if matches!(e.action.as_str(), "delete" | "proxy") {
+    if matches!(
+        e.action.as_str(),
+        "delete" | "proxy" | "save-proxy" | "delete-proxy" | "update"
+    ) {
         s.clients.lock().unwrap().clear();
     }
     if refresh_catalogs {
@@ -1131,7 +1153,7 @@ async fn codex_catalog(
     allow_cached: bool,
 ) -> Result<reqwest::Response, Failure> {
     let start = Instant::now();
-    let client = proxy::client(s, cfg, "global")?;
+    let client = proxy::client_for_request(s, cfg, "global", Some(headers))?;
     let mut url = reqwest::Url::parse(&format!("{CODEX_SUBSCRIPTION_BASE}/models")).unwrap();
     url.set_query(query);
     let mut upstream = client.get(url).timeout(std::time::Duration::from_secs(15));
@@ -1450,7 +1472,7 @@ async fn forward(
         proxy,
         subscription,
     } = target;
-    let client = proxy::client(s, cfg, proxy)?;
+    let client = proxy::client_for_request(s, cfg, proxy, Some(req.headers()))?;
     let path = req.uri().path();
     let claude_client = path.starts_with("/claude/");
     let messages = is_messages(path);
