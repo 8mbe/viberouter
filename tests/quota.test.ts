@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { combinedTimeline, evenPaceLeft, hasQuota, hour, nearestQuotaLine, paceTimeline, quotaAt } from "../ui/quota"
+import { bucketForecast, combinedTimeline, evenPaceLeft, hasQuota, hour, nearestQuotaLine, paceTimeline, quotaAt } from "../ui/quota"
 
 const now = Date.UTC(2026, 11, 26)
 
@@ -120,4 +120,42 @@ test("waiting at zero five-hour quota does not decay the projected burn rate", (
   const nextEmpty = result.forecast.find(p => p.time > shortReset && p.left === 0)
   expect(nextEmpty).toBeDefined()
   expect(nextEmpty!.time - shortReset).toBeLessThan(90 * min)
+})
+
+test("bucketForecast projects usage drops, exhaustion, and stays empty without a drop", () => {
+  const min = 60000
+  const reset = now + 4 * hour
+  // Single sample or flat history produces no forecast line
+  expect(bucketForecast([[now, 0.9]], "5h", reset)).toEqual([])
+  expect(bucketForecast([[now - 10 * min, 0.9], [now, 0.9]], "5h", reset)).toEqual([])
+  // Exhausted bucket stays flat at 0% until reset
+  expect(bucketForecast([[now, 0]], "weekly", reset)).toEqual([
+    { time: now, left: 0 },
+    { time: reset, left: 0 },
+  ])
+  // Rapid drop projects hitting 0% before reset and staying at 0%
+  const depleted = bucketForecast([
+    [now - 10 * min, 1.0],
+    [now - 5 * min, 0.9],
+    [now, 0.8],
+  ], "5h", reset)
+  expect(depleted.length).toBe(3)
+  expect(depleted[0]).toEqual({ time: now, left: 80 })
+  expect(depleted[1].left).toBe(0)
+  expect(depleted[1].time).toBeGreaterThan(now)
+  expect(depleted[1].time).toBeLessThan(reset)
+  expect(depleted[2]).toEqual({ time: reset, left: 0 })
+  // Slow drop lasts past reset and ends above 0%
+  const weekReset = now + 72 * hour
+  const lasting = bucketForecast([
+    [now - 60 * min, 0.9],
+    [now, 0.89],
+  ], "weekly", weekReset)
+  expect(lasting.length).toBe(2)
+  expect(lasting[0]).toEqual({ time: now, left: 89 })
+  expect(lasting[1].time).toBe(weekReset)
+  expect(lasting[1].left).toBeGreaterThan(0)
+  // Unknown window or past reset returns empty
+  expect(bucketForecast([[now - 5 * min, 1], [now, 0.8]], "unknown", reset)).toEqual([])
+  expect(bucketForecast([[now - 5 * min, 1], [now, 0.8]], "5h", now)).toEqual([])
 })

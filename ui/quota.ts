@@ -280,6 +280,49 @@ export function nearestQuotaLine(series: { label: string; points: Point[] }[], s
   return nearest
 }
 
+export function bucketForecast(samples: [number, number][], window: string, reset: number): Point[] {
+  const duration = window === "5h" ? shortWindow : window === "weekly" ? weekWindow : undefined
+  const last = samples.at(-1)
+  if (!duration || !last || !Number.isFinite(reset) || reset <= last[0]) return []
+  const lastLeft = Math.min(100, Math.max(0, last[1] * 100))
+  if (lastLeft <= 0) return [{ time: last[0], left: 0 }, { time: reset, left: 0 }]
+
+  let start = samples.length - 1
+  while (start > 0) {
+    const before = samples[start - 1], after = samples[start]
+    if (after[0] <= before[0] || before[0] < reset - duration || after[1] > before[1] + 0.01) break
+    start--
+  }
+
+  const startLeft = Math.min(100, Math.max(0, samples[start][1] * 100))
+  const totalDrop = startLeft - lastLeft
+  if (totalDrop <= 0 || last[0] <= samples[start][0]) return []
+
+  const readings: Reading[] = samples.slice(start).map(([t, value]) => ({
+    time: t,
+    short: Math.round(Math.min(100, Math.max(0, value * 100))),
+    week: Math.round(Math.min(100, Math.max(0, value * 100))),
+    short_reset: reset,
+    week_reset: reset,
+  }))
+  const estimate = estimateUsage(readings, window === "5h" ? "short" : "week", duration)
+  const rate = estimate.crossings ? estimate.rate : totalDrop / (last[0] - samples[start][0])
+  if (rate <= 0) return [{ time: last[0], left: lastLeft }, { time: reset, left: lastLeft }]
+
+  const untilEmpty = lastLeft / rate
+  if (last[0] + untilEmpty < reset) {
+    return [
+      { time: last[0], left: lastLeft },
+      { time: last[0] + untilEmpty, left: 0 },
+      { time: reset, left: 0 },
+    ]
+  }
+  return [
+    { time: last[0], left: lastLeft },
+    { time: reset, left: Math.max(0, lastLeft - (reset - last[0]) * rate) },
+  ]
+}
+
 export function hasQuota(provider: string, readings: Reading[], status: string | undefined, now: number) {
   if (status === "Signed out" || status === "API key · no plan limits" || status === "Sign-in failed") return false
   const last = readings.at(-1)

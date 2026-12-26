@@ -26,7 +26,7 @@ import codex from "@lobehub/icons-static-svg/icons/codex-color.svg"
 import agy from "@lobehub/icons-static-svg/icons/antigravity-color.svg"
 import openai from "@lobehub/icons-static-svg/icons/openai.svg"
 import anthropic from "@lobehub/icons-static-svg/icons/anthropic.svg"
-import { combinedTimeline, evenPaceLeft, hasQuota, hour, nearestQuotaLine, paceTimeline, quotaAt, type Reading } from "./quota"
+import { bucketForecast, combinedTimeline, evenPaceLeft, hasQuota, hour, nearestQuotaLine, paceTimeline, quotaAt, type Reading } from "./quota"
 import "./main.css"
 
 const brands = { claude, codex, agy, openai, anthropic }
@@ -500,6 +500,8 @@ function BucketGraph({ bucket }: { bucket: Bucket }) {
   const span = Math.max(1, end - start)
   const x = (t: number) => 100 * (t - start) / span
   const line = samples.map(([t, value], i) => (i ? "L" : "M") + x(t) + " " + (100 - value * 100)).join(" ")
+  const forecast = bucketForecast(samples, bucket.window, reset)
+  const forecastLine = forecast.map(({ time, left }, i) => (i ? "L" : "M") + x(time) + " " + (100 - left)).join(" ")
   const duration = bucket.window === "5h" ? 5 * hour : 168 * hour
   return <>
     <div className="plot bucket-plot" role="img" aria-label={bucket.window + " quota history, " + Math.round(last[1] * 100) + "% left"}>
@@ -507,6 +509,7 @@ function BucketGraph({ bucket }: { bucket: Bucket }) {
       <svg className="quota-series" viewBox="0 0 100 100" preserveAspectRatio="none">
         {target != null && <path className="pace-line" d={`M${x(reset - duration)} 0 L100 100`} strokeDasharray="2 4"><title>Even pace</title></path>}
         <path d={line}><title>Used</title></path>
+        {forecastLine && <path d={forecastLine} strokeDasharray="5 4"><title>Projected</title></path>}
       </svg>
       <div className="reading-dot" title={when(last[0])} style={{ left: x(last[0]) + "%", top: 100 - last[1] * 100 + "%" }} />
     </div>
