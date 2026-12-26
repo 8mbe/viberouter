@@ -252,7 +252,9 @@ pub async fn refresh_catalogs(s: App) {
 }
 
 fn catalog_enabled(cfg: &Config, client: &str) -> bool {
-    cfg.priorities.contains_key(client) || cfg.priorities.values().any(|api| *api)
+    cfg.priorities.contains_key(client)
+        || cfg.priorities.values().any(|api| *api)
+        || !cfg.api_keys.is_empty()
 }
 
 fn catalog_ids(result: &Value) -> Vec<String> {

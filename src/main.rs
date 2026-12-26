@@ -887,7 +887,7 @@ async fn edit(
                 ),
             })?;
     }
-    let refresh_catalogs = !cfg.priorities.is_empty()
+    let refresh_catalogs = (!cfg.priorities.is_empty() || !cfg.api_keys.is_empty())
         && matches!(e.action.as_str(), "priorities" | "add" | "update" | "proxy");
     save(&s, Arc::new(cfg)).await?;
     if matches!(e.action.as_str(), "delete" | "proxy") {
@@ -989,19 +989,24 @@ fn codex_oauth(headers: &HeaderMap) -> bool {
 
 async fn relay_models(State(s): State<App>, req: Request) -> Result<Response, Failure> {
     let headers = req.headers();
+    let claude = req.uri().path().starts_with("/claude/");
+    let anthropic_client = claude || headers.contains_key("anthropic-version");
     if if s.token.is_empty() {
         !has_api_key(headers)
     } else {
         headers
             .get("x-viberouter-token")
             .is_none_or(|value| value.as_bytes() != s.token.as_bytes())
+            && !(claude && bearer_key(headers) == Some(s.token.as_str()))
     } {
         return Err(fail(Code::UNAUTHORIZED, "Supply the gateway credential"));
     }
-    let claude = req.uri().path().starts_with("/claude/");
-    let client = if claude { "claude" } else { "codex" };
+    let client = if anthropic_client { "claude" } else { "codex" };
     let cfg = s.config.lock().unwrap().clone();
-    let api = cfg.priorities.get(client) == Some(&true);
+    let has_saved_api = cfg.connections.iter().any(|c| {
+        matches!(c.provider.as_str(), "openai" | "anthropic") && cfg.api_keys.contains_key(&c.id)
+    });
+    let api = cfg.priorities.get(client).copied().unwrap_or(has_saved_api);
     if !claude && !api && codex_oauth(headers) {
         let client = proxy::client(&s, &cfg, "global")?;
         let mut url = reqwest::Url::parse(&format!("{CODEX_SUBSCRIPTION_BASE}/models")).unwrap();
@@ -1037,21 +1042,34 @@ async fn relay_models(State(s): State<App>, req: Request) -> Result<Response, Fa
             .body(Body::from_stream(response.bytes_stream()))
             .unwrap());
     }
-    let ids: std::collections::BTreeSet<_> = cfg
+    let mut discovered;
+    let catalog = if api
+        && !cfg
+            .rules
+            .iter()
+            .any(|rule| rule.catalog.is_some() && cfg.api_keys.contains_key(&rule.endpoint))
+    {
+        discovered = Config::clone(&cfg);
+        models::discover_missing(&s, &mut discovered).await;
+        &discovered
+    } else {
+        &cfg
+    };
+    let ids: std::collections::BTreeSet<_> = catalog
         .rules
         .iter()
-        .filter(|rule| api && cfg.api_keys.contains_key(&rule.endpoint))
+        .filter(|rule| api && catalog.api_keys.contains_key(&rule.endpoint))
         .filter_map(|rule| rule.catalog.as_ref())
         .flatten()
         .collect();
     let data: Vec<_> = ids.into_iter().map(|id| {
-        if claude {
+        if anthropic_client {
             json!({"id":id,"type":"model","display_name":id,"created_at":"1970-01-01T00:00:00Z"})
         } else {
             json!({"id":id,"object":"model","created":0,"owned_by":"viberouter"})
         }
     }).collect();
-    if claude {
+    if anthropic_client {
         Ok(Json(
             json!({"first_id":data.first().map(|m| &m["id"]),"last_id":data.last().map(|m| &m["id"]),"data":data,"has_more":false}),
         ).into_response())
@@ -1112,6 +1130,24 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
     let default_provider = if messages { "anthropic" } else { "openai" };
     let claude_login = messages && !session && claude_oauth(req.headers());
     let codex_login = response_path && !session && codex_oauth(req.headers());
+    let has_native_active = cfg
+        .connections
+        .iter()
+        .any(|c| c.provider == default_provider && c.active);
+    let has_saved_api = cfg.connections.iter().any(|c| {
+        matches!(c.provider.as_str(), "openai" | "anthropic") && cfg.api_keys.contains_key(&c.id)
+    });
+    let mode = match mode {
+        None if !session
+            && !claude_login
+            && !codex_login
+            && !has_native_active
+            && has_saved_api =>
+        {
+            Some(true)
+        }
+        other => other,
+    };
     if mode == Some(false) && !(claude_login || codex_login) {
         let message = if messages {
             "Sign in to Claude Code to use Subscription mode"
@@ -1226,7 +1262,12 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
                             && cfg.api_keys.contains_key(id)
                     })
             })
-            .ok_or_else(|| fail(Code::SERVICE_UNAVAILABLE, "Select an API endpoint"))?;
+            .ok_or_else(|| {
+                fail(
+                    Code::SERVICE_UNAVAILABLE,
+                    "Select an API endpoint, or add an API key and choose API routing in Settings",
+                )
+            })?;
         (
             endpoint.url.clone(),
             endpoint.label.clone(),

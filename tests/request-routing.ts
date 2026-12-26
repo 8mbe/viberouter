@@ -57,11 +57,20 @@ const anthropic=(model:string)=>({model,stream:true,max_tokens:20,messages:[{rol
 const responses=(model:string)=>({model,stream:true,input:[{type:"message",role:"user",content:[{type:"input_text",text:"Test"}]}],tools:[{type:"function",name:"inspect",parameters:{type:"object"}}]})
 try {
  await child.stdout.getReader().read()
- for(const [provider,label,id] of [["openai","Primary","primary"],["openai","Secondary","secondary"],["anthropic","Native","anthropic"]]){
+ for(const [provider,label,id] of [["openai","Primary","primary"],["openai","Secondary","secondary"]]){
   await edit({action:"add",provider,label,url:mock.url.origin+"/"+id+"/v1",api_key:id})
  }
- await edit({action:"priorities",priorities:{claude:true,codex:true}})
  const status=async()=>await (await fetch(host+"/api/state",{headers:admin})).json()
+ for(let n=0;n<100;n++){
+  if((await status()).rules.filter((r:any)=>r.catalog).length===2)break
+  await Bun.sleep(50)
+ }
+ const unsetModels=await (await fetch(host+"/v1/models",{headers:{...relay,"anthropic-version":"2023-06-01"}})).json()
+ check(unsetModels.has_more===false && unsetModels.data.map((m:any)=>m.id).join(",")==="alpha,beta","Anthropic /v1/models did not discover saved APIs with unset priorities")
+ const unsetMsg=await post("/claude/v1/messages",anthropic("alpha"))
+ check(unsetMsg.status===200 && (await unsetMsg.text()).includes("API text"),"Claude request failed with unset priorities")
+ await edit({action:"add",provider:"anthropic",label:"Native",url:mock.url.origin+"/anthropic/v1",api_key:"anthropic"})
+ await edit({action:"priorities",priorities:{claude:true,codex:true}})
  for(let n=0;n<100;n++){
   if((await status()).rules.filter((r:any)=>r.catalog).length===3)break
   await Bun.sleep(50)
@@ -70,7 +79,7 @@ try {
  check(models.data.map((m:any)=>m.id).join(",")==="alpha,beta,gamma","Missing models in gateway discovery")
  const fromChat=await (await post("/claude/v1/messages",anthropic("alpha"))).text()
  check(fromChat.includes("API text") && fromChat.includes("input_json_delta") && fromChat.includes("tool_use"),"Chat stream did not convert to Anthropic text and tools")
- check(seen[0]?.authorization==="Bearer primary" && seen[0]?.apiKey===null && seen[0]?.body.tools[0].function.name==="inspect","Wrong key or tools sent to primary provider")
+ check(seen.at(-1)?.authorization==="Bearer primary" && seen.at(-1)?.apiKey===null && seen.at(-1)?.body.tools[0].function.name==="inspect","Wrong key or tools sent to primary provider")
  const fromResponses=await (await post("/claude/v1/messages",anthropic("beta"))).text()
  check(fromResponses.includes("Responses text") && seen.at(-1)?.path==="/secondary/v1/responses" && seen.at(-1)?.authorization==="Bearer secondary","Did not find Responses model on secondary endpoint")
  const fromAnthropic=await (await post("/v1/responses",responses("gamma"))).text()
