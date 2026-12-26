@@ -1,4 +1,5 @@
 mod accounts;
+mod anthropic_responses;
 mod auth;
 mod cache;
 mod client_setup;
@@ -6,6 +7,7 @@ mod codex;
 mod credentials;
 mod history;
 mod models;
+mod openai_messages;
 mod proxy;
 mod routing;
 mod websocket;
@@ -972,6 +974,85 @@ fn claude_oauth(headers: &HeaderMap) -> bool {
         })
 }
 
+const CODEX_SUBSCRIPTION_BASE: &str = "https://chatgpt.com/backend-api/codex";
+
+fn codex_oauth(headers: &HeaderMap) -> bool {
+    bearer_key(headers).is_some() && headers.contains_key("chatgpt-account-id")
+}
+
+async fn relay_models(State(s): State<App>, req: Request) -> Result<Response, Failure> {
+    let headers = req.headers();
+    if if s.token.is_empty() {
+        !has_api_key(headers)
+    } else {
+        headers
+            .get("x-viberouter-token")
+            .is_none_or(|value| value.as_bytes() != s.token.as_bytes())
+    } {
+        return Err(fail(Code::UNAUTHORIZED, "Supply the gateway credential"));
+    }
+    let claude = req.uri().path().starts_with("/claude/");
+    let client = if claude { "claude" } else { "codex" };
+    let cfg = s.config.lock().unwrap().clone();
+    let api = cfg.priorities.get(client) == Some(&true);
+    if !claude && !api && codex_oauth(headers) {
+        let client = proxy::client(&s, &cfg, "global")?;
+        let mut url = reqwest::Url::parse(&format!("{CODEX_SUBSCRIPTION_BASE}/models")).unwrap();
+        url.set_query(req.uri().query());
+        let mut upstream = client.get(url);
+        for name in [
+            "authorization",
+            "chatgpt-account-id",
+            "originator",
+            "user-agent",
+            "if-none-match",
+        ] {
+            if let Some(value) = headers.get(name) {
+                upstream = upstream.header(name, value);
+            }
+        }
+        let response = upstream.send().await.map_err(|err| {
+            classify_reqwest_error(&err, "loading the Codex subscription catalog")
+        })?;
+        let mut result = Response::builder().status(response.status());
+        for name in [
+            "content-type",
+            "content-encoding",
+            "etag",
+            "x-models-etag",
+            "x-request-id",
+        ] {
+            if let Some(value) = response.headers().get(name) {
+                result = result.header(name, value);
+            }
+        }
+        return Ok(result
+            .body(Body::from_stream(response.bytes_stream()))
+            .unwrap());
+    }
+    let ids: std::collections::BTreeSet<_> = cfg
+        .rules
+        .iter()
+        .filter(|rule| api && cfg.api_keys.contains_key(&rule.endpoint))
+        .filter_map(|rule| rule.catalog.as_ref())
+        .flatten()
+        .collect();
+    let data: Vec<_> = ids.into_iter().map(|id| {
+        if claude {
+            json!({"id":id,"type":"model","display_name":id,"created_at":"1970-01-01T00:00:00Z"})
+        } else {
+            json!({"id":id,"object":"model","created":0,"owned_by":"viberouter"})
+        }
+    }).collect();
+    if claude {
+        Ok(Json(
+            json!({"first_id":data.first().map(|m| &m["id"]),"last_id":data.last().map(|m| &m["id"]),"data":data,"has_more":false}),
+        ).into_response())
+    } else {
+        Ok(Json(json!({"object":"list","data":data,"models":[]})).into_response())
+    }
+}
+
 async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> {
     let path = req.uri().path();
     let claude_client = path.starts_with("/claude/");
@@ -984,6 +1065,7 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
             req.headers()
                 .get("x-viberouter-endpoint")
                 .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
                 .ok_or_else(|| {
                     fail(
                         Code::BAD_REQUEST,
@@ -1012,48 +1094,140 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
         }
     }
     let start = Instant::now();
-    let provider = if claude_client || path == "/v1/messages" {
-        "anthropic"
-    } else {
-        "openai"
-    };
-    let (base, label, saved_key, client, subscription) = {
-        let cfg = s.config.lock().unwrap();
-        let endpoint = cfg.connections.iter().find(|c| {
-            c.provider == provider
-                && target.map_or(c.active, |id| {
-                    c.id == id
-                        && cfg.rules.iter().any(|rule| rule.endpoint == id)
-                        && cfg.api_keys.contains_key(id)
-                })
-        });
-        let api_first = cfg.priorities.get("claude") == Some(&true)
-            && endpoint.is_some_and(|endpoint| cfg.api_keys.contains_key(&endpoint.id));
-        if claude_client && !session && !api_first && claude_oauth(req.headers()) {
-            (
-                "https://api.anthropic.com".into(),
-                "Claude subscription".into(),
-                None,
-                proxy::client(&s, &cfg, "global")?,
-                true,
-            )
+    let cfg = s.config.lock().unwrap().clone();
+    let messages = claude_client || path == "/v1/messages" || path == "/v1/messages/count_tokens";
+    let chat = path == "/v1/chat/completions";
+    let response_path = path == "/v1/responses";
+    let client_name = if messages { "claude" } else { "codex" };
+    let mode = (!session)
+        .then(|| cfg.priorities.get(client_name).copied())
+        .flatten();
+    let default_provider = if messages { "anthropic" } else { "openai" };
+    let claude_login = messages && !session && claude_oauth(req.headers());
+    let codex_login = response_path && !session && codex_oauth(req.headers());
+    if mode == Some(false) && !(claude_login || codex_login) {
+        let message = if messages {
+            "Sign in to Claude Code to use Subscription mode"
         } else {
-            let endpoint = endpoint.ok_or_else(|| {
-                let message = if claude_client && !session {
-                    "Sign in to Claude Code with a Claude account or select an Anthropic-compatible API in VibeRouter"
-                } else {
-                    "Select an API endpoint"
-                };
-                fail(Code::SERVICE_UNAVAILABLE, message)
+            "Use the Responses endpoint with a signed-in Codex client for Subscription mode"
+        };
+        return Err(fail(Code::UNAUTHORIZED, message));
+    }
+    if mode == Some(true) && req.method() == axum::http::Method::GET {
+        return Err(fail(
+            Code::UPGRADE_REQUIRED,
+            "Use HTTP POST for per-request model routing",
+        ));
+    }
+
+    let mut req = req;
+    let mut payload = None;
+    let mut requested_model = None;
+    let mut reverse_bridge = None;
+    let (base, label, saved_key, client, subscription, provider) = if mode == Some(true) {
+        let (parts, body) = req.into_parts();
+        let data = axum::body::to_bytes(body, 32 * 1024 * 1024)
+            .await
+            .map_err(|_| {
+                fail(
+                    Code::PAYLOAD_TOO_LARGE,
+                    "Could not read the Claude request within 32 MiB",
+                )
             })?;
-            (
-                endpoint.url.clone(),
-                endpoint.label.clone(),
-                cfg.api_keys.get(&endpoint.id).cloned(),
-                proxy::client(&s, &cfg, &endpoint.id)?,
-                false,
-            )
+        let mut input: Value = serde_json::from_slice(&data)
+            .map_err(|_| fail(Code::BAD_REQUEST, "Expected a JSON model request"))?;
+        let model = input["model"]
+            .as_str()
+            .filter(|model| {
+                !model.is_empty()
+                    && model.len() <= 256
+                    && model.bytes().all(|b| b.is_ascii_graphic())
+            })
+            .ok_or_else(|| fail(Code::BAD_REQUEST, "Specify a valid model ID"))?
+            .to_owned();
+        let mut discovered;
+        let catalog = if routing::api_for_model(&cfg, &model, default_provider).is_none() {
+            discovered = Config::clone(&cfg);
+            models::discover_missing(&s, &mut discovered).await;
+            &discovered
+        } else {
+            &cfg
+        };
+        let (endpoint, upstream_model) = routing::api_for_model(catalog, &model, default_provider)
+            .ok_or_else(|| {
+                fail(Code::NOT_FOUND, format!(
+                    "No saved API offers {model}. Check the model ID and the endpoint catalogs in APIs."
+                ))
+            })?;
+        input["model"] = json!(upstream_model);
+        if messages && endpoint.provider == "openai" && parts.uri.path().ends_with("/count_tokens")
+        {
+            return Err(fail(
+                Code::NOT_FOUND,
+                "This API does not expose Anthropic token counting",
+            ));
         }
+        let body = match (messages, endpoint.provider.as_str()) {
+            (true, "openai") => {
+                requested_model = Some(model);
+                openai_messages::request(input)?
+            }
+            (false, "anthropic") => {
+                let (body, adapter) = anthropic_responses::request(input, chat, model)?;
+                reverse_bridge = Some(adapter);
+                body
+            }
+            _ => input,
+        };
+        payload = Some(body);
+        req = Request::from_parts(parts, Body::empty());
+        (
+            endpoint.url.clone(),
+            endpoint.label.clone(),
+            cfg.api_keys.get(&endpoint.id).cloned(),
+            proxy::client(&s, &cfg, &endpoint.id)?,
+            false,
+            endpoint.provider.clone(),
+        )
+    } else if claude_login {
+        (
+            "https://api.anthropic.com".into(),
+            "Claude subscription".into(),
+            None,
+            proxy::client(&s, &cfg, "global")?,
+            true,
+            "anthropic".into(),
+        )
+    } else if codex_login {
+        (
+            CODEX_SUBSCRIPTION_BASE.into(),
+            "ChatGPT subscription".into(),
+            None,
+            proxy::client(&s, &cfg, "global")?,
+            true,
+            "openai".into(),
+        )
+    } else {
+        let endpoint = cfg
+            .connections
+            .iter()
+            .find(|c| {
+                c.provider == default_provider
+                    && target.as_deref().map_or(c.active, |id| {
+                        c.id == id
+                            && cfg.rules.iter().any(|rule| rule.endpoint == id)
+                            && cfg.api_keys.contains_key(id)
+                    })
+            })
+            .ok_or_else(|| fail(Code::SERVICE_UNAVAILABLE, "Select an API endpoint"))?;
+        (
+            endpoint.url.clone(),
+            endpoint.label.clone(),
+            cfg.api_keys.get(&endpoint.id).cloned(),
+            proxy::client(&s, &cfg, &endpoint.id)?,
+            false,
+            endpoint.provider.clone(),
+        )
     };
     if claude_client
         && !subscription
@@ -1072,10 +1246,18 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
     let route = uri.path_and_query().unwrap().as_str();
     let route = route.strip_prefix("/claude").unwrap_or(route);
     let base = base.trim_end_matches('/');
-    let suffix = if base.ends_with("/v1") {
-        route.strip_prefix("/v1").unwrap_or(route)
+    let bridge = requested_model.is_some();
+    let upstream_path = if bridge {
+        "/v1/chat/completions"
+    } else if reverse_bridge.is_some() {
+        "/v1/messages"
     } else {
         route
+    };
+    let suffix = if base.ends_with("/v1") || (subscription && codex_login) {
+        upstream_path.strip_prefix("/v1").unwrap_or(upstream_path)
+    } else {
+        upstream_path
     };
     let url = format!("{base}{suffix}");
     let upgrade = req.method() == axum::http::Method::GET;
@@ -1098,33 +1280,115 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
         if (saved_key.is_some() && matches!(name, "authorization" | "x-api-key"))
             || (claude_client && !subscription && name == "authorization")
             || (subscription && name == "x-api-key")
+            || (bridge && name.starts_with("anthropic-"))
+            || (payload.is_some() && name == "content-encoding")
         {
             continue;
         }
         for value in req.headers().get_all(name) {
-            out = out.header(name, value)
+            if mode == Some(true) && name == "anthropic-beta" {
+                if let Ok(value) = value.to_str() {
+                    let beta = value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|item| !item.is_empty() && !item.starts_with("oauth-"))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    if !beta.is_empty() {
+                        out = out.header(name, beta);
+                    }
+                }
+            } else {
+                out = out.header(name, value);
+            }
         }
+    }
+    if reverse_bridge.is_some() {
+        out = out.header("anthropic-version", "2023-06-01");
     }
     if subscription {
-        if let Some(value) = req.headers().get(header::USER_AGENT) {
-            out = out.header(header::USER_AGENT, value);
+        for name in [
+            "user-agent",
+            "originator",
+            "chatgpt-account-id",
+            "openai-beta",
+            "x-codex-turn-state",
+            "x-codex-turn-metadata",
+            "session_id",
+            "thread_id",
+        ] {
+            if let Some(value) = req.headers().get(name) {
+                out = out.header(name, value);
+            }
         }
     }
-    if let Some(key) = saved_key {
+    if let Some(key) = &saved_key {
         out = if provider == "anthropic" {
             out.header("x-api-key", key)
         } else {
             out.bearer_auth(key)
         };
     }
-    let mut req = req;
     let downstream = upgrade.then(|| hyper::upgrade::on(&mut req));
-    if !upgrade {
+    let stream = payload
+        .as_ref()
+        .and_then(|body| body["stream"].as_bool())
+        .unwrap_or(false);
+    if let Some(payload) = &payload {
+        out = out
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(payload.to_string());
+    } else if !upgrade {
         out = out.body(reqwest::Body::wrap_stream(
             req.into_body().into_data_stream(),
         ));
     }
-    let response = out.send().await;
+    let mut response = out.send().await;
+    let mut responses = false;
+    let mut alternate_openai = None;
+    if mode == Some(true)
+        && provider == "openai"
+        && response.as_ref().is_ok_and(|r| {
+            matches!(
+                r.status(),
+                Code::NOT_FOUND | Code::METHOD_NOT_ALLOWED | Code::NOT_IMPLEMENTED
+            )
+        })
+    {
+        if let (Some(key), Some(input)) = (saved_key.as_ref(), payload.as_ref()) {
+            let alternative = if response_path {
+                let model = input["model"].as_str().unwrap_or_default().to_owned();
+                anthropic_responses::request(input.clone(), false, model)
+                    .ok()
+                    .and_then(|(body, adapter)| {
+                        let chat = openai_messages::request(body).ok()?;
+                        alternate_openai = Some(adapter);
+                        Some(("/v1/chat/completions", chat))
+                    })
+            } else {
+                responses = true;
+                if chat {
+                    let model = input["model"].as_str().unwrap_or_default().to_owned();
+                    alternate_openai = Some(anthropic_responses::Adapter::chat(model));
+                }
+                Some(("/v1/responses", openai_messages::responses_request(input)))
+            };
+            if let Some((path, body)) = alternative {
+                let suffix = if base.ends_with("/v1") {
+                    path.strip_prefix("/v1").unwrap_or(path)
+                } else {
+                    path
+                };
+                response = client
+                    .post(format!("{base}{suffix}"))
+                    .bearer_auth(key)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(body.to_string())
+                    .send()
+                    .await;
+            }
+        }
+    }
     let code = response
         .as_ref()
         .map(|r| r.status())
@@ -1134,7 +1398,11 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
         logs.truncate(199);
         logs.push_front(Log {
             time: now(),
-            provider,
+            provider: if provider == "openai" {
+                "openai"
+            } else {
+                "anthropic"
+            },
             label,
             path: path_for_log(route).into(),
             status: code.as_u16(),
@@ -1144,6 +1412,15 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
     s.touch();
     let response =
         response.map_err(|err| classify_reqwest_error(&err, "forwarding the request"))?;
+    if let Some(model) = requested_model {
+        return openai_messages::response(response, model, stream, responses).await;
+    }
+    if let Some(adapter) = reverse_bridge {
+        return adapter.response(response, stream).await;
+    }
+    if let Some(adapter) = alternate_openai {
+        return adapter.from_openai(response, stream, responses).await;
+    }
     if let Some(downstream) = downstream {
         if code == Code::SWITCHING_PROTOCOLS {
             return websocket::tunnel(downstream, response).await;
@@ -1281,8 +1558,11 @@ async fn serve() {
         .route("/api/claude-status", post(accounts::receive))
         .route("/claude/v1/messages", post(relay))
         .route("/claude/v1/messages/count_tokens", post(relay))
+        .route("/claude/v1/models", get(relay_models))
+        .route("/v1/models", get(relay_models))
         .route("/v1/chat/completions", post(relay))
         .route("/v1/messages", post(relay))
+        .route("/v1/messages/count_tokens", post(relay))
         .route("/v1/responses", post(relay).get(relay))
         .layer(axum::middleware::from_fn(
             move |req: Request, next: axum::middleware::Next| {

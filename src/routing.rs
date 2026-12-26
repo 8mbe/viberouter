@@ -58,6 +58,42 @@ fn catalog_match<'a>(ids: &'a [String], requested: &str, client: &str) -> Option
     best
 }
 
+pub fn api_for_model<'a>(
+    cfg: &'a Config,
+    requested: &str,
+    native: &str,
+) -> Option<(&'a Connection, &'a str)> {
+    let mut best = None;
+    for endpoint in &cfg.connections {
+        let family = match endpoint.provider.as_str() {
+            "openai" => "codex",
+            "anthropic" => "claude",
+            _ => continue,
+        };
+        if !cfg.api_keys.contains_key(&endpoint.id) {
+            continue;
+        }
+        let Some(id) = cfg
+            .rules
+            .iter()
+            .filter(|rule| rule.endpoint == endpoint.id)
+            .filter_map(|rule| rule.catalog.as_ref())
+            .find_map(|ids| catalog_match(ids, requested, family))
+        else {
+            continue;
+        };
+        let rank = (
+            id == requested,
+            endpoint.active,
+            endpoint.provider == native,
+        );
+        if best.as_ref().is_none_or(|(score, _, _)| rank > *score) {
+            best = Some((rank, endpoint, id));
+        }
+    }
+    best.map(|(_, endpoint, model)| (endpoint, model))
+}
+
 impl Rule {
     fn matches(&self, id: &str) -> bool {
         let name = normalized(id);

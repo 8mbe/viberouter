@@ -654,13 +654,13 @@ function App() {
     }
   }
 
-  async function applySetup(client: "codex" | "claude", claudeApiOnly: boolean) {
+  async function applySetup(client: "codex" | "claude", apiOnly: boolean) {
     const key = "setup:" + client
     setScopedPending(key, "Applying…")
     setSetupStatus(undefined)
     try {
       const result = await request("/api/client-setup", {
-        client, base_url: location.origin, claude_api_only: claudeApiOnly,
+        client, base_url: location.origin, [`${client}_api_only`]: apiOnly,
       }, undefined, `configure ${names[client]}`)
       const payload = await parseJson(result)
       const path = payload?.path ?? "config file"
@@ -2154,15 +2154,14 @@ function RoutingSettings({ endpoints, saved, rules, save, openAPIs }: {
   return (
     <section className="routing">
       <div className="routing-heading">
-        <h2>Source priority</h2>
+        <h2>Request routing</h2>
         <button type="button" className="btn" onClick={openAPIs}>Manage APIs</button>
       </div>
-      <p>Choose which source each client tries first for every model. Running sessions keep their current source.</p>
+      <p>Choose the source VibeRouter uses for each request.</p>
       <div className="directory-list">
         {clients.map(client => {
-          const family = client === "codex" ? "openai" : "anthropic"
-          const eligible = endpoints.filter(c => c.provider === family && c.hasKey)
-          const catalogs = rules.filter(r => r.client === client && r.catalog && eligible.some(c => c.id === r.endpoint))
+          const eligible = endpoints.filter(c => (c.provider === "openai" || c.provider === "anthropic") && c.hasKey)
+          const catalogs = rules.filter(r => r.catalog && eligible.some(c => c.id === r.endpoint))
           const models = new Set(catalogs.flatMap(r => r.catalog || []))
           const selected = (pendingPriorities ?? saved)[client]
           const state = statusByClient[client]
@@ -2189,7 +2188,7 @@ function RoutingSettings({ endpoints, saved, rules, save, openAPIs }: {
                         onClick={() => choose(client, first)}
                       >
                         {isSavingThis && <Spinner />}
-                        {first ? "API first" : "Subscription first"}
+                        {first ? "API" : "Subscription"}
                       </button>
                     )
                   })}
@@ -2197,15 +2196,15 @@ function RoutingSettings({ endpoints, saved, rules, save, openAPIs }: {
               </div>
               <p>
                 {selected === undefined
-                  ? "Using your existing launch settings."
+                  ? "Choose Subscription or API to apply this policy to requests through VibeRouter."
                   : selected
-                    ? "Use a matching API first. Fall back to the subscription when no API matches."
-                    : "Use the subscription until the available accounts run out of quota, then use a matching API."}
+                    ? "Search all saved OpenAI and Anthropic API catalogs for the requested model."
+                    : "Use the subscription for the account signed in to the client."}
               </p>
               <span className="connection-note">
                 {eligible.length
                   ? `${eligible.length} compatible ${eligible.length === 1 ? "endpoint" : "endpoints"} with saved keys${saved[client] !== undefined ? " · " + models.size + " model IDs indexed" : ""}`
-                  : `Save a key for an ${names[family]}-compatible endpoint in APIs.`}
+                  : "Save a key for an OpenAI-compatible or Anthropic-compatible endpoint in APIs."}
               </span>
               {state?.kind === "error" && (
                 <div className="alert-error inline-feedback" role="alert">{state.text}</div>
@@ -2364,10 +2363,7 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
   const [apiOnly, setApiOnly] = useState(false)
   const port = data.port
   const baseUrl = location.origin
-  const family = isCodex ? "openai" : "anthropic"
-  const key = isCodex ? "OPENAI_API_KEY" : "ANTHROPIC_API_KEY"
-  const endpoint = data.connections.find(c => c.active && c.provider === family)
-  const ready = !!endpoint
+  const ready = data.connections.some(c => c.hasKey && (c.provider === "openai" || c.provider === "anthropic"))
   const sshSnippet = `ssh -N -L 127.0.0.1:${port}:127.0.0.1:${port} user@server`
   const codexSnippet = [
     'model_provider = "viberouter"',
@@ -2376,12 +2372,13 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
     'name = "VibeRouter"',
     `base_url = "${baseUrl}/v1"`,
     'wire_api = "responses"',
-    'env_key = "OPENAI_API_KEY"',
-    "supports_websockets = true",
+    apiOnly ? 'env_key = "OPENAI_API_KEY"' : 'requires_openai_auth = true',
+    "supports_websockets = false",
     ...(data.relayTokenRequired ? ['env_http_headers = { "X-VibeRouter-Token" = "VIBEROUTER_TOKEN" }'] : []),
   ].join("\n")
   const claudeSnippet = JSON.stringify({ env: {
     ANTHROPIC_BASE_URL: `${baseUrl}/claude`,
+    CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: "1",
     ...(apiOnly ? { ANTHROPIC_AUTH_TOKEN: "viberouter-local" } : {}),
     ...(data.relayTokenRequired ? { ANTHROPIC_CUSTOM_HEADERS: "X-VibeRouter-Token: YOUR_VIBEROUTER_TOKEN" } : {}),
   } }, null, 2)
@@ -2406,24 +2403,20 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
         <div className="modal-body">
           {isCodex && !ready && (
             <p className="client-setup-notice warn" role="status">
-              No {names[family]}-compatible endpoint is active yet. Select one in APIs so routed requests can succeed.
+              Save an API endpoint and key if you plan to use API routing.
             </p>
           )}
           <p>Target URL: <code>{isCodex ? `${baseUrl}/v1` : `${baseUrl}/claude`}</code></p>
-          {isCodex ? (
-            <p>Set <code>{key}</code> to {endpoint?.hasKey ? "any nonempty value. VibeRouter uses the saved endpoint key." : "the endpoint's API key."}</p>
+          <label>
+            <input type="checkbox" checked={apiOnly} disabled={busy} onChange={e => setApiOnly(e.target.checked)} />
+            {" "}Use an API key without a {isCodex ? "ChatGPT" : "Claude"} account
+          </label>
+          {apiOnly ? (
+            <p>Save a key for an endpoint in APIs and select API in Settings.
+              {isCodex && <> Set <code>OPENAI_API_KEY</code> to <code>viberouter-local</code> for the Codex client.</>}
+            </p>
           ) : (
-            <>
-              <label>
-                <input type="checkbox" checked={apiOnly} disabled={busy} onChange={e => setApiOnly(e.target.checked)} />
-                {" "}Use an API key without a Claude account
-              </label>
-              {apiOnly ? (
-                <p>Select an Anthropic-compatible endpoint and save its key in APIs.</p>
-              ) : (
-                <p>Sign in to Claude Code to use your Claude subscription. To use a saved Anthropic-compatible API first, choose API first in Settings.</p>
-              )}
-            </>
+            <p>Sign in to {names[client]} for Subscription routing, or choose API in Settings to use saved endpoints.</p>
           )}
           {isCodex && data.relayTokenRequired && <p>Set <code>VIBEROUTER_TOKEN</code> to your server's relay token.</p>}
           {data.localSetup ? (

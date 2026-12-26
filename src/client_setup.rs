@@ -10,6 +10,8 @@ pub struct Setup {
     base_url: Option<String>,
     #[serde(default)]
     claude_api_only: bool,
+    #[serde(default)]
+    codex_api_only: bool,
 }
 
 pub async fn apply(
@@ -32,16 +34,19 @@ pub async fn apply(
     }
     let base = resolve_base_url(input.base_url.as_deref(), s.port)?;
     let _guard = s.edit.lock().await;
-    tokio::task::spawn_blocking(move || {
-        update(&input.client, &base, &s.token, input.claude_api_only)
-    })
-    .await
-    .map_err(|_| {
-        fail(
-            Code::INTERNAL_SERVER_ERROR,
-            "Could not update client config. Try again or use the manual setup instructions.",
-        )
-    })?
+    let api_only = if input.client == "codex" {
+        input.codex_api_only
+    } else {
+        input.claude_api_only
+    };
+    tokio::task::spawn_blocking(move || update(&input.client, &base, &s.token, api_only))
+        .await
+        .map_err(|_| {
+            fail(
+                Code::INTERNAL_SERVER_ERROR,
+                "Could not update client config. Try again or use the manual setup instructions.",
+            )
+        })?
 }
 
 fn resolve_base_url(requested: Option<&str>, port: u16) -> Result<String, Failure> {
@@ -89,12 +94,7 @@ fn fs_failure(action: &str, err: io::Error) -> Failure {
     }
 }
 
-fn update(
-    client: &str,
-    base: &str,
-    token: &str,
-    claude_api_only: bool,
-) -> Result<Json<Value>, Failure> {
+fn update(client: &str, base: &str, token: &str, api_only: bool) -> Result<Json<Value>, Failure> {
     let (env_name, dir, file) = if client == "codex" {
         ("CODEX_HOME", ".codex", "config.toml")
     } else {
@@ -125,9 +125,9 @@ fn update(
     };
     let old = original.as_ref().map(|(bytes, _)| bytes.as_str());
     let updated = if client == "codex" {
-        codex_config(old.unwrap_or(""), base, !token.is_empty())?
+        codex_config(old.unwrap_or(""), base, !token.is_empty(), api_only)?
     } else {
-        claude_config(old.unwrap_or("{}"), base, token, claude_api_only)?
+        claude_config(old.unwrap_or("{}"), base, token, api_only)?
     };
     let backup = if Some(updated.as_str()) != old {
         fs::create_dir_all(&folder)
@@ -173,7 +173,12 @@ fn invalid_config() -> Failure {
     )
 }
 
-fn codex_config(old: &str, base: &str, token_required: bool) -> Result<String, Failure> {
+fn codex_config(
+    old: &str,
+    base: &str,
+    token_required: bool,
+    api_only: bool,
+) -> Result<String, Failure> {
     let mut config = old.parse::<DocumentMut>().map_err(|_| invalid_config())?;
     let providers = config
         .entry("model_providers")
@@ -183,8 +188,12 @@ fn codex_config(old: &str, base: &str, token_required: bool) -> Result<String, F
     provider["name"] = value("VibeRouter");
     provider["base_url"] = value(format!("{base}/v1"));
     provider["wire_api"] = value("responses");
-    provider["env_key"] = value("OPENAI_API_KEY");
-    provider["supports_websockets"] = value(true);
+    if api_only {
+        provider["env_key"] = value("OPENAI_API_KEY");
+    } else {
+        provider["requires_openai_auth"] = value(true);
+    }
+    provider["supports_websockets"] = value(false);
     if token_required {
         let mut headers = Table::new();
         headers["X-VibeRouter-Token"] = value("VIBEROUTER_TOKEN");
@@ -204,6 +213,10 @@ fn claude_config(old: &str, base: &str, token: &str, api_only: bool) -> Result<S
         .as_object_mut()
         .ok_or_else(invalid_config)?;
     vars.insert("ANTHROPIC_BASE_URL".into(), json!(format!("{base}/claude")));
+    vars.insert(
+        "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY".into(),
+        json!("1"),
+    );
     if api_only {
         vars.insert("ANTHROPIC_AUTH_TOKEN".into(), json!("viberouter-local"));
     } else if vars.get("ANTHROPIC_AUTH_TOKEN").and_then(Value::as_str) == Some("viberouter-local") {

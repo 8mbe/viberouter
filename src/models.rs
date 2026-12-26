@@ -37,6 +37,14 @@ pub async fn list(
             proxy::client(&s, &config, &id)?,
         )
     };
+    fetch(endpoint, key, client).await
+}
+
+async fn fetch(
+    endpoint: Connection,
+    key: Option<String>,
+    client: reqwest::Client,
+) -> Result<Json<Value>, Failure> {
     let base = endpoint_url(&endpoint.url)?;
     let base_str = base.as_str().trim_end_matches('/');
     let url = format!(
@@ -183,7 +191,7 @@ pub async fn refresh_catalogs(s: App) {
                 "anthropic" => "claude",
                 _ => continue,
             };
-            if !snapshot.priorities.contains_key(client) || !snapshot.api_keys.contains_key(&c.id) {
+            if !catalog_enabled(&snapshot, client) || !snapshot.api_keys.contains_key(&c.id) {
                 continue;
             }
             let s = s.clone();
@@ -206,22 +214,10 @@ pub async fn refresh_catalogs(s: App) {
             let Ok(Json(result)) = response else {
                 continue;
             };
-            let ids: Vec<String> = result["models"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|m| m["id"].as_str())
-                .filter(|id| {
-                    !id.starts_with('-')
-                        && id.len() <= 256
-                        && id.bytes().all(|b| b.is_ascii_graphic())
-                })
-                .take(20000)
-                .map(str::to_owned)
-                .collect();
+            let ids = catalog_ids(&result);
             let _guard = s.edit.lock().await;
             let current = s.config.lock().unwrap().clone();
-            if !current.priorities.contains_key(client)
+            if !catalog_enabled(&current, client)
                 || current.api_keys.get(&id) != saved_key.as_ref()
                 || !current
                     .connections
@@ -252,5 +248,58 @@ pub async fn refresh_catalogs(s: App) {
             }
         }
         tokio::select! {_=tokio::time::sleep(Duration::from_secs(900))=>{},_=s.catalog_wake.notified()=>{}}
+    }
+}
+
+fn catalog_enabled(cfg: &Config, client: &str) -> bool {
+    cfg.priorities.contains_key(client) || cfg.priorities.values().any(|api| *api)
+}
+
+fn catalog_ids(result: &Value) -> Vec<String> {
+    result["models"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["id"].as_str())
+        .filter(|id| {
+            !id.starts_with('-') && id.len() <= 256 && id.bytes().all(|b| b.is_ascii_graphic())
+        })
+        .take(20000)
+        .map(str::to_owned)
+        .collect()
+}
+
+pub async fn discover_missing(s: &App, cfg: &mut Config) {
+    let mut lookups = tokio::task::JoinSet::new();
+    for endpoint in &cfg.connections {
+        let client_name = match endpoint.provider.as_str() {
+            "anthropic" => "claude",
+            "openai" => "codex",
+            _ => continue,
+        };
+        let Some(key) = cfg.api_keys.get(&endpoint.id).cloned() else {
+            continue;
+        };
+        if cfg
+            .rules
+            .iter()
+            .any(|rule| rule.endpoint == endpoint.id && rule.catalog.is_some())
+        {
+            continue;
+        }
+        let Ok(client) = proxy::client(s, cfg, &endpoint.id) else {
+            continue;
+        };
+        let endpoint = endpoint.clone();
+        lookups.spawn(async move {
+            let id = endpoint.id.clone();
+            let Json(data) = fetch(endpoint, Some(key), client).await.ok()?;
+            Some(routing::catalog(client_name, id, catalog_ids(&data)))
+        });
+    }
+    while let Some(result) = lookups.join_next().await {
+        if let Ok(Some(rule)) = result {
+            cfg.rules.push(rule);
+        }
     }
 }

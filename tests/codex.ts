@@ -5,7 +5,6 @@ let seen=false
 let claudeSeen=false
 let allowSockets = true
 let socketRequests = 0
-let refused = 0
 const reply = (id: string) => {
  const item={type:"message",id:"msg_1",role:"assistant",content:[{type:"output_text",text:"relay-ok"}]}
  return [{type:"response.created",response:{id}},{type:"response.output_item.done",item},{type:"response.completed",response:{id,status:"completed",output:[item]}}]
@@ -21,7 +20,7 @@ const server=Bun.serve({hostname:"127.0.0.1",port:0,websocket: {
  if(req.headers.get("upgrade")==="websocket"){
   if(new URL(req.url).pathname!=="/v1/responses"||req.headers.get("authorization")!=="Bearer test-upstream"||
      ["x-viberouter-token","x-viberouter-session","x-viberouter-endpoint"].some(key=>req.headers.has(key))) return new Response(null,{status:403})
-  if(!allowSockets){refused++;return new Response(null,{status:405})}
+  if(!allowSockets)return new Response(null,{status:405})
   if(server.upgrade(req)) return
   return new Response(null,{status:400})
  }
@@ -84,7 +83,7 @@ try{
  console.log("Codex WebSocket relay passed")
  allowSockets = false
  await Bun.write(root+"/config.toml",'approval_policy = "never"\n')
- const setup=await fetch(host+"client-setup",{headers,method:"POST",body:JSON.stringify({client:"codex"})})
+ const setup=await fetch(host+"client-setup",{headers,method:"POST",body:JSON.stringify({client:"codex",codex_api_only:true})})
  if(!setup.ok)throw Error(await setup.text())
  const {path,backup}=await setup.json()
  if((await Bun.file(path).text()).includes("X-VibeRouter-Token") !== tokenRequired)throw Error("Client token config")
@@ -92,8 +91,8 @@ try{
  seen=false
  const direct=Bun.spawn(["timeout","18","codex","exec","--skip-git-repo-check","--ephemeral","-m","gpt-5.4","Say hello"],{env,cwd:root,stdout:"pipe",stderr:"pipe"})
  const [directCode,directOut,directErr]=await Promise.all([direct.exited,new Response(direct.stdout).text(),new Response(direct.stderr).text()])
- if(directCode || !refused || !seen || !directOut.includes("relay-ok"))throw Error(directErr.slice(-900)+directOut.slice(-100))
- console.log("HTTP fallback passed")
+ if(directCode || !seen || !directOut.includes("relay-ok"))throw Error(directErr.slice(-900)+directOut.slice(-100))
+ console.log("Configured Codex uses HTTP for per-request routing")
  allowSockets = true
  const wsUrl = "ws://127.0.0.1:18732/v1/responses"
  const denied = await fetch(host.replace("/api/", "/v1/responses"))
@@ -126,6 +125,7 @@ try{
   if(!endpoint.ok)throw Error(await endpoint.text())
   const priority=await fetch(host+"edit",{headers,method:"POST",body:JSON.stringify({action:"priorities",priorities:{claude:true}})})
   if(!priority.ok)throw Error(await priority.text())
+  for(let i=0;i<80 && !(await state()).rules.some((r:any)=>r.catalog?.includes("claude-sonnet-4-6"));i++)await Bun.sleep(100)
   await Bun.write(root+"/claude/settings.json",JSON.stringify({env:{DISABLE_TELEMETRY:"1"}}))
   const baseUrl="http://localhost:18732"
   const setup=await fetch(host+"client-setup",{headers,method:"POST",body:JSON.stringify({client:"claude",base_url:baseUrl})})

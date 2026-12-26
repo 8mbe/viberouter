@@ -47,18 +47,16 @@ Run `bun tests/codex.ts` and `bun tests/codex.ts --no-token` with Codex installe
 
 When VibeRouter runs on your computer, start it with `VIBEROUTER_LOCAL_SETUP=1`. Open Set up proxy and click Apply to write the current dashboard URL into your user-level client config. VibeRouter saves a backup beside the file. Reopen the client to load the settings. To undo the change, restore the backup or remove the added settings.
 
-On a server, leave local setup off and use Setup instructions in Providers. The instructions show an SSH tunnel and the config to apply on your computer. Set the Codex API key as shown in the setup dialog. When the server requires a relay token, the dialog shows how to configure it.
+On a server, leave local setup off and use Setup instructions in Providers. The instructions show an SSH tunnel and the config to apply on your computer. When the server requires a relay token, the dialog shows how to configure it.
 
-Sign in to Claude Code with your Claude account to use its quota through VibeRouter's `/claude/v1/messages` endpoint. VibeRouter forwards the login to Anthropic and returns the usage headers to Claude Code. With Claude Code set to API first, VibeRouter uses the active Anthropic-compatible API if it has a saved key. That request uses the API's billing.
+## Request routing
 
-To run Claude Code without a Claude account, save a key for an Anthropic-compatible endpoint in APIs and select **Use an API key without a Claude account** in the setup dialog.
+Choose **Subscription** or **API** for each client in Settings. VibeRouter applies the setting to each HTTP request.
 
-## Model priority
+- **Subscription** uses the account signed in to Claude Code or Codex. VibeRouter forwards the login only to that client's first-party backend. Claude Code receives the subscription usage headers.
+- **API** searches the saved OpenAI and Anthropic model catalogs for the requested model. An exact model ID wins before normalized aliases. The active endpoint wins ties. A request with no matching endpoint returns a model error. API requests use the matched endpoint's billing.
 
-Save keys in APIs, then choose a priority for Codex and Claude Code independently in Settings. Codex searches OpenAI-compatible endpoints. Claude Code searches Anthropic-compatible endpoints. Each choice covers every model and applies to newly added endpoints automatically.
-
-- API first uses a matching saved endpoint, falling back to the subscription if none matches or the local service is unavailable.
-- Subscription first uses a profile with available quota. When all profiles report exhaustion, a new launch uses a matching paid API. Profiles with unknown quota remain eligible.
+VibeRouter translates Messages, Responses, and Chat Completions requests across API families for text, images, and function tools. For OpenAI-compatible endpoints selected by Claude Code, it tries Chat Completions and uses Responses if the endpoint rejects that route. Other harnesses can use the Messages or OpenAI-compatible URLs and share the corresponding Claude Code or Codex setting. An API route needs a saved endpoint key. To use Claude Code without a Claude account, select the API key option in its setup dialog.
 
 VibeRouter refreshes catalogs in the background on startup, after configuration changes and every 15 minutes. Exact IDs win over unique punctuation variants such as `gpt-6.3-astra` and `gpt-6-3-astra`. The active endpoint wins ties. Existing custom aliases still apply.
 
@@ -72,7 +70,7 @@ To restrict access, set `VIBEROUTER_TOKEN` in the server environment and restart
 
 In APIs, add and select an HTTPS base URL for each API family. Save an optional endpoint API key and choose View models to query its catalog. VibeRouter encrypts saved keys using Linux `systemd-creds --user` and verifies decryption before saving. Existing plaintext keys migrate at startup. Keep your original keys available when changing machines or users. Saved keys take precedence over client credentials during forwarding. A trailing `/v1` is optional. Loopback HTTP works for local servers. If the endpoint has no saved key, supply the upstream credentials in their usual headers. The relay strips the local token.
 
-- OpenAI-compatible endpoints accept `/v1/chat/completions` and `/v1/responses`. The latter also accepts WebSocket upgrades. Codex launches through the relay and new client setups enable [Responses WebSocket mode](https://developers.openai.com/api/docs/guides/websocket-mode). For an existing manual setup, set `supports_websockets = true` under `[model_providers.viberouter]` and restart Codex.
+- OpenAI-compatible endpoints accept `/v1/chat/completions` and `/v1/responses`. The latter also accepts WebSocket upgrades. Normal Codex setup uses HTTP streaming so VibeRouter can choose the destination per request. Launcher sessions pinned to a single API can use WebSocket upgrades.
 - The relay uses the same endpoint, proxy and API key for both transports. It opens one upstream connection per WebSocket and logs the handshake. If an endpoint rejects the upgrade with HTTP 404, 405, 426 or 501, VibeRouter returns 426 so Codex can fall back to HTTP. VibeRouter never replays a turn.
 - Anthropic-compatible endpoints accept `/v1/messages`.
 
