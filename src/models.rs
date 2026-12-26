@@ -37,10 +37,39 @@ pub async fn list(
             proxy::client(&s, &config, &id)?,
         )
     };
-    fetch(endpoint, key, client).await
+    fetch(&s, endpoint, key, client).await
 }
 
 async fn fetch(
+    s: &App,
+    endpoint: Connection,
+    key: Option<String>,
+    client: reqwest::Client,
+) -> Result<Json<Value>, Failure> {
+    let start = std::time::Instant::now();
+    let log_provider = if endpoint.provider == "openai" {
+        "openai"
+    } else {
+        "anthropic"
+    };
+    let log_label = endpoint.label.clone();
+    let result = fetch_inner(endpoint, key, client).await;
+    let status = result
+        .as_ref()
+        .map(|_| Code::OK)
+        .unwrap_or_else(|(code, _)| *code);
+    record_log(
+        s,
+        log_provider,
+        log_label,
+        "/v1/models".into(),
+        status.as_u16(),
+        start,
+    );
+    result
+}
+
+async fn fetch_inner(
     endpoint: Connection,
     key: Option<String>,
     client: reqwest::Client,
@@ -293,9 +322,10 @@ pub async fn discover_missing(s: &App, cfg: &mut Config) {
             continue;
         };
         let endpoint = endpoint.clone();
+        let s = s.clone();
         lookups.spawn(async move {
             let id = endpoint.id.clone();
-            let Json(data) = fetch(endpoint, Some(key), client).await.ok()?;
+            let Json(data) = fetch(&s, endpoint, Some(key), client).await.ok()?;
             Some(routing::catalog(client_name, id, catalog_ids(&data)))
         });
     }

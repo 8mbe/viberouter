@@ -1001,12 +1001,14 @@ async fn relay_models(State(s): State<App>, req: Request) -> Result<Response, Fa
     } {
         return Err(fail(Code::UNAUTHORIZED, "Supply the gateway credential"));
     }
+    let start = std::time::Instant::now();
     let client = if anthropic_client { "claude" } else { "codex" };
     let cfg = s.config.lock().unwrap().clone();
     let has_saved_api = cfg.connections.iter().any(|c| {
         matches!(c.provider.as_str(), "openai" | "anthropic") && cfg.api_keys.contains_key(&c.id)
     });
     let api = cfg.priorities.get(client).copied().unwrap_or(has_saved_api);
+    let log_path = path_for_log(req.uri().path()).to_owned();
     if !claude && !api && codex_oauth(headers) {
         let client = proxy::client(&s, &cfg, "global")?;
         let mut url = reqwest::Url::parse(&format!("{CODEX_SUBSCRIPTION_BASE}/models")).unwrap();
@@ -1024,8 +1026,24 @@ async fn relay_models(State(s): State<App>, req: Request) -> Result<Response, Fa
             }
         }
         let response = upstream.send().await.map_err(|err| {
+            record_log(
+                &s,
+                "openai",
+                "ChatGPT subscription".into(),
+                log_path.clone(),
+                Code::BAD_GATEWAY.as_u16(),
+                start,
+            );
             classify_reqwest_error(&err, "loading the Codex subscription catalog")
         })?;
+        record_log(
+            &s,
+            "openai",
+            "ChatGPT subscription".into(),
+            log_path,
+            response.status().as_u16(),
+            start,
+        );
         let mut result = Response::builder().status(response.status());
         for name in [
             "content-type",
@@ -1069,6 +1087,19 @@ async fn relay_models(State(s): State<App>, req: Request) -> Result<Response, Fa
             json!({"id":id,"object":"model","created":0,"owned_by":"viberouter"})
         }
     }).collect();
+    let log_provider = if anthropic_client {
+        "anthropic"
+    } else {
+        "openai"
+    };
+    record_log(
+        &s,
+        log_provider,
+        "API catalog".into(),
+        log_path,
+        Code::OK.as_u16(),
+        start,
+    );
     if anthropic_client {
         Ok(Json(
             json!({"first_id":data.first().map(|m| &m["id"]),"last_id":data.last().map(|m| &m["id"]),"data":data,"has_more":false}),
@@ -1441,23 +1472,18 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
         .as_ref()
         .map(|r| r.status())
         .unwrap_or(Code::BAD_GATEWAY);
-    {
-        let mut logs = s.logs.lock().unwrap();
-        logs.truncate(199);
-        logs.push_front(Log {
-            time: now(),
-            provider: if provider == "openai" {
-                "openai"
-            } else {
-                "anthropic"
-            },
-            label,
-            path: path_for_log(route).into(),
-            status: code.as_u16(),
-            ms: start.elapsed().as_micros() as f64 / 1000.,
-        });
-    }
-    s.touch();
+    record_log(
+        &s,
+        if provider == "openai" {
+            "openai"
+        } else {
+            "anthropic"
+        },
+        label,
+        path_for_log(route).into(),
+        code.as_u16(),
+        start,
+    );
     let response =
         response.map_err(|err| classify_reqwest_error(&err, "forwarding the request"))?;
     if let Some(model) = requested_model {
@@ -1514,6 +1540,28 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
 }
 fn path_for_log(route: &str) -> &str {
     route.split('?').next().unwrap()
+}
+fn record_log(
+    s: &App,
+    provider: &'static str,
+    label: String,
+    path: String,
+    status: u16,
+    start: std::time::Instant,
+) {
+    {
+        let mut logs = s.logs.lock().unwrap();
+        logs.truncate(199);
+        logs.push_front(Log {
+            time: now(),
+            provider,
+            label,
+            path,
+            status,
+            ms: start.elapsed().as_micros() as f64 / 1000.,
+        });
+    }
+    s.touch();
 }
 fn main() {
     let args: Vec<_> = env::args().skip(1).collect();
