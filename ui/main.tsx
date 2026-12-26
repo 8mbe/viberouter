@@ -1647,7 +1647,7 @@ function App() {
                           </div>
                         </div>
                         {cardError && <div className="alert-error" style={{ margin: "0 20px 14px" }} role="alert">{cardError}</div>}
-                        {catalog === c.id && <EndpointModels id={c.id} />}
+                        {catalog === c.id && <EndpointModels key={c.id} id={c.id} />}
                       </div>
                     )
                   })}
@@ -2343,6 +2343,63 @@ function EndpointModels({ id }: { id: string }) {
   const [attempt, retry] = useState(0)
   const [query, setQuery] = useState("")
 
+  const [testing, setTesting] = useState<Model | "all" | null>(null)
+  const [stopped, setStopped] = useState(false)
+  const [checks, setChecks] = useState(new Map<string, number | string>())
+  const run = useRef<AbortController | null>(null)
+  useEffect(() => () => run.current?.abort(), [id])
+
+  function stopTesting() {
+    if (!run.current) return
+    run.current.abort()
+    run.current = null
+    setTesting(null)
+    setStopped(true)
+  }
+
+  async function testModels(target: Model | "all") {
+    if (!result || run.current) return
+    const controller = new AbortController()
+    run.current = controller
+    setTesting(target)
+    setStopped(false)
+    setChecks(previous => {
+      if (target === "all") return new Map()
+      const next = new Map(previous)
+      next.delete(target.id)
+      return next
+    })
+    const queue = target === "all" ? [...result.models] : [target]
+    async function worker() {
+      while (!controller.signal.aborted) {
+        const model = queue.shift()
+        if (!model) return
+        let outcome: number | string
+        try {
+          const response = await fetch("/api/models/" + encodeURIComponent(id) + "/test", {
+            method: "POST",
+            headers: { "X-VibeRouter": "dashboard", "Content-Type": "application/json" },
+            body: JSON.stringify({ model: model.id }),
+            signal: controller.signal,
+          })
+          if (!response.ok) throw Error(await readErrorBody(response))
+          const data = await parseJson(response)
+          if (typeof data?.ms !== "number") throw Error("Invalid test response")
+          outcome = data.ms
+        } catch (error) {
+          outcome = error instanceof Error ? error.message : "Request failed"
+        }
+        if (!controller.signal.aborted) setChecks(previous => new Map(previous).set(model.id, outcome))
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(3, queue.length) }, worker))
+    if (run.current === controller) {
+      run.current = null
+      setTesting(null)
+    }
+  }
+
+  const passed = [...checks.values()].filter(value => typeof value === "number").length
   useEffect(() => {
     if (attempt === 0 && modelCache.has(id)) {
       setResult(modelCache.get(id))
@@ -2395,13 +2452,29 @@ function EndpointModels({ id }: { id: string }) {
     <div className="endpoint-models" aria-label="Available models">
       <div className="endpoint-models-head">
         <h3>{result ? `Models (${result.models.length})` : "Models"}</h3>
+        {result && result.models.length > 0 && (
+          <>
+            <span role="status">
+              {stopped && "Testing stopped. "}
+              {checks.size > 0 && `${passed} passed, ${checks.size - passed} failed`}
+            </span>
+            <button type="button" className="btn btn-sm" disabled={loading || testing !== null}
+              title="Send a short request to every listed model. Provider charges may apply."
+              onClick={() => testModels("all")}>
+              {testing === "all" ? <><Spinner />Testing {checks.size}/{result.models.length}</> : "Test all"}
+            </button>
+            {(testing === "all" || (testing && !found.includes(testing))) && (
+              <button type="button" className="btn btn-sm" onClick={stopTesting}>Stop</button>
+            )}
+          </>
+        )}
         <button
           type="button"
           className="btn btn-sm"
-          disabled={loading}
+          disabled={loading || testing !== null}
           aria-busy={loading || undefined}
           title={loading ? "Fetching models from endpoint" : "Refresh model list"}
-          onClick={() => retry(attempt + 1)}
+          onClick={() => { setChecks(new Map()); setStopped(false); retry(attempt + 1) }}
         >
           {loading ? <><Spinner />Refreshing…</> : <><RefreshCw size={12} />Refresh</>}
         </button>
@@ -2446,12 +2519,34 @@ function EndpointModels({ id }: { id: string }) {
           )}
           {found.length ? (
             <ul>
-              {found.map(model => (
-                <li key={model.id}>
-                  <code>{model.id}</code>
-                  <span>{model.display_name || model.owned_by}</span>
-                </li>
-              ))}
+              {found.map(model => {
+                const check = checks.get(model.id)
+                const pending = testing === model || (testing === "all" && check === undefined)
+                return (
+                  <li key={model.id}>
+                    <code>{model.id}</code>
+                    {typeof check === "number"
+                      ? <span className="probe-ok">Pong · {check} ms</span>
+                      : check !== undefined
+                        ? <span className="probe-error">Failed · {check}</span>
+                        : null}
+                    <span>{model.display_name || model.owned_by}</span>
+                    <button type="button" className="btn btn-sm"
+                      aria-label={`Test ${model.id}`}
+                      aria-busy={pending}
+                      disabled={loading || testing !== null}
+                      onClick={() => testModels(model)}>
+                      {pending ? <><Spinner />Testing</> : "Test"}
+                    </button>
+                    {testing === model && (
+                      <button type="button" className="btn btn-sm"
+                        aria-label={`Stop testing ${model.id}`} onClick={stopTesting}>
+                        Stop
+                      </button>
+                    )}
+                  </li>
+                )
+              })}
             </ul>
           ) : result.models.length ? (
             <div className="inline-feedback">

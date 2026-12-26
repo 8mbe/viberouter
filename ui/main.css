@@ -1816,6 +1816,7 @@ code {
 }
 
 .endpoint-models h3 {
+  margin-right: auto;
   font-size: 14px;
 }
 
@@ -1882,6 +1883,7 @@ code {
 }
 
 .endpoint-models li {
+  align-items: center;
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
@@ -1892,6 +1894,7 @@ code {
 }
 
 .endpoint-models li code {
+  margin-right: auto;
   color: var(--text);
   min-width: 0;
 }
@@ -2308,3 +2311,6 @@ code {
     opacity: 0.65;
   }
 }
+
+.probe-ok { color: var(--status-ok); }
+.probe-error { color: var(--status-danger); }

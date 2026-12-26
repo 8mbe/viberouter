@@ -24,20 +24,22 @@ pub async fn list(
     Path(id): Path<String>,
 ) -> Result<Json<Value>, Failure> {
     management(&h)?;
-    let (endpoint, key, client) = {
-        let config = s.config.lock().unwrap();
-        let c = config
-            .connections
-            .iter()
-            .find(|c| c.id == id && !CLIS.contains(&c.provider.as_str()))
-            .ok_or_else(|| fail(Code::NOT_FOUND, "API endpoint not found"))?;
-        (
-            c.clone(),
-            config.api_keys.get(&id).cloned(),
-            proxy::client(&s, &config, &id)?,
-        )
-    };
+    let (endpoint, key, client) = connection(&s, &id)?;
     fetch(&s, endpoint, key, client).await
+}
+
+fn connection(s: &App, id: &str) -> Result<(Connection, Option<String>, reqwest::Client), Failure> {
+    let config = s.config.lock().unwrap();
+    let c = config
+        .connections
+        .iter()
+        .find(|c| c.id == id && !CLIS.contains(&c.provider.as_str()))
+        .ok_or_else(|| fail(Code::NOT_FOUND, "API endpoint not found"))?;
+    Ok((
+        c.clone(),
+        config.api_keys.get(id).cloned(),
+        proxy::client(s, &config, id)?,
+    ))
 }
 
 async fn fetch(
@@ -74,16 +76,7 @@ async fn fetch_inner(
     key: Option<String>,
     client: reqwest::Client,
 ) -> Result<Json<Value>, Failure> {
-    let base = endpoint_url(&endpoint.url)?;
-    let base_str = base.as_str().trim_end_matches('/');
-    let url = format!(
-        "{}/models",
-        if base.path().trim_end_matches('/').ends_with("/v1") {
-            base_str.to_owned()
-        } else {
-            format!("{base_str}/v1")
-        }
-    );
+    let url = api_url(&endpoint, "models")?;
     let anthropic = endpoint.provider == "anthropic";
     const MAX_PAGES: usize = 10;
     let fetch = async {
@@ -334,4 +327,103 @@ pub async fn discover_missing(s: &App, cfg: &mut Config) {
             cfg.rules.push(rule);
         }
     }
+}
+
+fn api_url(endpoint: &Connection, path: &str) -> Result<String, Failure> {
+    let base = endpoint_url(&endpoint.url)?;
+    let base_str = base.as_str().trim_end_matches('/');
+    Ok(format!(
+        "{}/{path}",
+        if base.path().trim_end_matches('/').ends_with("/v1") {
+            base_str.to_owned()
+        } else {
+            format!("{base_str}/v1")
+        }
+    ))
+}
+
+#[derive(Deserialize)]
+pub struct Probe {
+    model: String,
+}
+
+pub async fn probe(
+    State(s): State<App>,
+    h: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<Probe>,
+) -> Result<Json<Value>, Failure> {
+    management(&h)?;
+    let (endpoint, key, client) = connection(&s, &id)?;
+    let anthropic = endpoint.provider == "anthropic";
+    let path = if anthropic {
+        "messages"
+    } else {
+        "chat/completions"
+    };
+    let mut payload = json!({
+        "model": input.model,
+        "messages": [{"role":"user","content":"Ping. Reply with only the word pong."}]
+    });
+    payload[if anthropic {
+        "max_tokens"
+    } else {
+        "max_completion_tokens"
+    }] = json!(128);
+    let mut request = client
+        .post(api_url(&endpoint, path)?)
+        .timeout(Duration::from_secs(30))
+        .header("content-type", "application/json")
+        .body(payload.to_string());
+    if anthropic {
+        request = request.header("anthropic-version", "2023-06-01");
+    }
+    if let Some(key) = key {
+        request = if anthropic {
+            request.header("x-api-key", key)
+        } else {
+            request.bearer_auth(key)
+        };
+    }
+    let start = std::time::Instant::now();
+    let mut response = request
+        .send()
+        .await
+        .map_err(|e| classify_reqwest_error(&e, "testing model"))?;
+    if !response.status().is_success() {
+        return Err(fail(
+            Code::BAD_GATEWAY,
+            format!("Provider returned HTTP {}", response.status().as_u16()),
+        ));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| classify_reqwest_error(&e, "testing model"))?
+    {
+        if body.len() + chunk.len() > 1024 * 1024 {
+            return Err(fail(Code::BAD_GATEWAY, "Model reply too large"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let reply: Value = serde_json::from_slice(&body)
+        .map_err(|_| fail(Code::BAD_GATEWAY, "Invalid model response"))?;
+    let text = if anthropic {
+        reply["content"]
+            .as_array()
+            .and_then(|blocks| blocks.iter().find_map(|block| block["text"].as_str()))
+    } else {
+        reply
+            .pointer("/choices/0/message/content")
+            .and_then(Value::as_str)
+    };
+    if !text.is_some_and(|t| {
+        t.trim()
+            .trim_end_matches(['.', '!'])
+            .eq_ignore_ascii_case("pong")
+    }) {
+        return Err(fail(Code::BAD_GATEWAY, "Expected a pong reply"));
+    }
+    Ok(Json(json!({"ms":start.elapsed().as_millis()})))
 }

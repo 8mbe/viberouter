@@ -34,6 +34,18 @@ const origin=Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req){
   return new Response(null,{status:401})
  }
  if (url.pathname === "/changed/v1/models") return new Response(null,{status:404})
+ if (!url.search && req.method==="POST" && ["/v1/chat/completions","/v1/messages"].includes(url.pathname)) {
+  const {model,messages}=await req.json()
+  if(!messages?.[0]?.content?.includes("pong")) return new Response(null,{status:400})
+  if(url.pathname==="/v1/chat/completions" && req.headers.get("authorization")==="Bearer mock-openai-key") {
+   if(model==="busy") return new Response(null,{status:429})
+   return Response.json({choices:[{message:{content:model==="mock-chat"?"Pong!":"hello"}}]})
+  }
+  if(model==="mock-haiku" && req.headers.get("x-api-key")==="mock-anthropic-key" && req.headers.get("anthropic-version")==="2023-06-01") {
+   return Response.json({content:[{type:"text",text:"pong"}]})
+  }
+  return new Response(null,{status:401})
+ }
  const body=await req.text()
  if((req.headers.has("authorization") && req.headers.get("authorization") !== "Bearer mock-openai-key")||req.headers.has("x-viberouter-token")||body!=="test"||!req.url.endsWith("?a=1"))return new Response(null,{status:400})
  return new Response(new ReadableStream({start(controller){
@@ -87,6 +99,17 @@ try{
  const localAnthropic = currentState.connections.find((c:any)=>c.provider==="anthropic")
  await edit({action:"update",id:localOpenAI.id,label:"Local",url:localOpenAI.url,api_key:"mock-openai-key"})
  await edit({action:"update",id:localAnthropic.id,label:"Local",url:localAnthropic.url,api_key:"mock-anthropic-key"})
+ const probe = (id:string,model:string,h:HeadersInit=headers) =>
+  fetch(host+"/api/models/"+id+"/test",{method:"POST",headers:h,body:JSON.stringify({model})})
+ check((await probe(localOpenAI.id,"mock-chat",{"content-type":"application/json"})).status===403,"Tests require dashboard access")
+ const [chat,haiku,wrong,busy]=await Promise.all([
+  probe(localOpenAI.id,"mock-chat"),probe(localAnthropic.id,"mock-haiku"),
+  probe(localOpenAI.id,"wrong"),probe(localOpenAI.id,"busy")
+ ])
+ check(chat.ok && typeof (await chat.json()).ms==="number","Chat probe returns latency")
+ check(haiku.ok && typeof (await haiku.json()).ms==="number","Messages probe returns latency")
+ check(!wrong.ok && (await wrong.text()).includes("pong"),"An unrelated reply fails the test")
+ check(!busy.ok && (await busy.text()).includes("429"),"Rate limits include the provider status")
  const getModels = (id:string) => fetch(host+"/api/models/"+id,{headers})
  check((await fetch(host+"/api/models/"+localOpenAI.id)).status===403, "Model listing requires dashboard header")
  const openai = await (await getModels(localOpenAI.id)).json()

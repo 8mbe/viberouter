@@ -1650,6 +1650,7 @@ async fn serve() {
         .route("/api/state", get(status))
         .route("/api/edit", post(edit))
         .route("/api/models/{id}", get(models::list))
+        .route("/api/models/{id}/test", post(models::probe))
         .route("/api/client-setup", post(client_setup::apply))
         .route("/api/auth", post(auth::handle))
         .route("/api/claude-status", post(accounts::receive))
