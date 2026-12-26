@@ -69,6 +69,7 @@ type Snapshot = {
   passkey: boolean
   priorities: Priorities
   rules: Rule[]
+  disabledModels: Record<string, string[]>
   codex: Record<string, string>
   accountGroups: Record<string, { name: string; description?: string | null; buckets: Bucket[] }[]>
   installed: string[]
@@ -518,6 +519,10 @@ function BucketGraph({ bucket }: { bucket: Bucket }) {
 }
 
 type Model = { id: string; display_name?: string; owned_by?: string }
+function modelKey(id: string) {
+  return id.trim().toLowerCase().replace(/[._]/g, "-")
+}
+
 const modelCache = new Map<string, { models: Model[]; truncated: boolean }>()
 
 const pages = { Quotas: Gauge, Providers: Server, APIs: Cable, Logs, Settings }
@@ -1117,6 +1122,7 @@ function App() {
                   endpoints={endpoints}
                   saved={data.priorities}
                   rules={data.rules}
+                  disabledModels={data.disabledModels}
                   openAPIs={() => go("APIs")}
                   save={async priorities => {
                     await request("/api/edit", { action: "priorities", priorities }, undefined, "save source priority")
@@ -1581,10 +1587,8 @@ function App() {
               ) : (
                 <div className="directory-list">
                   {endpoints.map((c) => {
-                    const selectKey = "select:" + c.id
                     const isDeleting = !!pending["delete:" + c.id] || (!!pending.modal && dialog?.action === "delete" && dialog.id === c.id)
-                    const cardError = rowErrors[selectKey]
-                    const cardNotice = rowNotices[selectKey] || rowNotices["card:" + c.id]
+                    const cardNotice = rowNotices["card:" + c.id]
                     return (
                       <div className="connection" key={c.id}>
                         <div className="endpoint-row">
@@ -1601,20 +1605,6 @@ function App() {
                           </div>
                           <div className="endpoint-actions">
                             {cardNotice && <span className="status-ok-pill" role="status">{cardNotice}</span>}
-                            {c.active ? (
-                              <span className="mode-tag api">Active</span>
-                            ) : (
-                              <button
-                                type="button"
-                                className="btn"
-                                disabled={!!pending[selectKey] || isDeleting}
-                                aria-busy={!!pending[selectKey] || undefined}
-                                title={pending[selectKey] ? "Switching active endpoint" : isDeleting ? "Removal in progress" : undefined}
-                                onClick={() => selectConnection(c.id, selectKey)}
-                              >
-                                {pending[selectKey] ? <><Spinner />Saving…</> : "Use endpoint"}
-                              </button>
-                            )}
                             <button
                               type="button"
                               className="btn"
@@ -1646,13 +1636,25 @@ function App() {
                             </button>
                           </div>
                         </div>
-                        {cardError && <div className="alert-error" style={{ margin: "0 20px 14px" }} role="alert">{cardError}</div>}
-                        {catalog === c.id && <EndpointModels key={c.id} id={c.id} />}
+                        {catalog === c.id && (
+                          <EndpointModels
+                            key={c.id}
+                            id={c.id}
+                            disabledModels={data.disabledModels?.[c.id] ?? []}
+                            saveAvailability={async (model, disabled) => {
+                              await request("/api/edit", {
+                                action: "model-availability", id: c.id, model, disabled,
+                              }, undefined, "save model availability")
+                              await refresh()
+                            }}
+                          />
+                        )}
                       </div>
                     )
                   })}
                 </div>
               )}
+              {endpoints.length > 0 && <p className="provider-help">Endpoints with saved keys are tried in the order shown.</p>}
               <p className="provider-help">
                 {data.relayTokenRequired ? "API forwarding requires the relay token." : (
                   <>
@@ -2127,10 +2129,11 @@ function DialogModal({
   )
 }
 
-function RoutingSettings({ endpoints, saved, rules, save, openAPIs }: {
+function RoutingSettings({ endpoints, saved, rules, disabledModels, save, openAPIs }: {
   endpoints: Connection[]
   saved: Priorities
   rules: Rule[]
+  disabledModels: Record<string, string[]>
   save: (priorities: Priorities) => Promise<void>
   openAPIs: () => void
 }) {
@@ -2184,8 +2187,10 @@ function RoutingSettings({ endpoints, saved, rules, save, openAPIs }: {
         {clients.map(client => {
           const eligible = endpoints.filter(c => (c.provider === "openai" || c.provider === "anthropic") && c.hasKey)
           const catalogs = rules.filter(r => r.catalog && eligible.some(c => c.id === r.endpoint))
-          const models = new Set(catalogs.flatMap(r => r.catalog || []))
-          const selected = (pendingPriorities ?? saved)[client]
+          const models = new Set(catalogs.flatMap(rule =>
+            (rule.catalog ?? []).map(modelKey).filter(id => !disabledModels?.[rule.endpoint]?.includes(id)),
+          ))
+          const selected = (pendingPriorities ?? saved)[client] ?? false
           const state = statusByClient[client]
           return (
             <section className="connection source-priority" key={client}>
@@ -2210,22 +2215,20 @@ function RoutingSettings({ endpoints, saved, rules, save, openAPIs }: {
                         onClick={() => choose(client, first)}
                       >
                         {isSavingThis && <Spinner />}
-                        {first ? "API" : "Subscription"}
+                        {first ? "API only" : "Subscription first"}
                       </button>
                     )
                   })}
                 </div>
               </div>
               <p>
-                {selected === undefined
-                  ? "Choose Subscription or API to apply this policy to requests through VibeRouter."
-                  : selected
-                    ? "Search all saved OpenAI and Anthropic API catalogs for the requested model."
-                    : "Use the subscription for the account signed in to the client."}
+                {selected
+                  ? "Try saved API endpoints that offer the requested model."
+                  : "Try the signed-in subscription first, then saved API endpoints that offer the model."}
               </p>
               <span className="connection-note">
                 {eligible.length
-                  ? `${eligible.length} compatible ${eligible.length === 1 ? "endpoint" : "endpoints"} with saved keys${saved[client] !== undefined ? " · " + models.size + " model IDs indexed" : ""}`
+                  ? `${eligible.length} compatible ${eligible.length === 1 ? "endpoint" : "endpoints"} with saved keys · ${models.size} model IDs indexed`
                   : "Save a key for an OpenAI-compatible or Anthropic-compatible endpoint in APIs."}
               </span>
               {state?.kind === "error" && (
@@ -2235,7 +2238,7 @@ function RoutingSettings({ endpoints, saved, rules, save, openAPIs }: {
           )
         })}
       </div>
-      <p>API requests use the endpoint’s billing. VibeRouter checks all compatible catalogs and favors the active endpoint for equally good matches.</p>
+      <p>API requests use the endpoint’s billing. VibeRouter tries other matching endpoints if a provider fails before a response starts.</p>
     </section>
   )
 }
@@ -2334,7 +2337,11 @@ function T3UsageSettings({ data, updated }: { data: Snapshot; updated: number })
   )
 }
 
-function EndpointModels({ id }: { id: string }) {
+function EndpointModels({ id, disabledModels, saveAvailability }: {
+  id: string
+  disabledModels: string[]
+  saveAvailability: (model: string, disabled: boolean) => Promise<void>
+}) {
   const cached = modelCache.get(id)
   const [result, setResult] = useState<{ models: Model[]; truncated: boolean } | undefined>(cached)
   const [loading, setLoading] = useState(!cached)
@@ -2345,9 +2352,23 @@ function EndpointModels({ id }: { id: string }) {
 
   const [testing, setTesting] = useState<Model | "all" | null>(null)
   const [stopped, setStopped] = useState(false)
+  const [savingModel, setSavingModel] = useState<string>()
+  const [availabilityError, setAvailabilityError] = useState("")
   const [checks, setChecks] = useState(new Map<string, number | string>())
   const run = useRef<AbortController | null>(null)
   useEffect(() => () => run.current?.abort(), [id])
+
+  async function changeAvailability(model: string, disabled: boolean) {
+    setSavingModel(modelKey(model))
+    setAvailabilityError("")
+    try {
+      await saveAvailability(model, disabled)
+    } catch (error) {
+      setAvailabilityError(formatError(error, "save model availability"))
+    } finally {
+      setSavingModel(undefined)
+    }
+  }
 
   function stopTesting() {
     if (!run.current) return
@@ -2480,6 +2501,7 @@ function EndpointModels({ id }: { id: string }) {
         </button>
       </div>
 
+      {availabilityError && <div className="alert-error inline-feedback" role="alert">{availabilityError}</div>}
       {failure && <div className="alert-error inline-feedback" role="alert">{failure}</div>}
 
       {loading && !result ? (
@@ -2520,6 +2542,8 @@ function EndpointModels({ id }: { id: string }) {
           {found.length ? (
             <ul>
               {found.map(model => {
+                const key = modelKey(model.id)
+                const disabled = disabledModels.includes(key)
                 const check = checks.get(model.id)
                 const pending = testing === model || (testing === "all" && check === undefined)
                 return (
@@ -2531,6 +2555,16 @@ function EndpointModels({ id }: { id: string }) {
                         ? <span className="probe-error">Failed · {check}</span>
                         : null}
                     <span>{model.display_name || model.owned_by}</span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      aria-label={`${disabled ? "Enable" : "Disable"} ${model.id} for routing`}
+                      disabled={savingModel !== undefined}
+                      aria-busy={savingModel === key}
+                      onClick={() => changeAvailability(model.id, !disabled)}
+                    >
+                      {savingModel === key ? <><Spinner />Saving</> : disabled ? "Enable" : "Disable"}
+                    </button>
                     <button type="button" className="btn btn-sm"
                       aria-label={`Test ${model.id}`}
                       aria-busy={pending}

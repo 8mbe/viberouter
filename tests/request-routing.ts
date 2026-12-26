@@ -3,16 +3,29 @@ const port=18739
 const host=`http://127.0.0.1:${port}`
 const admin={"x-viberouter":"dashboard","content-type":"application/json"}
 const relay={"authorization":"Bearer client-token","content-type":"application/json"}
+const subscriptionAttempts: string[] = []
+const subscriptionProxy = Bun.listen({
+ hostname:"127.0.0.1",port:0,
+ socket:{
+  data(socket,data){
+   subscriptionAttempts.push(new TextDecoder().decode(data).split("\r\n")[0])
+   socket.end("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
+  },
+ },
+})
 const seen: Array<{path:string; model:string; authorization:string|null; apiKey:string|null; body:any}> = []
 const sse=(data:unknown[])=>new Response(data.map(e=>`data: ${JSON.stringify(e)}\n\n`).join("")+"data: [DONE]\n\n",{headers:{"content-type":"text/event-stream"}})
 const mock=Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req){
  const path=new URL(req.url).pathname
  if(path.endsWith("/models")) {
-  const ids=path.startsWith("/anthropic/") ? ["gamma"] : path.startsWith("/secondary/") ? ["beta"] : ["alpha"]
+  const ids=path.startsWith("/anthropic/") ? ["gamma","shared-1-0"] : path.startsWith("/secondary/") ? ["beta","shared-1-0"] : ["alpha","shared-1.0"]
   return Response.json({data:ids.map(id=>({id}))})
  }
  const body=await req.json()
  seen.push({path,model:body.model,authorization:req.headers.get("authorization"),apiKey:req.headers.get("x-api-key"),body})
+ if(body.model.startsWith("shared-") && !path.startsWith("/anthropic/")){
+  return new Response(null,{status:path.startsWith("/primary/")?429:503})
+ }
  if(path.endsWith("/chat/completions")) {
   if(body.model==="beta")return new Response(null,{status:405})
   if(!body.tools?.some((tool:any)=>tool.function?.name==="inspect")){
@@ -66,7 +79,7 @@ try {
   await Bun.sleep(50)
  }
  const unsetModels=await (await fetch(host+"/v1/models",{headers:{...relay,"anthropic-version":"2023-06-01"}})).json()
- check(unsetModels.has_more===false && unsetModels.data.map((m:any)=>m.id).join(",")==="alpha,beta","Anthropic /v1/models did not discover saved APIs with unset priorities")
+ check(unsetModels.has_more===false && unsetModels.data.map((m:any)=>m.id).join(",")==="alpha,beta,shared-1.0","Anthropic /v1/models did not discover saved APIs with unset priorities")
  const unsetMsg=await post("/claude/v1/messages",anthropic("alpha"))
  check(unsetMsg.status===200 && (await unsetMsg.text()).includes("API text"),"Claude request failed with unset priorities")
  await edit({action:"add",provider:"anthropic",label:"Native",url:mock.url.origin+"/anthropic/v1",api_key:"anthropic"})
@@ -76,7 +89,7 @@ try {
   await Bun.sleep(50)
  }
  const models=await (await fetch(host+"/claude/v1/models",{headers:relay})).json()
- check(models.data.map((m:any)=>m.id).join(",")==="alpha,beta,gamma","Missing models in gateway discovery")
+ check(models.data.map((m:any)=>m.id).join(",")==="alpha,beta,gamma,shared-1.0","Missing models in gateway discovery")
  const fromChat=await (await post("/claude/v1/messages",anthropic("alpha"))).text()
  check(fromChat.includes("API text") && fromChat.includes("input_json_delta") && fromChat.includes("tool_use"),"Chat stream did not convert to Anthropic text and tools")
  check(seen.at(-1)?.authorization==="Bearer primary" && seen.at(-1)?.apiKey===null && seen.at(-1)?.body.tools[0].function.name==="inspect","Wrong key or tools sent to primary provider")
@@ -99,15 +112,54 @@ try {
   const [code,out,err]=await Promise.all([codex.exited,new Response(codex.stdout).text(),new Response(codex.stderr).text()])
   check(!code && out.includes("Anthropic text"),"Codex could not read the converted Anthropic stream: "+err.slice(-700))
  }
+ const endpoints=(await status()).connections
+ const byLabel=(label:string)=>endpoints.find((c:any)=>c.label===label).id
+ const setDisabled=(label:string,model:string,disabled:boolean)=>
+  edit({action:"model-availability",id:byLabel(label),model,disabled})
+ const shared=async(model:string)=>{
+  const offset=seen.length
+  const result=await post("/v1/responses",responses(model))
+  const text=await result.text()
+  return {result,text,attempts:seen.slice(offset)}
+ }
+ for(const spelling of ["shared-1.0","shared-1-0"]){
+  const {result,text,attempts}=await shared(spelling)
+  check(result.ok && text.includes("Anthropic text"),"Did not fall back after two provider failures")
+  check(attempts.map(a=>a.path).join(",")==="/primary/v1/responses,/secondary/v1/responses,/anthropic/v1/messages","Alias changed the provider order")
+  check(attempts.map(a=>a.model).join(",")==="shared-1.0,shared-1-0,shared-1-0","Upstream did not receive its own spelling")
+ }
+ await setDisabled("Primary","shared-1-0",true)
+ let checkShared=await shared("shared-1.0")
+ check(checkShared.result.ok && checkShared.attempts.length===2 && checkShared.attempts[0].path.startsWith("/secondary/"),"Disabled API model was tried")
+ await setDisabled("Native","shared-1-0",true)
+ checkShared=await shared("shared-1.0")
+ check(checkShared.result.status===503 && checkShared.attempts.length===1,"Failed to return the last provider error")
+ await setDisabled("Secondary","shared-1-0",true)
+ checkShared=await shared("shared-1.0")
+ check(checkShared.result.status===404 && checkShared.attempts.length===0,"Disabled models still routed")
+ const list=async()=>await (await fetch(host+"/v1/models",{headers:relay})).json()
+ check(!(await list()).data.some((m:any)=>m.id.startsWith("shared-")),"Disabled model still advertised")
+ await setDisabled("Primary","shared-1.0",false)
+ check((await list()).data.some((m:any)=>m.id==="shared-1.0"),"Re-enabled model missing from catalog")
  const count=seen.length
  check((await post("/claude/v1/messages",anthropic("missing"))).status===404 && seen.length===count,"Unknown model sent to an upstream")
  await edit({action:"priorities",priorities:{claude:false,codex:false}})
- check((await post("/claude/v1/messages",anthropic("alpha"))).status===401,"Claude API credential used in Subscription mode")
- check((await post("/v1/responses",responses("gamma"))).status===401 && seen.length===count,"Codex API credential used in Subscription mode")
- console.log("Passed cross-provider catalog selection, credentials, streaming text and tools, missing models, and subscription isolation")
+ for(const label of ["Primary","Secondary","Native"]){
+  await edit({action:"proxy",id:byLabel(label),label:"direct"})
+ }
+ await edit({action:"proxy",id:"global",label:"custom",url:`http://127.0.0.1:${subscriptionProxy.port}`})
+ const login={...relay,authorization:"Bearer subscription-fixture","anthropic-beta":"oauth-fixture"}
+ const fromFallback=await post("/claude/v1/messages",anthropic("alpha"),login)
+ check(fromFallback.ok && (await fromFallback.text()).includes("API text"),"Failed subscription did not fall back to API")
+ check(subscriptionAttempts[0]?.startsWith("CONNECT api.anthropic.com:443"),"Subscription was not tried first")
+ check(seen.at(-1)?.authorization==="Bearer primary","Subscription credential reached an API provider")
+ const withoutOAuth=await post("/claude/v1/messages",anthropic("alpha"))
+ check(withoutOAuth.ok && (await withoutOAuth.text()).includes("API text") && subscriptionAttempts.length===1,"API request without OAuth attempted a subscription")
+ console.log("Passed cross-provider routing, streaming, fallback, model aliases, and model availability")
 }finally{
  child.kill()
  await child.exited
  mock.stop(true)
+ subscriptionProxy.stop(true)
  await Bun.$`rm -rf ${root}`
 }

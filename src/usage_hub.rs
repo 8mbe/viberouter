@@ -512,6 +512,7 @@ mod tests {
             proxies: Default::default(),
             priorities: Default::default(),
             rules: vec![],
+            disabled_models: Default::default(),
             connections,
             encrypted_keys: String::new(),
             api_keys: Default::default(),

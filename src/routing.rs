@@ -23,11 +23,25 @@ fn family(client: &str) -> Option<&'static str> {
     }
 }
 
-fn normalized(id: &str) -> String {
+pub fn normalized(id: &str) -> String {
     id.trim().to_ascii_lowercase().replace(['.', '_'], "-")
 }
 
-fn catalog_match<'a>(ids: &'a [String], requested: &str, client: &str) -> Option<&'a str> {
+pub fn valid_model(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 256 && id.bytes().all(|b| b.is_ascii_graphic())
+}
+
+pub fn model_disabled(cfg: &Config, endpoint: &str, id: &str) -> bool {
+    cfg.disabled_models
+        .get(endpoint)
+        .is_some_and(|ids| ids.contains(&normalized(id)))
+}
+
+fn catalog_match<'a>(
+    ids: impl IntoIterator<Item = &'a String>,
+    requested: &str,
+    client: &str,
+) -> Option<&'a str> {
     let vendor = if client == "codex" {
         "openai/"
     } else {
@@ -35,11 +49,7 @@ fn catalog_match<'a>(ids: &'a [String], requested: &str, client: &str) -> Option
     };
     let wanted = normalized(requested);
     let mut best = None;
-    let mut rank = 0;
     for id in ids {
-        if id == requested {
-            return Some(id);
-        }
         let candidate = normalized(id);
         let score = if candidate == wanted {
             2
@@ -48,50 +58,62 @@ fn catalog_match<'a>(ids: &'a [String], requested: &str, client: &str) -> Option
         } else {
             continue;
         };
-        if score > rank {
-            best = Some(id.as_str());
-            rank = score;
-        } else if score == rank {
-            best = None;
+        let rank = (score, id.contains('.'), std::cmp::Reverse(id.as_str()));
+        if best.is_none_or(|(current, _)| rank > current) {
+            best = Some((rank, id.as_str()));
         }
     }
-    best
+    best.map(|(_, id)| id)
 }
 
-pub fn api_for_model<'a>(
-    cfg: &'a Config,
-    requested: &str,
-    native: &str,
-) -> Option<(&'a Connection, &'a str)> {
-    let mut best = None;
+pub fn apis_for_model<'a>(cfg: &'a Config, requested: &str) -> Vec<(&'a Connection, &'a str)> {
+    let mut candidates = Vec::new();
     for endpoint in &cfg.connections {
         let family = match endpoint.provider.as_str() {
             "openai" => "codex",
             "anthropic" => "claude",
             _ => continue,
         };
-        if !cfg.api_keys.contains_key(&endpoint.id) {
+        if !cfg.api_keys.contains_key(&endpoint.id) || model_disabled(cfg, &endpoint.id, requested)
+        {
             continue;
         }
-        let Some(id) = cfg
+        let ids = cfg
             .rules
             .iter()
             .filter(|rule| rule.endpoint == endpoint.id)
             .filter_map(|rule| rule.catalog.as_ref())
-            .find_map(|ids| catalog_match(ids, requested, family))
-        else {
-            continue;
-        };
-        let rank = (
-            id == requested,
-            endpoint.active,
-            endpoint.provider == native,
-        );
-        if best.as_ref().is_none_or(|(score, _, _)| rank > *score) {
-            best = Some((rank, endpoint, id));
+            .flatten()
+            .filter(|id| !model_disabled(cfg, &endpoint.id, id));
+        if let Some(id) = catalog_match(ids, requested, family) {
+            candidates.push((endpoint, id));
         }
     }
-    best.map(|(_, endpoint, model)| (endpoint, model))
+    candidates
+}
+
+pub fn advertised_models(cfg: &Config) -> impl Iterator<Item = &str> {
+    let mut names = std::collections::BTreeMap::new();
+    for rule in &cfg.rules {
+        if !cfg.api_keys.contains_key(&rule.endpoint) {
+            continue;
+        }
+        for id in rule.catalog.iter().flatten() {
+            if model_disabled(cfg, &rule.endpoint, id) {
+                continue;
+            }
+            let key = normalized(id);
+            let name = names.entry(key).or_insert(id.as_str());
+            if (id.contains('.'), std::cmp::Reverse(id.as_str()))
+                > (name.contains('.'), std::cmp::Reverse(*name))
+            {
+                *name = id;
+            }
+        }
+    }
+    let mut names: Vec<_> = names.into_values().collect();
+    names.sort_unstable();
+    names.into_iter()
 }
 
 impl Rule {
@@ -291,32 +313,28 @@ pub fn apply(
         return false;
     };
     let candidate = manual
-        .filter(|r| cfg.api_keys.contains_key(&r.endpoint))
+        .filter(|r| {
+            cfg.api_keys.contains_key(&r.endpoint) && !model_disabled(cfg, &r.endpoint, &r.api)
+        })
         .map(|r| (r, r.api.as_str()))
         .or_else(|| {
-            let mut found = None;
-            let mut best = 0;
-            for rule in rules {
-                if !cfg.api_keys.contains_key(&rule.endpoint) {
-                    continue;
-                }
-                let Some(ids) = rule.catalog.as_ref() else {
-                    continue;
-                };
-                let Some(id) = catalog_match(ids, &subscription_id, client) else {
-                    continue;
-                };
-                let active = cfg
-                    .connections
-                    .iter()
-                    .any(|c| c.id == rule.endpoint && c.active);
-                let rank = 1 + u8::from(active) + 2 * u8::from(id == subscription_id);
-                if rank > best {
-                    best = rank;
-                    found = Some((rule, id));
-                }
-            }
-            found
+            cfg.connections
+                .iter()
+                .filter(|endpoint| Some(endpoint.provider.as_str()) == family(client))
+                .find_map(|endpoint| {
+                    let rule = rules
+                        .clone()
+                        .find(|rule| rule.endpoint == endpoint.id && rule.catalog.is_some())?;
+                    if !cfg.api_keys.contains_key(&rule.endpoint) {
+                        return None;
+                    }
+                    let enabled = rule
+                        .catalog
+                        .as_ref()?
+                        .iter()
+                        .filter(|id| !model_disabled(cfg, &rule.endpoint, id));
+                    catalog_match(enabled, &subscription_id, client).map(|id| (rule, id))
+                })
         });
     let Some((rule, api_id)) = candidate else {
         if preferred.is_some() && subscription {
@@ -373,7 +391,7 @@ pub fn apply(
 mod tests {
     use super::*;
     #[test]
-    fn exact_then_unique_alias() {
+    fn matches_normalized_aliases() {
         let mut ids = vec!["gpt-6-3-astra".to_string(), "gpt-6-3-astra-mini".into()];
         assert_eq!(
             catalog_match(&ids, "gpt-6.3-astra", "codex"),
@@ -381,7 +399,10 @@ mod tests {
         );
         assert_eq!(catalog_match(&ids, "gpt-6.3", "codex"), None);
         ids.push("gpt_6_3_astra".into());
-        assert_eq!(catalog_match(&ids, "gpt-6.3-astra", "codex"), None);
+        assert_eq!(
+            catalog_match(&ids, "gpt-6.3-astra", "codex"),
+            Some("gpt-6-3-astra")
+        );
         assert_eq!(
             catalog_match(&ids, "gpt-6-3-astra", "codex"),
             Some("gpt-6-3-astra")
