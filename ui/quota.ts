@@ -330,3 +330,19 @@ export function hasQuota(provider: string, readings: Reading[], status: string |
   if (provider === "codex" && (status === "Limits unavailable" || status === "Codex unavailable")) return false
   return Math.max(last.short_reset, last.week_reset) > now
 }
+
+export function agyModels(description?: string | null): string[] {
+  if (!description) return []
+  const match = description.match(/models within this group:\s*(.+)/i)
+  const raw = match ? match[1] : description
+  return raw.split(/,\s*/).map(s => s.trim()).filter(Boolean)
+}
+
+export function agyPlanBadge(groups: { name: string; description?: string | null }[]): string | undefined {
+  const models = groups.flatMap(g => agyModels(g.description))
+  const hasClaude = groups.some(g => /claude/i.test(g.name)) || models.some(m => /claude/i.test(m))
+  const hasProGemini = models.some(m => /\b(carbon|neon|pro|ultra)\b/i.test(m))
+  if (hasClaude || hasProGemini) return "Paid plan"
+  if (models.length > 0) return "Starter"
+  return undefined
+}

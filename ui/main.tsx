@@ -26,7 +26,7 @@ import codex from "@lobehub/icons-static-svg/icons/codex-color.svg"
 import agy from "@lobehub/icons-static-svg/icons/antigravity-color.svg"
 import openai from "@lobehub/icons-static-svg/icons/openai.svg"
 import anthropic from "@lobehub/icons-static-svg/icons/anthropic.svg"
-import { bucketForecast, combinedTimeline, evenPaceLeft, hasQuota, hour, nearestQuotaLine, paceTimeline, quotaAt, type Reading } from "./quota"
+import { agyModels, agyPlanBadge, bucketForecast, combinedTimeline, evenPaceLeft, hasQuota, hour, nearestQuotaLine, paceTimeline, quotaAt, type Reading } from "./quota"
 import "./main.css"
 
 const brands = { claude, codex, agy, openai, anthropic }
@@ -70,7 +70,7 @@ type Snapshot = {
   priorities: Priorities
   rules: Rule[]
   codex: Record<string, string>
-  accountGroups: Record<string, { name: string; buckets: Bucket[] }[]>
+  accountGroups: Record<string, { name: string; description?: string | null; buckets: Bucket[] }[]>
   installed: string[]
   connections: Connection[]
   relayTokenRequired: boolean
@@ -1262,6 +1262,8 @@ function App() {
                     const p = c.provider
                     const group = profilesFor(p)
                     const quotaGroups = groupsFor(c.id)
+                    const agyPlan = p === "agy" ? agyPlanBadge(quotaGroups) : undefined
+                    const agyAllModels = p === "agy" ? quotaGroups.flatMap(g => agyModels(g.description)) : []
                     const status = data.codex[c.id]
                     const cachedFallback = hasCachedReadings(c)
                     const available = quotaProfiles.includes(c)
@@ -1294,6 +1296,14 @@ function App() {
                               <Icon p={p} />
                               <span className="provider-name">{detail ? c.label : names[p]}</span>
                               {detail && c.active && <span className="mode-tag cli">Preferred</span>}
+                              {agyPlan && (
+                                <span
+                                  className={`mode-tag ${agyPlan === "Paid plan" ? "cli" : "api"}`}
+                                  title={agyAllModels.length ? `Included models: ${agyAllModels.join(", ")}` : undefined}
+                                >
+                                  {agyPlan}
+                                </span>
+                              )}
                               {cachedFallback && (
                                 <span className="status-warn-pill">Limits unavailable — showing last reading</span>
                               )}
@@ -1334,9 +1344,10 @@ function App() {
                                 value={c.id}
                                 onChange={(e) => view({ ...viewed, [p]: e.target.value })}
                               >
-                                {group.map((a) => (
-                                  <option key={a.id} value={a.id}>{a.label}</option>
-                                ))}
+                                {group.map((a) => {
+                                  const plan = p === "agy" ? agyPlanBadge(groupsFor(a.id)) : undefined
+                                  return <option key={a.id} value={a.id}>{plan ? `${a.label} (${plan})` : a.label}</option>
+                                })}
                               </select>
                             ) : (
                               <span className="page-meta">{c.label}</span>
@@ -1376,9 +1387,14 @@ function App() {
                             </p>
                           ) : p === "agy" && quotaGroups.length ? (
                             <div className="agy-usage">
-                              {quotaGroups.map(group => (
+                              {quotaGroups.map(group => {
+                                const models = agyModels(group.description)
+                                return (
                                 <section key={group.name}>
                                   <h3>{group.name}</h3>
+                                  {models.length > 0 && (
+                                    <p className="agy-group-models">{models.join(" · ")}</p>
+                                  )}
                                   {group.buckets.map(bucket => (
                                     <div key={bucket.window}>
                                       <QuotaMeter
@@ -1390,7 +1406,8 @@ function App() {
                                     </div>
                                   ))}
                                 </section>
-                              ))}
+                                )
+                              })}
                             </div>
                           ) : (
                             <QuotaChart key={c.id} account={c} />

@@ -1757,7 +1757,13 @@ code {
 
 .agy-usage h3 {
   font-size: 14px;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
+}
+
+.agy-group-models {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin: 0 0 8px;
 }
 
 .agy-usage .quota-axis {

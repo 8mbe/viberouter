@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { bucketForecast, combinedTimeline, evenPaceLeft, hasQuota, hour, nearestQuotaLine, paceTimeline, quotaAt } from "../ui/quota"
+import { agyModels, agyPlanBadge, bucketForecast, combinedTimeline, evenPaceLeft, hasQuota, hour, nearestQuotaLine, paceTimeline, quotaAt } from "../ui/quota"
 
 const now = Date.UTC(2026, 11, 26)
 
@@ -46,6 +46,22 @@ test("hover picks the closest line, including vertical resets", () => {
   expect(hover(250, 60)?.label).toBe("Projected")
   expect(hover(301, 50)).toEqual({ label: "Projected", time: 75, left: 50 })
   expect(hover(100, 90)).toBeUndefined()
+})
+
+test("agy helpers parse included models and distinguish starter vs paid plans", () => {
+  expect(agyModels("Models within this group: Gemini Helium, Gemini Hydrogen"))
+    .toEqual(["Gemini Helium", "Gemini Hydrogen"])
+  expect(agyModels(undefined)).toEqual([])
+  expect(agyPlanBadge([
+    { name: "Gemini Models", description: "Models within this group: Gemini Helium, Gemini Hydrogen" },
+  ])).toBe("Starter")
+  expect(agyPlanBadge([
+    { name: "Gemini Models", description: "Models within this group: Gemini Carbon, Gemini Neon, Gemini Helium" },
+  ])).toBe("Paid plan")
+  expect(agyPlanBadge([
+    { name: "Claude Models", description: "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5" },
+  ])).toBe("Paid plan")
+  expect(agyPlanBadge([{ name: "Gemini Models" }])).toBeUndefined()
 })
 
 test("quota cards require accessible data and keep exhausted balances visible", () => {

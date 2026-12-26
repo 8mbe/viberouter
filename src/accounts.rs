@@ -25,7 +25,8 @@ pub fn profile_env(
             cmd.env("HOME", &dir)
                 .env("XDG_CONFIG_HOME", dir.join(".config"))
                 .env("XDG_DATA_HOME", dir.join(".local/share"))
-                .env("XDG_CACHE_HOME", dir.join(".cache"));
+                .env("XDG_CACHE_HOME", dir.join(".cache"))
+                .env("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1");
         }
         _ => unreachable!(),
     }
@@ -216,6 +217,8 @@ const AGY_HISTORY_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
 #[derive(Deserialize, Serialize, Clone, PartialEq)]
 pub struct Group {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub buckets: Vec<Bucket>,
 }
 #[derive(Deserialize, Serialize, Clone, PartialEq)]

@@ -647,6 +647,7 @@ mod tests {
             "agy-1".to_owned(),
             vec![accounts::Group {
                 name: "Gemini".to_owned(),
+                description: None,
                 buckets: vec![
                     accounts::Bucket {
                         window: "5h".to_owned(),
