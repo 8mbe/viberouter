@@ -59,7 +59,10 @@ pub async fn tunnel(
         || !contains(headers, "upgrade", "websocket")
         || !headers.contains_key("sec-websocket-accept")
     {
-        return Err(fail(Code::BAD_GATEWAY, "Invalid upstream WebSocket upgrade"));
+        return Err(fail(
+            Code::BAD_GATEWAY,
+            "Invalid upstream WebSocket upgrade",
+        ));
     }
     let mut response = Response::builder()
         .status(Code::SWITCHING_PROTOCOLS)

@@ -215,18 +215,18 @@ const AGY_HISTORY_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
 
 #[derive(Deserialize, Serialize, Clone, PartialEq)]
 pub struct Group {
-    name: String,
-    buckets: Vec<Bucket>,
+    pub name: String,
+    pub buckets: Vec<Bucket>,
 }
 #[derive(Deserialize, Serialize, Clone, PartialEq)]
-struct Bucket {
-    window: String,
-    remaining_fraction: Option<f64>,
-    reset_time: Option<String>,
+pub struct Bucket {
+    pub window: String,
+    pub remaining_fraction: Option<f64>,
+    pub reset_time: Option<String>,
     #[serde(default)]
-    disabled: bool,
+    pub disabled: bool,
     #[serde(default)]
-    history: VecDeque<(u64, f64)>,
+    pub history: VecDeque<(u64, f64)>,
 }
 
 fn agy_history_path() -> PathBuf {

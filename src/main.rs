@@ -10,6 +10,7 @@ mod models;
 mod openai_messages;
 mod proxy;
 mod routing;
+mod usage_hub;
 mod websocket;
 use axum::{
     body::Body,
@@ -1563,6 +1564,13 @@ async fn serve() {
         .route("/api/client-setup", post(client_setup::apply))
         .route("/api/auth", post(auth::handle))
         .route("/api/claude-status", post(accounts::receive))
+        .route("/quota.json", get(usage_hub::http_quota))
+        .route("/v0/management/auth-files", get(usage_hub::auth_files))
+        .route(
+            "/v0/management/auth-files/models",
+            get(usage_hub::auth_files_models),
+        )
+        .route("/v0/management/api-call", post(usage_hub::api_call))
         .route("/claude/v1/messages", post(relay))
         .route("/claude/v1/messages/count_tokens", post(relay))
         .route("/claude/v1/models", get(relay_models))

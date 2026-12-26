@@ -560,7 +560,7 @@ function App() {
   const [pending, setPending] = useState<Record<string, string>>({})
   const [viewed, view] = useState<Record<string, string>>({})
   const [locked, setLocked] = useState<boolean>()
-  const categories = ["Routing", "Login", "Proxy"]
+  const categories = ["Routing", "T3 Code", "Login", "Proxy"]
   const [category, setCategory] = useState(() => categories.find(x => x === readStorage("session", "viberouter.category")) ?? "Routing")
   const stateTag = useRef("")
   const noticeTimers = useRef<Record<string, number>>({})
@@ -1088,6 +1088,8 @@ function App() {
               </div>
               {category === "Login" ? (
                 <Login data={data} passkey={data.passkey} onUpdated={() => refresh()} />
+              ) : category === "T3 Code" ? (
+                <T3UsageSettings data={data} updated={updated} />
               ) : category === "Proxy" ? (
                 <section className="routing">
                   <h2>Outbound proxy</h2>
@@ -2214,6 +2216,100 @@ function RoutingSettings({ endpoints, saved, rules, save, openAPIs }: {
         })}
       </div>
       <p>API requests use the endpoint’s billing. VibeRouter checks all compatible catalogs and favors the active endpoint for equally good matches.</p>
+    </section>
+  )
+}
+
+function T3UsageSettings({ data, updated }: { data: Snapshot; updated: number }) {
+  const baseUrl = location.origin
+  const now = updated || Date.now()
+  const cli = data.connections.filter(c => official(c.provider))
+  const hasAgyQuota = (c: Connection) =>
+    c.provider === "agy" &&
+    (data.accountGroups?.[c.id] ?? []).some(group =>
+      group.buckets.some(bucket => !bucket.disabled && bucket.remaining_fraction != null),
+    )
+  const activeHttp = cli.filter(c => hasAgyQuota(c) || hasQuota(c.provider, c.readings, data.codex[c.id], now))
+  const codexCount = activeHttp.filter(c => c.provider === "codex").length
+  const claudeCount = activeHttp.filter(c => c.provider === "claude").length
+  const agyCount = activeHttp.filter(c => c.provider === "agy").length
+  const hubCount = codexCount + claudeCount
+  const profileWord = (n: number) => (n === 1 ? "profile" : "profiles")
+  const httpBreakdown = activeHttp.length
+    ? ` (${[
+        codexCount ? `${codexCount} Codex` : "",
+        claudeCount ? `${claudeCount} Claude Code` : "",
+        agyCount ? `${agyCount} Antigravity` : "",
+      ].filter(Boolean).join(", ")})`
+    : ""
+  const httpUrl = `${baseUrl}/quota.json`
+  const agyFilterUrl = `${httpUrl}?provider=agy`
+  const sshSnippet = `ssh -N -L 127.0.0.1:${data.port}:127.0.0.1:${data.port} user@server`
+
+  return (
+    <section className="routing">
+      <div className="routing-heading">
+        <h2>T3 Code usage providers</h2>
+      </div>
+      <p>
+        Connect VibeRouter in <strong>T3 Code → Settings → Providers → Usage providers</strong> to monitor account limits alongside your sessions.
+      </p>
+      <div className="directory-list">
+        <section className="connection source-priority">
+          <div className="routing-heading">
+            <div className="card-id">
+              <b>HTTP quota source</b>
+              <span className="status-ok-pill">Recommended</span>
+            </div>
+            <span className="page-meta">+ Add HTTP source</span>
+          </div>
+          <div style={{ display: "grid", gap: 10 }}>
+            <p>
+              Shows every tracked quota in VibeRouter: <strong>Codex</strong> (5-hour &amp; weekly), <strong>Claude Code</strong> (5-hour &amp; weekly), and <strong>Antigravity</strong> (all native quota groups plus manual readings).
+            </p>
+            <CodeBlock code={httpUrl} />
+            <span className="connection-note" style={{ whiteSpace: "normal" }}>
+              {activeHttp.length} {profileWord(activeHttp.length)} with active quota readings{httpBreakdown}
+            </span>
+            <p>
+              {data.relayTokenRequired
+                ? <>Enter your server&apos;s <code>VIBEROUTER_TOKEN</code> in the <strong>Bearer token</strong> field.</>
+                : <>Leave <strong>Bearer token</strong> blank (<code>VIBEROUTER_TOKEN</code> is not set).</>}
+            </p>
+          </div>
+        </section>
+        <section className="connection source-priority">
+          <div className="routing-heading">
+            <div className="card-id">
+              <b>Usage hub</b>
+            </div>
+            <span className="page-meta">+ Add hub</span>
+          </div>
+          <div style={{ display: "grid", gap: 10 }}>
+            <p>
+              Implements T3 Code&apos;s CLIProxyAPI hub protocol (<code>/v0/management/auth-files</code> and <code>/v0/management/api-call</code>) for pooled <strong>Codex</strong> and <strong>Claude Code</strong> accounts.
+            </p>
+            <CodeBlock code={baseUrl} />
+            <span className="connection-note" style={{ whiteSpace: "normal" }}>
+              {hubCount} Codex &amp; Claude Code {profileWord(hubCount)} with active quota readings
+            </span>
+            <p>
+              {data.relayTokenRequired
+                ? <>Enter your server&apos;s <code>VIBEROUTER_TOKEN</code> as the <strong>Management key</strong>.</>
+                : <>Enter any non-empty value (e.g. <code>viberouter</code>) as the <strong>Management key</strong> — T3 Code requires a non-empty key for hubs.</>}
+            </p>
+            <p>
+              To include Antigravity alongside the hub without duplicating Codex and Claude Code, also add <code>{agyFilterUrl}</code> via <strong>+ Add HTTP source</strong>{agyCount ? ` (${agyCount} active)` : ""}.
+            </p>
+          </div>
+        </section>
+      </div>
+      {!data.localSetup && (
+        <>
+          <p>If VibeRouter runs on a server, open an SSH tunnel from your computer and keep it running before adding the URL above in T3 Code.</p>
+          <CodeBlock code={sshSnippet} />
+        </>
+      )}
     </section>
   )
 }

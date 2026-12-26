@@ -299,7 +299,9 @@ pub async fn handle(
             cfg.login.key = Some(
                 web.finish_passkey_registration(&credential, &state)
                     .map_err(|_| {
-                        key_error("Passkey registration verification failed. Try again on localhost.")
+                        key_error(
+                            "Passkey registration verification failed. Try again on localhost.",
+                        )
                     })?,
             );
             save(&s, Arc::new(cfg)).await?;
@@ -320,10 +322,7 @@ pub async fn handle(
             let mut a = s.access.lock().unwrap();
             a.challenges.retain(|_, (until, _)| *until > now());
             if a.challenges.len() >= 32 {
-                return Err(fail(
-                    Code::TOO_MANY_REQUESTS,
-                    "Try again in two minutes.",
-                ));
+                return Err(fail(Code::TOO_MANY_REQUESTS, "Try again in two minutes."));
             }
             a.challenges
                 .insert(challenge.clone(), (now() + 120000, state));
@@ -338,17 +337,16 @@ pub async fn handle(
                 .remove(&input.challenge)
                 .filter(|(until, _)| *until > now())
                 .ok_or_else(|| {
-                    key_error(
-                        "Passkey challenge expired. Click Sign in with passkey to try again.",
-                    )
+                    key_error("Passkey challenge expired. Click Sign in with passkey to try again.")
                 })?;
-            let credential = serde_json::from_value(input.credential).map_err(|_| {
-                key_error("Invalid passkey response. Try signing in again.")
-            })?;
+            let credential = serde_json::from_value(input.credential)
+                .map_err(|_| key_error("Invalid passkey response. Try signing in again."))?;
             let result = web
                 .finish_passkey_authentication(&credential, &state)
                 .map_err(|_| {
-                    key_error("Passkey verification failed. Try again or sign in with your password.")
+                    key_error(
+                        "Passkey verification failed. Try again or sign in with your password.",
+                    )
                 })?;
             let _guard = s.edit.lock().await;
             let mut cfg = Config::clone(&s.config.lock().unwrap());

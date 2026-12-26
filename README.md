@@ -84,8 +84,17 @@ Codex token counts come from recent usage events in the last 512 KiB of up to ei
 
 The chart converts weekly quota into five-hour equivalents using the measured usage rates and shows the lower balance. Use the zoom controls to view an hour, six hours, a day or the full forecast. The forecast estimates usage from changes in the reported percentages and simulates continued use until the next weekly reset. Weekly usage pauses during five-hour lockouts.
 
+## T3 Code usage hub
+
+Connect VibeRouter in **T3 Code → Settings → Providers → Usage providers** using either protocol (or combine them):
+
+- **HTTP quota source (`+ Add HTTP source`, recommended):** Point T3 Code at `http://127.0.0.1:8317/quota.json` for complete coverage of **Codex** (5-hour & weekly), **Claude Code** (5-hour & weekly), and **Antigravity** (all native quota groups plus manual readings). Pass `?provider=agy` (`http://127.0.0.1:8317/quota.json?provider=agy`) if you also add the usage hub and want to avoid duplicating Codex and Claude Code.
+- **Usage hub (`+ Add hub`):** Point T3 Code at `http://127.0.0.1:8317` to use the CLIProxyAPI hub protocol (`/v0/management/auth-files` and `/v0/management/api-call`) for pooled **Codex** and **Claude Code** accounts.
+
+When `VIBEROUTER_TOKEN` is set on the server, enter it in T3 Code's **Bearer token** field (HTTP quota source) or **Management key** field (usage hub). When `VIBEROUTER_TOKEN` is unset, leave **Bearer token** blank for HTTP quota sources; for usage hubs, enter any non-empty value (for example, `viberouter`) because T3 Code requires a non-empty management key.
+
 ## Verification
 
-Run `bunx --bun tsc`, `cargo fmt --check` and, after a release build, `bun tests/smoke.ts` and `bun tests/history.ts`. Both use an isolated configuration. The smoke test uses a loopback provider. The history test uses a stub Codex to check the quota journal and restart recovery.
+Run `bunx --bun tsc`, `cargo fmt --check` and, after a release build, `bun tests/smoke.ts`, `bun tests/history.ts`, and `bun tests/t3-usage.ts`. All use an isolated configuration. The smoke test uses a loopback provider. The history test uses a stub Codex to check the quota journal and restart recovery. The T3 usage test verifies both the HTTP quota source and CLIProxyAPI hub endpoints.
 
 See the [plan and benchmark results](PLAN.md) and [original design gallery](opendesign/mockups/provider-comparison/index.html). Provider artwork comes from [Lobe Icons](https://github.com/lobehub/lobe-icons). Interface icons come from [Lucide](https://lucide.dev).
