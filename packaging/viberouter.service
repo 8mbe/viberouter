@@ -5,6 +5,7 @@ After=network.target
 [Service]
 Type=simple
 ExecStart=%h/.local/bin/viberouter
+Environment=PATH=%h/.local/bin:%h/.bun/bin:/usr/local/bin:/usr/bin
 EnvironmentFile=-%h/.config/viberouter/environment
 Restart=on-failure
 RestartSec=5
