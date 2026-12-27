@@ -83,11 +83,17 @@ Codex token counts come from recent usage events in the last 512 KiB of up to ei
 
 The chart converts weekly quota into five-hour equivalents using the measured usage rates and shows the lower balance. Use the zoom controls to view an hour, six hours, a day or the full forecast. The forecast estimates usage from changes in the reported percentages and simulates continued use until the next weekly reset. Weekly usage pauses during five-hour lockouts.
 
+## Custom API balances
+
+In **APIs**, add or edit an endpoint to enter its current USD balance. Leave it blank to track usage alone. Open **Usage and pricing** to see daily tokens for the last 30 UTC days and all-time counts by model. Enter a model ID and choose **Fetch OpenRouter rates**, or enter your provider's prices per million tokens. Check the rates and choose **Save price**. The browser downloads the public catalog without sending the endpoint URL, model ID or API key. Blank cache rates use the input price.
+
+The estimate uses token counts from successful HTTP relay responses, including streamed events. Calls outside VibeRouter, WebSocket traffic, responses without usage and fees unrelated to tokens are excluded. Unpriced models still appear in the chart. Changing a price recalculates past costs. Entering a new balance starts a new spending period and keeps the usage history.
+
 ## T3 Code usage hub
 
 Connect VibeRouter in **T3 Code → Settings → Providers → Usage providers** using either protocol (or combine them):
 
-- **HTTP quota source (`+ Add HTTP source`, recommended):** Point T3 Code at `http://127.0.0.1:8317/quota.json` for complete coverage of **Codex** (5-hour & weekly), **Claude Code** (5-hour & weekly), and **Antigravity** (all native quota groups plus manual readings). Pass `?provider=agy` (`http://127.0.0.1:8317/quota.json?provider=agy`) if you also add the usage hub and want to avoid duplicating Codex and Claude Code.
+- **HTTP quota source (`+ Add HTTP source`, recommended):** Point T3 Code at `http://127.0.0.1:8317/quota.json` for complete coverage of **Codex** (5-hour & weekly), **Claude Code** (5-hour & weekly), **Antigravity** (all native quota groups plus manual readings), and custom APIs with a balance. Each API shows the estimated dollars left and the percentage spent since the latest balance entry. Pass `?provider=agy,openai,anthropic` if you also add the usage hub and want to avoid duplicating Codex and Claude Code.
 - **Usage hub (`+ Add hub`):** Point T3 Code at `http://127.0.0.1:8317` to use the CLIProxyAPI hub protocol (`/v0/management/auth-files` and `/v0/management/api-call`) for pooled **Codex** and **Claude Code** accounts.
 
 When `VIBEROUTER_TOKEN` is set on the server, enter it in T3 Code's **Bearer token** field (HTTP quota source) or **Management key** field (usage hub). When `VIBEROUTER_TOKEN` is unset, leave **Bearer token** blank for HTTP quota sources; for usage hubs, enter any non-empty value (for example, `viberouter`) because T3 Code requires a non-empty management key.

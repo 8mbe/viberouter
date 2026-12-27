@@ -2314,3 +2314,23 @@ code {
 
 .probe-ok { color: var(--status-ok); }
 .probe-error { color: var(--status-danger); }
+
+.api-usage { padding: 0 20px 14px; font-size: 13px; color: var(--text-secondary); }
+.api-usage summary { cursor: pointer; }
+.api-usage strong, .api-usage summary:hover { color: var(--brand-text); }
+.usage-body, .usage-body form { display: grid; gap: 12px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.usage-body { margin-top: 16px; }
+.usage-body form { border-top: 1px solid var(--border); padding-top: 14px; }
+.usage-body p { margin: 0; line-height: 1.5; }
+.usage-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: space-between; }
+.usage-tools .field-input { flex: 1 1 160px; min-width: 0; max-width: 100%; }
+.usage-tools select.field-input { max-width: min(260px,100%); }
+.usage-rates { display: grid; grid-template-columns: repeat(auto-fit,minmax(120px,1fr)); gap: 10px; }
+.usage-rates input { margin-top: 5px; width: 100%; }
+.usage-bars { display: flex; align-items: end; gap: 4px; height: 110px; background: repeating-linear-gradient(to top,var(--grid-line) 0 1px, transparent 1px 25%); margin-bottom: 6px; }
+.usage-bars span { flex: 1; background: var(--brand); border-radius: 3px 3px 0 0; }
+.usage-bars span:hover { opacity: .7; }
+.usage-body table { width: 100%; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.usage-body caption { text-align: left; padding-block: 6px; font-weight: 600; }
+.usage-body :is(th,td) { text-align: right; padding: 6px; border-bottom: 1px solid var(--grid-line); }
+.usage-body :is(th,td):first-child { text-align: left; padding-left: 0; }

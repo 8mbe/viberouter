@@ -236,9 +236,7 @@ pub fn build_http_quota(
     let mut accounts_out = Vec::new();
     for connection in &config.connections {
         let provider = connection.provider.as_str();
-        if !CLIS.contains(&provider) {
-            continue;
-        }
+
         if let Some(ref allowed) = filter {
             if !allowed.iter().any(|p| p == provider) {
                 continue;
@@ -246,6 +244,32 @@ pub fn build_http_quota(
         }
         let id = connection.id.trim();
         if id.is_empty() {
+            continue;
+        }
+        if !CLIS.contains(&provider) {
+            if let Some(start) = connection.billing.balance {
+                let spent = connection.billing.spent();
+                accounts_out.push(HttpQuotaAccount {
+                    id: id.into(),
+                    label: format!("{} · ${:.2} left", connection.label, start - spent),
+                    windows: vec![HttpQuotaWindow {
+                        id: "balance".into(),
+                        kind: "other",
+                        label: if connection.billing.missing_prices() {
+                            "API balance · Missing prices"
+                        } else {
+                            "API balance"
+                        }
+                        .into(),
+                        used_percent: if start > 0. {
+                            (100. * spent / start).min(100.)
+                        } else {
+                            100.
+                        },
+                        resets_at: None,
+                    }],
+                });
+            }
             continue;
         }
         let status = codex.get(&connection.id).copied();
@@ -528,6 +552,7 @@ mod tests {
             url: String::new(),
             favicon: String::new(),
             active: false,
+            billing: Default::default(),
             readings,
         }
     }

@@ -1,6 +1,7 @@
 mod accounts;
 mod anthropic_responses;
 mod auth;
+mod billing;
 mod cache;
 mod client_setup;
 mod codex;
@@ -67,6 +68,8 @@ struct Connection {
     #[serde(default)]
     favicon: String,
     active: bool,
+    #[serde(default)]
+    billing: billing::Billing,
     readings: Vec<Reading>,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -112,6 +115,7 @@ fn load() -> Config {
                 url: String::new(),
                 favicon: String::new(),
                 active: true,
+                billing: Default::default(),
                 readings: vec![],
             })
             .into(),
@@ -424,6 +428,9 @@ async fn status(State(s): State<App>, h: HeaderMap) -> Result<Response, Failure>
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Edit {
+    balance: Option<f64>,
+    reset_balance: bool,
+    price: Option<billing::Price>,
     priorities: Option<HashMap<String, bool>>,
     rules: Option<Vec<routing::Rule>>,
     action: String,
@@ -634,6 +641,7 @@ async fn edit(
                 active,
                 url: String::new(),
                 favicon: String::new(),
+                billing: Default::default(),
                 readings: vec![],
             });
             save(&s, Arc::new(cfg)).await?;
@@ -724,8 +732,12 @@ async fn edit(
             active,
             url,
             favicon,
+            billing: Default::default(),
             readings: vec![],
         });
+        if !CLIS.contains(&p) {
+            list.last_mut().unwrap().billing.reset(e.balance)?;
+        }
         if let Some(selection) = e.proxy.as_deref().filter(|_| !CLIS.contains(&p)) {
             proxy::assign(&mut cfg, &id, selection)?;
         }
@@ -766,7 +778,11 @@ async fn edit(
                 }
                 list[i].label = name.into();
             }
+            "price" if !CLIS.contains(&p.as_str()) => list[i].billing.price(e.model, e.price)?,
             "update" => {
+                if e.reset_balance || e.balance.is_some() {
+                    list[i].billing.reset(e.balance)?;
+                }
                 if CLIS.contains(&p.as_str()) {
                     return Err(fail(
                         Code::BAD_REQUEST,
@@ -1307,27 +1323,44 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
             )
         })?;
 
-    let req = if cfg.disabled_models.contains_key(&endpoint.id) {
-        if req.method() == axum::http::Method::GET {
+    let restricted = cfg.disabled_models.contains_key(&endpoint.id);
+    let mut input = None;
+    let req = if req.method() == axum::http::Method::GET {
+        if restricted {
             return Err(fail(
                 Code::UPGRADE_REQUIRED,
                 "Use HTTP POST to apply model availability",
             ));
         }
+        req
+    } else if restricted
+        || (!req.headers().contains_key(header::CONTENT_ENCODING)
+            && req
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .is_some_and(|v| v.as_bytes().starts_with(b"application/json")))
+    {
         let (parts, body) = req.into_parts();
         let body = read_relay_body(body).await?;
-        let (_, model) = model_request(&body)?;
-        if routing::model_disabled(&cfg, &endpoint.id, &model) {
-            return Err(fail(
-                Code::NOT_FOUND,
-                "This model is disabled on the selected API endpoint",
-            ));
+        match model_request(&body) {
+            Ok((value, model)) => {
+                if routing::model_disabled(&cfg, &endpoint.id, &model) {
+                    return Err(fail(
+                        Code::NOT_FOUND,
+                        "This model is disabled on the selected API endpoint",
+                    ));
+                }
+                input = Some((value, model));
+            }
+            Err(err) if restricted => return Err(err),
+            Err(_) => {}
         }
         Request::from_parts(parts, Body::from(body))
     } else {
         req
     };
-    forward(&s, &cfg, req, RelayTarget::api(&cfg, endpoint), None)
+    let routed = input.as_ref().map(|(value, model)| (value, model.as_str()));
+    forward(&s, &cfg, req, RelayTarget::api(&cfg, endpoint), routed)
         .await?
         .respond()
         .await
@@ -1598,6 +1631,14 @@ async fn forward(
             out.bearer_auth(key)
         };
     }
+    if chat && provider == "openai" && !subscription {
+        if let Some(input) = payload.as_mut().filter(|v| {
+            v["stream"] == true
+                && (v["stream_options"].is_null() || v["stream_options"].is_object())
+        }) {
+            input["stream_options"]["include_usage"] = json!(true);
+        }
+    }
     let downstream = upgrade.then(|| hyper::upgrade::on(&mut req));
     let stream = payload
         .as_ref()
@@ -1673,7 +1714,23 @@ async fn forward(
         start,
     );
     Ok(Forwarded {
-        upstream: response?,
+        upstream: if !subscription
+            && code.is_success()
+            && !path_for_log(route).ends_with("count_tokens")
+        {
+            billing::observe(
+                s.clone(),
+                proxy.into(),
+                payload
+                    .as_ref()
+                    .and_then(|v| v["model"].as_str())
+                    .unwrap_or_default()
+                    .into(),
+                response?,
+            )
+        } else {
+            response?
+        },
         requested_model,
         reverse_bridge,
         alternate_openai,

@@ -1,3 +1,4 @@
+import { ApiUsage, remaining, type Billing } from "./billing"
 import React, { useEffect, useRef, useState } from "react"
 import { createRoot } from "react-dom/client"
 import {
@@ -43,6 +44,7 @@ const official = (p: Provider) => providers.indexOf(p) < 3
 const cliProviders = providers.filter(official)
 
 type Connection = {
+  billing: Billing
   id: string
   label: string
   provider: Provider
@@ -533,6 +535,8 @@ const pages = { Quotas: Gauge, Providers: Server, APIs: Cable, Logs, Settings }
 type Page = keyof typeof pages | Provider
 type Dialog = { action: "reading" | "add" | "delete" | "update" | "rename"; provider: Provider; id?: string }
 type ModalPayload = Dialog & {
+  balance?: number | null
+  reset_balance?: boolean
   label?: string
   url?: string
   favicon?: string
@@ -1633,6 +1637,12 @@ function App() {
                             </button>
                           </div>
                         </div>
+                        <ApiUsage billing={c.billing} id={c.id}
+                          catalog={data.rules.find(rule => rule.endpoint === c.id)?.catalog ?? modelCache.get(c.id)?.models.map(m => m.id) ?? []}
+                          save={async (model, price) => {
+                            await request("/api/edit", { action: "price", id: c.id, model, price })
+                            await refresh()
+                          }} />
                         {catalog === c.id && (
                           <EndpointModels
                             key={c.id}
@@ -1774,6 +1784,11 @@ function DialogModal({
 
   const [label, setLabel] = useState(current?.label ?? "")
   const [url, setUrl] = useState(current?.url ?? "")
+  const [balance, setBalance] = useState(() => {
+    const value = current && remaining(current.billing)
+    return value == null ? "" : String(Number(value.toFixed(8)))
+  })
+  const [balanceEdited, setBalanceEdited] = useState(false)
   const [favicon, setFavicon] = useState(current?.favicon ?? "")
   const [proxy, setProxy] = useState(proxyMode(currentProxy, true))
   const [apiKey, setApiKey] = useState("")
@@ -1807,6 +1822,7 @@ function DialogModal({
     }
   } else if (dialog.action !== "delete") {
     if (nameError) formMissingHint = "Enter a name to continue."
+    else if (balanceEdited && balance && !(Number(balance) >= 0 && Number(balance) <= 1e12)) formMissingHint = "Enter a nonnegative balance up to one trillion."
     else if (urlCheck.error) formMissingHint = "Enter a valid base URL to continue."
     else if (faviconError) formMissingHint = "Fix the favicon URL under Advanced."
   }
@@ -1838,6 +1854,7 @@ function DialogModal({
       ...dialog,
       label: label.trim(),
       ...(!isOfficial ? {
+        ...(balanceEdited ? { balance: balance === "" ? null : Number(balance), reset_balance: true } : {}),
         url: urlCheck.normalized,
         favicon: favicon.trim(),
         api_key: removeKey ? "" : apiKey,
@@ -2027,6 +2044,12 @@ function DialogModal({
                 )
               ) : (
                 <>
+                  <div className="field-group">
+                    <label className="field-header" htmlFor="dialog-balance">Current balance in USD (optional)</label>
+                    <input id="dialog-balance" className="field-input" type="number" step="any" min="0"
+                      placeholder="No balance" value={balance} onChange={e => { setBalance(e.target.value); setBalanceEdited(true) }} />
+                    <span className="connection-note" style={{whiteSpace:"normal"}}>Enter a new balance to start counting costs from now. Clear it to hide the balance in T3 Code.</span>
+                  </div>
                   <div className="field-group">
                     <label className="field-header" htmlFor="dialog-url">Base URL</label>
                     <input
@@ -2268,6 +2291,7 @@ function T3UsageSettings({ data, updated }: { data: Snapshot; updated: number })
   const codexCount = activeHttp.filter(c => c.provider === "codex").length
   const claudeCount = activeHttp.filter(c => c.provider === "claude").length
   const agyCount = activeHttp.filter(c => c.provider === "agy").length
+  const balanceCount = data.connections.filter(c => !official(c.provider) && c.billing.balance != null).length
   const hubCount = codexCount + claudeCount
   const profileWord = (n: number) => (n === 1 ? "profile" : "profiles")
   const httpBreakdown = activeHttp.length
@@ -2278,7 +2302,7 @@ function T3UsageSettings({ data, updated }: { data: Snapshot; updated: number })
       ].filter(Boolean).join(", ")})`
     : ""
   const httpUrl = `${baseUrl}/quota.json`
-  const agyFilterUrl = `${httpUrl}?provider=agy`
+  const agyFilterUrl = `${httpUrl}?provider=agy,openai,anthropic`
   const sshSnippet = `ssh -N -L 127.0.0.1:${data.port}:127.0.0.1:${data.port} user@server`
 
   return (
@@ -2300,11 +2324,11 @@ function T3UsageSettings({ data, updated }: { data: Snapshot; updated: number })
           </div>
           <div style={{ display: "grid", gap: 10 }}>
             <p>
-              Shows every tracked quota in VibeRouter: <strong>Codex</strong> (5-hour &amp; weekly), <strong>Claude Code</strong> (5-hour &amp; weekly), and <strong>Antigravity</strong> (all native quota groups plus manual readings).
+              Shows every tracked quota in VibeRouter: <strong>Codex</strong> (5-hour &amp; weekly), <strong>Claude Code</strong> (5-hour &amp; weekly), <strong>Antigravity</strong> (all native quota groups plus manual readings), and custom APIs with a balance.
             </p>
             <CodeBlock code={httpUrl} />
             <span className="connection-note" style={{ whiteSpace: "normal" }}>
-              {activeHttp.length} {profileWord(activeHttp.length)} with active quota readings{httpBreakdown}
+              {activeHttp.length} {profileWord(activeHttp.length)} with active quota readings{httpBreakdown} · {balanceCount} API balances
             </span>
             <p>
               {data.relayTokenRequired
@@ -2334,7 +2358,7 @@ function T3UsageSettings({ data, updated }: { data: Snapshot; updated: number })
                 : <>Enter any non-empty value (e.g. <code>viberouter</code>) as the <strong>Management key</strong> — T3 Code requires a non-empty key for hubs.</>}
             </p>
             <p>
-              To include Antigravity alongside the hub without duplicating Codex and Claude Code, also add <code>{agyFilterUrl}</code> via <strong>+ Add HTTP source</strong>{agyCount ? ` (${agyCount} active)` : ""}.
+              To include Antigravity and API balances alongside the hub without duplicating Codex and Claude Code, also add <code>{agyFilterUrl}</code> via <strong>+ Add HTTP source</strong>{agyCount ? ` (${agyCount} active)` : ""}.
             </p>
           </div>
         </section>

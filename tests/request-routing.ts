@@ -113,6 +113,9 @@ try {
   check(!code && out.includes("Anthropic text"),"Codex could not read the converted Anthropic stream: "+err.slice(-700))
  }
  const endpoints=(await status()).connections
+ check(endpoints.some((c:any)=>c.billing.totals.alpha?.input>=7),"Missing translated Chat usage")
+ check(endpoints.some((c:any)=>c.billing.totals.beta?.output>=3),"Missing translated Responses usage")
+ check(endpoints.some((c:any)=>c.billing.totals.gamma?.input>=5),"Missing translated Anthropic usage")
  const byLabel=(label:string)=>endpoints.find((c:any)=>c.label===label).id
  const setDisabled=(label:string,model:string,disabled:boolean)=>
   edit({action:"model-availability",id:byLabel(label),model,disabled})
