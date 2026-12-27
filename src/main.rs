@@ -1,6 +1,7 @@
 mod accounts;
 mod anthropic_responses;
 mod auth;
+mod auto_start;
 mod billing;
 mod cache;
 mod client_setup;
@@ -83,6 +84,8 @@ struct Config {
     #[serde(default)]
     priorities: HashMap<String, bool>,
     #[serde(default)]
+    auto_start_limits: HashMap<String, bool>,
+    #[serde(default)]
     rules: Vec<routing::Rule>,
     connections: Vec<Connection>,
     #[serde(default)]
@@ -103,6 +106,7 @@ fn load() -> Config {
         proxies: Default::default(),
         saved_proxies: vec![],
         priorities: Default::default(),
+        auto_start_limits: Default::default(),
         rules: vec![],
         disabled_models: Default::default(),
         encrypted_keys: Default::default(),
@@ -240,6 +244,9 @@ struct App {
     launcher_token: String,
     groups: Arc<Mutex<HashMap<String, Vec<accounts::Group>>>>,
     agy_wake: Arc<tokio::sync::Notify>,
+    auto_start_wake: Arc<tokio::sync::Notify>,
+    auto_start_status: Arc<Mutex<HashMap<String, auto_start::Status>>>,
+    codex_unstarted: Arc<Mutex<std::collections::HashSet<String>>>,
     catalog_wake: Arc<tokio::sync::Notify>,
     local_setup: bool,
     port: u16,
@@ -289,6 +296,8 @@ struct Snapshot<'a> {
     password: bool,
     passkey: bool,
     priorities: &'a HashMap<String, bool>,
+    auto_start_limits: &'a HashMap<String, bool>,
+    auto_start_status: HashMap<String, auto_start::Status>,
     rules: &'a [routing::Rule],
     disabled_models: &'a HashMap<String, std::collections::BTreeSet<String>>,
     groups: Vec<accounts::Group>,
@@ -403,6 +412,8 @@ async fn status(State(s): State<App>, h: HeaderMap) -> Result<Response, Failure>
         password: config.login.enabled(),
         passkey: config.login.key.is_some(),
         priorities: &config.priorities,
+        auto_start_limits: &config.auto_start_limits,
+        auto_start_status: s.auto_start_status.lock().unwrap().clone(),
         rules: &config.rules,
         disabled_models: &config.disabled_models,
         groups: account_groups.get("agy").cloned().unwrap_or_default(),
@@ -432,6 +443,7 @@ struct Edit {
     reset_balance: bool,
     price: Option<billing::Price>,
     priorities: Option<HashMap<String, bool>>,
+    auto_start_limits: Option<HashMap<String, bool>>,
     rules: Option<Vec<routing::Rule>>,
     action: String,
     id: String,
@@ -682,6 +694,27 @@ async fn edit(
             ));
         }
         cfg.priorities = priorities;
+    } else if e.action == "auto-start-limits" {
+        let auto_start_limits = e.auto_start_limits.ok_or_else(|| {
+            fail(
+                Code::BAD_REQUEST,
+                "Missing auto-start limit settings. Refresh the page and try again.",
+            )
+        })?;
+        if auto_start_limits.keys().any(|id| {
+            !list
+                .iter()
+                .any(|c| c.id == *id && CLIS.contains(&c.provider.as_str()))
+        }) {
+            return Err(fail(
+                Code::BAD_REQUEST,
+                "Auto-start limits only support subscription CLI accounts.",
+            ));
+        }
+        cfg.auto_start_limits = auto_start_limits
+            .into_iter()
+            .filter(|(_, enabled)| *enabled)
+            .collect();
     } else if e.action == "routing" {
         let mut rules = e.rules.ok_or_else(|| {
             fail(
@@ -865,6 +898,7 @@ async fn edit(
                 }
                 cfg.rules.retain(|rule| rule.endpoint != e.id);
                 cfg.disabled_models.remove(&e.id);
+                cfg.auto_start_limits.remove(&e.id);
                 cfg.api_keys.remove(&e.id);
                 cfg.proxies.remove(&e.id);
                 cfg.api_keys.remove(&format!("proxy:{}", e.id));
@@ -967,8 +1001,19 @@ async fn edit(
     if refresh_catalogs {
         s.catalog_wake.notify_one();
     }
+    if e.action == "auto-start-limits" {
+        let enabled = s.config.lock().unwrap().auto_start_limits.clone();
+        s.auto_start_status
+            .lock()
+            .unwrap()
+            .retain(|id, _| enabled.get(id) == Some(&true));
+        s.auto_start_wake.notify_one();
+        s.touch();
+    }
     if e.action == "delete" {
         s.codex.lock().unwrap().remove(&e.id);
+        s.auto_start_status.lock().unwrap().remove(&e.id);
+        s.codex_unstarted.lock().unwrap().remove(&e.id);
         let removed = {
             let mut groups = s.groups.lock().unwrap();
             groups.remove(&e.id).map(|_| groups.clone())
@@ -977,6 +1022,9 @@ async fn edit(
             let _ = tokio::task::spawn_blocking(move || accounts::save_agy_groups(&snapshot)).await;
         }
         s.touch();
+    }
+    if e.action == "reading" {
+        s.auto_start_wake.notify_one();
     }
     if e.provider == "agy" {
         s.agy_wake.notify_one();
@@ -1909,6 +1957,9 @@ async fn serve() {
         launcher_token: routing::issue_token().expect("Create private launcher token"),
         groups: Arc::new(Mutex::new(agy_groups)),
         agy_wake: Default::default(),
+        auto_start_wake: Default::default(),
+        auto_start_status: Default::default(),
+        codex_unstarted: Default::default(),
         catalog_wake: Default::default(),
         local_setup: env::var("VIBEROUTER_LOCAL_SETUP").as_deref() == Ok("1"),
         port,
@@ -1933,6 +1984,7 @@ async fn serve() {
     tokio::spawn(billing::refresh_prices(app.clone()));
     tokio::spawn(accounts::antigravity(app.clone()));
     tokio::spawn(codex::monitor(app.clone()));
+    tokio::spawn(auto_start::monitor(app.clone()));
     let access = app.clone();
     let router = Router::new()
         .route("/", get(|| async { Html(include_str!("../index.html")) }))

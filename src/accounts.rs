@@ -209,6 +209,7 @@ pub async fn receive(
     )
     .await?;
     s.set_codex(v.id, "Monitoring");
+    s.auto_start_wake.notify_one();
     Ok(Code::NO_CONTENT)
 }
 
@@ -381,6 +382,7 @@ pub async fn antigravity(s: App) {
             };
             if let Some(snapshot) = snapshot {
                 let _ = tokio::task::spawn_blocking(move || save_agy_groups(&snapshot)).await;
+                s.auto_start_wake.notify_one();
                 s.touch();
             }
         }

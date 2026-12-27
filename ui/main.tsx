@@ -64,6 +64,11 @@ type Rule = {
   defaultModel: boolean
 }
 type Priorities = Partial<Record<"codex" | "claude", boolean>>
+type AutoStartStatus = {
+  state: "idle" | "pinging" | "pinged" | "error"
+  lastPing?: number
+  error?: string
+}
 type Bucket = { window: string; remaining_fraction?: number; reset_time?: string; disabled: boolean; history: [number, number][] }
 type SavedProxy = { id: string; label: string; address: string }
 type Snapshot = {
@@ -72,6 +77,8 @@ type Snapshot = {
   password: boolean
   passkey: boolean
   priorities: Priorities
+  autoStartLimits?: Record<string, boolean>
+  autoStartStatus?: Record<string, AutoStartStatus>
   rules: Rule[]
   disabledModels: Record<string, string[]>
   codex: Record<string, string>
@@ -577,8 +584,8 @@ function App() {
   const [pending, setPending] = useState<Record<string, string>>({})
   const [viewed, view] = useState<Record<string, string>>({})
   const [locked, setLocked] = useState<boolean>()
-  const categories = ["Routing", "T3 Code", "Login", "Proxy"]
-  const [category, setCategory] = useState(() => categories.find(x => x === readStorage("session", "viberouter.category")) ?? "Routing")
+  const categories = ["Routing", "Limits", "T3 Code", "Login", "Proxy"] as const
+  const [category, setCategory] = useState<(typeof categories)[number]>(() => categories.find(x => x === readStorage("session", "viberouter.category")) ?? "Routing")
   const stateTag = useRef("")
   const noticeTimers = useRef<Record<string, number>>({})
   const hasDataRef = useRef(false)
@@ -1105,6 +1112,17 @@ function App() {
               </div>
               {category === "Login" ? (
                 <Login data={data} passkey={data.passkey} onUpdated={() => refresh()} />
+              ) : category === "Limits" ? (
+                <LimitsSettings
+                  data={data}
+                  accounts={cliConnections}
+                  updated={updated}
+                  save={async autoStartLimits => {
+                    await request("/api/edit", { action: "auto-start-limits", auto_start_limits: autoStartLimits }, undefined, "save auto-start limits")
+                    setData(cur => cur && { ...cur, autoStartLimits })
+                    await refresh()
+                  }}
+                />
               ) : category === "T3 Code" ? (
                 <T3UsageSettings data={data} updated={updated} />
               ) : category === "Proxy" ? (
@@ -2278,6 +2296,231 @@ function RoutingSettings({ endpoints, saved, rules, disabledModels, save, openAP
         })}
       </div>
       <p>API requests use the endpoint’s billing. VibeRouter tries other matching endpoints if a provider fails before a response starts.</p>
+    </section>
+  )
+}
+
+function formatLastPing(t: number, now: number): string {
+  const diff = now - t
+  if (diff < 60_000) return "just now"
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)}m ago`
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`
+  return when(t)
+}
+
+function LimitsSettings({ data, accounts, updated, save }: {
+  data: Snapshot
+  accounts: Connection[]
+  updated: number
+  save: (autoStartLimits: Record<string, boolean>) => Promise<void>
+}) {
+  const saved = data.autoStartLimits ?? {}
+  const runtimeMap = data.autoStartStatus ?? {}
+  const [pendingId, setPendingId] = useState<string>()
+  const [pendingLimits, setPendingLimits] = useState<Record<string, boolean>>()
+  const [statusById, setStatusById] = useState<Record<string, { text: string; kind: "ok" | "error" | "saving" }>>({})
+  const timers = useRef<Record<string, number>>({})
+  const now = updated || Date.now()
+  const allEnabled = accounts.length > 0 && accounts.every(account => saved[account.id] === true)
+
+  useEffect(() => () => {
+    Object.values(timers.current).forEach(t => window.clearTimeout(t))
+  }, [])
+
+  function markSaved(ids: string[]) {
+    setStatusById(prev => {
+      const next = { ...prev }
+      for (const id of ids) next[id] = { text: "Saved", kind: "ok" }
+      return next
+    })
+    for (const id of ids) {
+      window.clearTimeout(timers.current[id])
+      timers.current[id] = window.setTimeout(() => {
+        setStatusById(prev => {
+          if (prev[id]?.kind !== "ok") return prev
+          const copy = { ...prev }
+          delete copy[id]
+          return copy
+        })
+      }, 2500)
+    }
+  }
+
+  async function apply(key: string, next: Record<string, boolean>, changedIds: string[]) {
+    setPendingId(key)
+    setPendingLimits(next)
+    setStatusById(prev => {
+      const copy = { ...prev }
+      for (const id of changedIds) copy[id] = { text: "Saving…", kind: "saving" }
+      return copy
+    })
+    try {
+      await save(next)
+      markSaved(changedIds)
+    } catch (e) {
+      const msg = formatError(e, "save auto-start limits")
+      setStatusById(prev => {
+        const copy = { ...prev }
+        for (const id of changedIds) copy[id] = { text: msg, kind: "error" }
+        return copy
+      })
+    } finally {
+      setPendingId(undefined)
+      setPendingLimits(undefined)
+    }
+  }
+
+  function choose(accountId: string, enabled: boolean) {
+    if (pendingId || (saved[accountId] === true) === enabled) return
+    void apply(accountId, { ...saved, [accountId]: enabled }, [accountId])
+  }
+
+  function toggleAll() {
+    if (pendingId || accounts.length === 0) return
+    const enable = !allEnabled
+    const next = { ...saved }
+    const changedIds: string[] = []
+    for (const account of accounts) {
+      if ((saved[account.id] === true) !== enable) changedIds.push(account.id)
+      next[account.id] = enable
+    }
+    if (changedIds.length === 0) return
+    void apply("all", next, changedIds)
+  }
+
+  function accountNote(account: Connection): string {
+    const runtime = runtimeMap[account.id]
+    const status = data.codex[account.id]
+    let base: string
+
+    if (!data.installed.includes(account.provider)) {
+      base = "CLI not installed"
+    } else if (status === "Signed out" || status === "Sign-in failed") {
+      base = `${status} — sign in before auto-start can ping`
+    } else if (status === "API key · no plan limits") {
+      base = status
+    } else if (account.provider === "agy") {
+      const buckets = (data.accountGroups?.[account.id] ?? []).flatMap(group =>
+        group.buckets.filter(bucket => {
+          if (bucket.disabled) return false
+          const w = bucket.window.toLowerCase()
+          return w === "5h" || w.includes("hour") || w.includes("session")
+        }),
+      )
+      const resets = buckets
+        .map(bucket => (bucket.reset_time ? Date.parse(bucket.reset_time) : NaN))
+        .filter(Number.isFinite)
+      const nextReset = resets.filter(t => t > now).sort((a, b) => a - b)[0]
+      if (nextReset != null) {
+        base = "5-hour window resets " + when(nextReset)
+      } else if (buckets.length > 0) {
+        base = "5-hour window reset — waiting to start"
+      } else {
+        base = "No 5-hour window reported yet"
+      }
+    } else {
+      const last = account.readings.at(-1)
+      if (last && last.week <= 0 && last.week_reset > now) {
+        base = "Weekly limit reached — paused until weekly reset"
+      } else if (last && last.short_reset > now) {
+        base = "5-hour window resets " + when(last.short_reset)
+      } else if (last) {
+        base = "5-hour window reset — waiting to start"
+      } else {
+        base = "No 5-hour reading recorded yet"
+      }
+    }
+
+    if (runtime?.lastPing) {
+      return `${base} · Last pinged ${formatLastPing(runtime.lastPing, now)}`
+    }
+    return base
+  }
+
+  return (
+    <section className="routing">
+      <div className="routing-heading">
+        <h2>Auto-start 5-hour limits</h2>
+        {accounts.length >= 2 && (
+          <button
+            type="button"
+            className="btn"
+            disabled={!!pendingId}
+            aria-busy={pendingId === "all" || undefined}
+            title={pendingId ? "Saving auto-start limits" : undefined}
+            onClick={toggleAll}
+          >
+            {pendingId === "all" && <Spinner />}
+            {allEnabled ? "Disable all" : "Enable all"}
+          </button>
+        )}
+      </div>
+      <p>Automatically send a small “ping” message when a 5-hour limit resets to start the next window.</p>
+      <div className="directory-list">
+        {accounts.length === 0 ? (
+          <section className="connection source-priority">
+            <span className="connection-note">No subscription CLI accounts connected yet.</span>
+          </section>
+        ) : accounts.map(account => {
+          const selected = (pendingLimits ?? saved)[account.id] === true
+          const state = statusById[account.id]
+          const runtime = runtimeMap[account.id]
+          const isPinging = selected && runtime?.state === "pinging"
+          const errorMessage = state?.kind === "error"
+            ? state.text
+            : selected && runtime?.state === "error" && runtime.error
+              ? runtime.error
+              : ""
+          return (
+            <section className="connection source-priority" key={account.id}>
+              <div className="routing-heading">
+                <div className="card-id">
+                  <Icon p={account.provider} />
+                  <b>{names[account.provider]} · {account.label}</b>
+                  {state?.kind === "ok" && <span className="status-ok-pill" role="status">{state.text}</span>}
+                  {state?.kind === "saving" && <span className="page-meta" role="status">{state.text}</span>}
+                  {state?.kind !== "saving" && state?.kind !== "ok" && isPinging && (
+                    <span className="page-meta loading-status-text" role="status"><Spinner /> Pinging…</span>
+                  )}
+                </div>
+                <div
+                  className="source-options"
+                  role="group"
+                  aria-label={`${names[account.provider]} ${account.label} auto-start limits`}
+                >
+                  {[false, true].map(value => {
+                    const isSavingThis = pendingId === account.id && pendingLimits?.[account.id] === value
+                    return (
+                      <button
+                        key={String(value)}
+                        type="button"
+                        disabled={!!pendingId}
+                        aria-pressed={selected === value}
+                        aria-busy={isSavingThis || undefined}
+                        title={pendingId ? "Saving auto-start limits" : undefined}
+                        onClick={() => choose(account.id, value)}
+                      >
+                        {isSavingThis && <Spinner />}
+                        {value ? "On" : "Off"}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+              <p>
+                {selected
+                  ? "Sends “ping” through the CLI when the 5-hour limit resets."
+                  : "Off — the 5-hour window starts on your next message."}
+              </p>
+              <span className="connection-note">{accountNote(account)}</span>
+              {errorMessage && (
+                <div className="alert-error inline-feedback" role="alert">{errorMessage}</div>
+              )}
+            </section>
+          )
+        })}
+      </div>
+      <p>Pings use each account’s subscription directly (bypassing API routing) and skip signed-out or weekly-limited accounts.</p>
     </section>
   )
 }

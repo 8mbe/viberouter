@@ -536,6 +536,7 @@ mod tests {
             proxies: Default::default(),
             saved_proxies: vec![],
             priorities: Default::default(),
+            auto_start_limits: Default::default(),
             rules: vec![],
             disabled_models: Default::default(),
             connections,

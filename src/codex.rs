@@ -19,7 +19,7 @@ fn command(id: &str) -> std::io::Result<Command> {
 pub async fn signed_out(s: &App, c: &Connection) -> bool {
     timeout(Duration::from_secs(5), async {
         if c.provider == "codex" {
-            return matches!(probe(s, &c.id).await, Ok(("Signed out", None)));
+            return matches!(probe(s, &c.id).await, Ok(("Signed out", None, _)));
         }
         let mut cmd = Command::new(&c.provider);
         if accounts::profile_env(cmd.as_std_mut(), &c.provider, &c.id).is_err() {
@@ -87,7 +87,7 @@ pub async fn login(s: App, id: String, provider: String) {
         s.wake.notify_one()
     }
 }
-fn reading(v: &Value) -> Option<Reading> {
+fn codex_limits(v: &Value) -> Option<&Value> {
     let limits = v
         .pointer("/rateLimitsByLimitId/codex")
         .filter(|x| x.is_object())
@@ -95,17 +95,47 @@ fn reading(v: &Value) -> Option<Reading> {
     if limits["limitId"].as_str().is_some_and(|id| id != "codex") {
         return None;
     }
+    Some(limits)
+}
+fn normalize_reset_ms(v: &Value) -> Option<u64> {
+    let reset = v.as_u64()?;
+    Some(if reset < 100_000_000_000 {
+        reset * 1000
+    } else {
+        reset
+    })
+}
+fn is_5h_unstarted(v: &Value, current: u64) -> bool {
+    let Some(limits) = codex_limits(v) else {
+        return false;
+    };
+    let find_window = |minutes: u64| {
+        [&limits["primary"], &limits["secondary"]]
+            .into_iter()
+            .find(|x| x["windowDurationMins"].as_u64() == Some(minutes))
+    };
+    if let Some(week) = find_window(10080) {
+        let week_used = week["usedPercent"].as_f64().unwrap_or(0.0);
+        let week_reset = normalize_reset_ms(&week["resetsAt"]);
+        if week_used >= 100.0 && week_reset.is_some_and(|r| r > current) {
+            return false;
+        }
+    }
+    let Some(short) = find_window(300) else {
+        return false;
+    };
+    let short_used = short["usedPercent"].as_f64().unwrap_or(0.0);
+    let short_reset = normalize_reset_ms(&short["resetsAt"]);
+    short_used <= 0.0 && short_reset.is_none_or(|r| r <= current)
+}
+fn reading(v: &Value) -> Option<Reading> {
+    let limits = codex_limits(v)?;
     let window = |minutes: u64| {
         let w = [&limits["primary"], &limits["secondary"]]
             .into_iter()
             .find(|x| x["windowDurationMins"].as_u64() == Some(minutes))?;
         let used = w["usedPercent"].as_f64()?;
-        let reset = w["resetsAt"].as_u64()?;
-        let reset = if reset < 100_000_000_000 {
-            reset * 1000
-        } else {
-            reset
-        };
+        let reset = normalize_reset_ms(&w["resetsAt"])?;
         if reset <= now() || used < 0. {
             return None;
         }
@@ -122,12 +152,12 @@ fn reading(v: &Value) -> Option<Reading> {
         week_reset,
     })
 }
-type Probe = (&'static str, Option<Reading>);
+type Probe = (&'static str, Option<Reading>, bool);
 /// Older Codex versions exit when asked to disable a feature they don't know.
 static PLUGIN_FLAG: AtomicBool = AtomicBool::new(true);
 
 async fn probe(s: &App, id: &str) -> std::io::Result<Probe> {
-    const UNAVAILABLE: Probe = ("Codex unavailable", None);
+    const UNAVAILABLE: Probe = ("Codex unavailable", None, false);
     // Reading limits needs no plugins, and loading them dominates startup.
     if PLUGIN_FLAG.load(Ordering::Relaxed) {
         if let Some(result) = query(s, id, &["app-server", "--disable", "plugins"]).await? {
@@ -175,21 +205,27 @@ async fn query(s: &App, id: &str, args: &[&str]) -> std::io::Result<Option<Probe
                 continue;
             }
             if v.get("error").is_some() {
-                return Ok(Some(("Limits unavailable", None)));
+                return Ok(Some(("Limits unavailable", None, false)));
             }
             let result = &v["result"];
             match i {
                 0 => input.write_all(b"{\"method\":\"initialized\"}\n").await?,
                 1 => match result["account"]["type"].as_str() {
-                    None if result.get("account") == Some(&Value::Null) => return Ok(Some(("Signed out", None))),
-                    None => return Ok(Some(("Codex unavailable", None))),
-                    Some("apiKey") => return Ok(Some(("API key · no plan limits", None))),
+                    None if result.get("account") == Some(&Value::Null) => {
+                        return Ok(Some(("Signed out", None, false)))
+                    }
+                    None => return Ok(Some(("Codex unavailable", None, false))),
+                    Some("apiKey") => return Ok(Some(("API key · no plan limits", None, false))),
                     _ => {}
                 },
                 _ => {
                     return Ok(Some(match reading(result) {
-                        Some(r) => ("Monitoring", Some(r)),
-                        None => ("5h and weekly limits unavailable", None),
+                        Some(r) => ("Monitoring", Some(r), false),
+                        None => (
+                            "5h and weekly limits unavailable",
+                            None,
+                            is_5h_unstarted(result, now()),
+                        ),
                     }))
                 }
             }
@@ -216,11 +252,11 @@ pub async fn monitor(s: App) {
             }
             let s = s.clone();
             set.spawn(async move {
-                let (status, mut r) = timeout(Duration::from_secs(15), probe(&s, &id))
+                let (status, mut r, unstarted) = timeout(Duration::from_secs(15), probe(&s, &id))
                     .await
                     .ok()
                     .and_then(Result::ok)
-                    .unwrap_or(("Codex unavailable", None));
+                    .unwrap_or(("Codex unavailable", None, false));
                 if let Some(reading) = r.as_mut() {
                     let since = s
                         .config
@@ -239,11 +275,11 @@ pub async fn monitor(s: App) {
                             .ok()
                             .flatten();
                 }
-                (id, status, r)
+                (id, status, r, unstarted)
             });
         }
         while let Some(joined) = set.join_next().await {
-            let Ok((id, mut status, r)) = joined else {
+            let Ok((id, mut status, r, unstarted)) = joined else {
                 continue;
             };
             let _guard = s.edit.lock().await;
@@ -260,12 +296,30 @@ pub async fn monitor(s: App) {
             {
                 continue;
             }
+            let mut should_wake = false;
             if let Some(r) = r {
                 if history::record(&s, &id, r).await.is_err() {
                     status = "Could not save limits"
+                } else {
+                    should_wake = true;
                 }
             }
+            let unstarted_changed = {
+                let mut set = s.codex_unstarted.lock().unwrap();
+                if unstarted {
+                    set.insert(id.clone())
+                } else {
+                    set.remove(&id);
+                    false
+                }
+            };
+            if unstarted_changed {
+                should_wake = true;
+            }
             s.set_codex(id, status);
+            if should_wake {
+                s.auto_start_wake.notify_one();
+            }
         }
         tokio::select! {_=tokio::time::sleep(Duration::from_secs(60))=>{},_=s.wake.notified()=>{}}
     }
