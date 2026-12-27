@@ -537,6 +537,7 @@ mod tests {
             saved_proxies: vec![],
             priorities: Default::default(),
             auto_start_limits: Default::default(),
+            auto_rank: true,
             rules: vec![],
             disabled_models: Default::default(),
             connections,
@@ -553,6 +554,7 @@ mod tests {
             url: String::new(),
             favicon: String::new(),
             active: false,
+            favorite: false,
             billing: Default::default(),
             readings,
         }

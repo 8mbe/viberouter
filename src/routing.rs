@@ -66,9 +66,14 @@ fn catalog_match<'a>(
     best.map(|(_, id)| id)
 }
 
-pub fn apis_for_model<'a>(cfg: &'a Config, requested: &str) -> Vec<(&'a Connection, &'a str)> {
+pub fn apis_for_model<'a>(
+    cfg: &'a Config,
+    metrics: &HashMap<String, ranking::EndpointMetrics>,
+    requested: &str,
+    now_ms: u64,
+) -> Vec<(&'a Connection, &'a str)> {
     let mut candidates = Vec::new();
-    for endpoint in &cfg.connections {
+    for endpoint in ranking::ranked_endpoints(cfg, metrics, now_ms) {
         let family = match endpoint.provider.as_str() {
             "openai" => "codex",
             "anthropic" => "claude",
@@ -269,6 +274,7 @@ fn configured_model(client: &str, profile: &Connection) -> Option<String> {
 
 pub fn apply(
     cfg: &Config,
+    metrics: &HashMap<String, ranking::EndpointMetrics>,
     client: &str,
     args: &mut Vec<String>,
     selected: Option<&Connection>,
@@ -318,8 +324,8 @@ pub fn apply(
         })
         .map(|r| (r, r.api.as_str()))
         .or_else(|| {
-            cfg.connections
-                .iter()
+            ranking::ranked_endpoints(cfg, metrics, now())
+                .into_iter()
                 .filter(|endpoint| Some(endpoint.provider.as_str()) == family(client))
                 .find_map(|endpoint| {
                     let rule = rules

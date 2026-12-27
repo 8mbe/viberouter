@@ -11,6 +11,7 @@ mod history;
 mod models;
 mod openai_messages;
 mod proxy;
+mod ranking;
 mod routing;
 mod usage_hub;
 mod websocket;
@@ -70,6 +71,8 @@ struct Connection {
     favicon: String,
     active: bool,
     #[serde(default)]
+    favorite: bool,
+    #[serde(default)]
     billing: billing::Billing,
     readings: Vec<Reading>,
 }
@@ -85,6 +88,8 @@ struct Config {
     priorities: HashMap<String, bool>,
     #[serde(default)]
     auto_start_limits: HashMap<String, bool>,
+    #[serde(default = "default_true")]
+    auto_rank: bool,
     #[serde(default)]
     rules: Vec<routing::Rule>,
     connections: Vec<Connection>,
@@ -94,6 +99,9 @@ struct Config {
     encrypted_keys: String,
     #[serde(default, skip_serializing)]
     api_keys: HashMap<String, String>,
+}
+fn default_true() -> bool {
+    true
 }
 fn load() -> Config {
     let path = home().join("config.json");
@@ -107,6 +115,7 @@ fn load() -> Config {
         saved_proxies: vec![],
         priorities: Default::default(),
         auto_start_limits: Default::default(),
+        auto_rank: true,
         rules: vec![],
         disabled_models: Default::default(),
         encrypted_keys: Default::default(),
@@ -119,6 +128,7 @@ fn load() -> Config {
                 url: String::new(),
                 favicon: String::new(),
                 active: true,
+                favorite: false,
                 billing: Default::default(),
                 readings: vec![],
             })
@@ -180,7 +190,17 @@ fn launch(args: &[String]) {
         && account.is_none()
         && p != "agy"
         && (!cfg.rules.is_empty() || cfg.priorities.contains_key(p))
-        && { routing::apply(&cfg, p, &mut launch_args, selected.as_ref(), &mut cmd) };
+        && {
+            let metrics = ranking::load(&cfg.connections);
+            routing::apply(
+                &cfg,
+                &metrics,
+                p,
+                &mut launch_args,
+                selected.as_ref(),
+                &mut cmd,
+            )
+        };
     let tail = &launch_args[..];
     let c = if api {
         accounts::choose(&cfg, p, false, None)
@@ -253,6 +273,8 @@ struct App {
     codex: Arc<Mutex<HashMap<String, &'static str>>>,
     wake: Arc<tokio::sync::Notify>,
     config: Arc<Mutex<Arc<Config>>>,
+    metrics: Arc<Mutex<HashMap<String, ranking::EndpointMetrics>>>,
+    metrics_io: Arc<tokio::sync::Mutex<()>>,
     logs: Arc<Mutex<VecDeque<Log>>>,
     started: u64,
     revision: Arc<AtomicU64>,
@@ -269,6 +291,52 @@ impl App {
     fn set_codex(&self, id: String, status: &'static str) {
         if self.codex.lock().unwrap().insert(id, status) != Some(status) {
             self.touch();
+        }
+    }
+    async fn persist_metrics(&self, snapshot: HashMap<String, ranking::EndpointMetrics>) {
+        let _guard = self.metrics_io.lock().await;
+        let _ = tokio::task::spawn_blocking(move || ranking::save(&snapshot)).await;
+    }
+    async fn record_api_success(&self, id: &str, ms: f64) {
+        let snapshot = {
+            let mut metrics = self.metrics.lock().unwrap();
+            metrics
+                .entry(id.to_owned())
+                .or_default()
+                .record_success(ms, now());
+            metrics.clone()
+        };
+        self.touch();
+        self.persist_metrics(snapshot).await;
+    }
+    async fn record_api_failure(&self, id: &str) {
+        let snapshot = {
+            let mut metrics = self.metrics.lock().unwrap();
+            metrics
+                .entry(id.to_owned())
+                .or_default()
+                .record_failure(now());
+            metrics.clone()
+        };
+        self.touch();
+        self.persist_metrics(snapshot).await;
+    }
+    async fn clear_api_metrics(&self, id: Option<&str>) {
+        let snapshot = {
+            let mut metrics = self.metrics.lock().unwrap();
+            let changed = match id {
+                Some(id) => metrics.remove(id).is_some(),
+                None => {
+                    let had_any = !metrics.is_empty();
+                    metrics.clear();
+                    had_any
+                }
+            };
+            changed.then(|| metrics.clone())
+        };
+        if let Some(snapshot) = snapshot {
+            self.touch();
+            self.persist_metrics(snapshot).await;
         }
     }
 }
@@ -296,6 +364,9 @@ struct Snapshot<'a> {
     password: bool,
     passkey: bool,
     priorities: &'a HashMap<String, bool>,
+    auto_rank: bool,
+    api_order: Vec<String>,
+    api_metrics: HashMap<String, ranking::EndpointRankView>,
     auto_start_limits: &'a HashMap<String, bool>,
     auto_start_status: HashMap<String, auto_start::Status>,
     rules: &'a [routing::Rule],
@@ -406,12 +477,19 @@ async fn status(State(s): State<App>, h: HeaderMap) -> Result<Response, Failure>
     }
     let config = s.config.lock().unwrap().clone();
     let account_groups = s.groups.lock().unwrap().clone();
+    let (api_order, api_metrics) = {
+        let metrics = s.metrics.lock().unwrap();
+        ranking::snapshot_views(&config, &metrics, now())
+    };
     let snapshot = Snapshot {
         proxies: &config.proxies,
         saved_proxies: &config.saved_proxies,
         password: config.login.enabled(),
         passkey: config.login.key.is_some(),
         priorities: &config.priorities,
+        auto_rank: config.auto_rank,
+        api_order,
+        api_metrics,
         auto_start_limits: &config.auto_start_limits,
         auto_start_status: s.auto_start_status.lock().unwrap().clone(),
         rules: &config.rules,
@@ -443,6 +521,9 @@ struct Edit {
     reset_balance: bool,
     price: Option<billing::Price>,
     priorities: Option<HashMap<String, bool>>,
+    favorite: Option<bool>,
+    auto_rank: Option<bool>,
+    ids: Option<Vec<String>>,
     auto_start_limits: Option<HashMap<String, bool>>,
     rules: Option<Vec<routing::Rule>>,
     action: String,
@@ -656,6 +737,7 @@ async fn edit(
                 provider: provider.clone(),
                 label: format!("Account {number}"),
                 active,
+                favorite: false,
                 url: String::new(),
                 favicon: String::new(),
                 billing: Default::default(),
@@ -670,6 +752,7 @@ async fn edit(
     }
     let _guard = s.edit.lock().await;
     let mut cfg = Config::clone(&s.config.lock().unwrap());
+    let mut reset_metrics_for_update = false;
     let list = &mut cfg.connections;
     if e.action == "proxy" {
         proxy::change(&mut cfg, &e)?;
@@ -694,6 +777,66 @@ async fn edit(
             ));
         }
         cfg.priorities = priorities;
+    } else if e.action == "auto-rank" {
+        let enabled = e.auto_rank.ok_or_else(|| {
+            fail(
+                Code::BAD_REQUEST,
+                "Missing auto-rank setting. Refresh the page and try again.",
+            )
+        })?;
+        cfg.auto_rank = enabled;
+    } else if e.action == "reorder" {
+        let ids = e.ids.ok_or_else(|| {
+            fail(
+                Code::BAD_REQUEST,
+                "Missing endpoint order. Refresh the page and try again.",
+            )
+        })?;
+        let api_positions: Vec<usize> = list
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| matches!(c.provider.as_str(), "openai" | "anthropic"))
+            .map(|(i, _)| i)
+            .collect();
+        let by_id: HashMap<&str, usize> = api_positions
+            .iter()
+            .map(|&i| (list[i].id.as_str(), i))
+            .collect();
+        let unique: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+        if ids.len() != api_positions.len()
+            || unique.len() != ids.len()
+            || ids.iter().any(|id| !by_id.contains_key(id.as_str()))
+        {
+            return Err(fail(
+                Code::BAD_REQUEST,
+                "Provide every API endpoint ID exactly once.",
+            ));
+        }
+        let reordered: Vec<Connection> = ids
+            .iter()
+            .map(|id| list[by_id[id.as_str()]].clone())
+            .collect();
+        for (pos, conn) in api_positions.into_iter().zip(reordered) {
+            list[pos] = conn;
+        }
+    } else if e.action == "reset-metrics" {
+        if e.id.is_empty() {
+            drop(_guard);
+            s.clear_api_metrics(None).await;
+            return Ok(Code::NO_CONTENT);
+        }
+        if !list
+            .iter()
+            .any(|c| c.id == e.id && matches!(c.provider.as_str(), "openai" | "anthropic"))
+        {
+            return Err(fail(
+                Code::BAD_REQUEST,
+                "API endpoint not found. Refresh the page and try again.",
+            ));
+        }
+        drop(_guard);
+        s.clear_api_metrics(Some(&e.id)).await;
+        return Ok(Code::NO_CONTENT);
     } else if e.action == "auto-start-limits" {
         let auto_start_limits = e.auto_start_limits.ok_or_else(|| {
             fail(
@@ -768,6 +911,7 @@ async fn edit(
             provider: p.into(),
             label: label.into(),
             active,
+            favorite: !CLIS.contains(&p) && e.favorite.unwrap_or(false),
             url,
             favicon,
             billing: Default::default(),
@@ -847,16 +991,18 @@ async fn edit(
                     ));
                 }
                 let (url, favicon) = endpoint_urls(&e)?;
-                if e.remove_key || url != list[i].url {
+                let url_changed = url != list[i].url;
+                if e.remove_key || url_changed {
                     cfg.api_keys.remove(&e.id);
                 }
                 if !key.is_empty() {
                     cfg.api_keys.insert(e.id.clone(), key.into());
                 }
-                if list[i].url != url || !key.is_empty() || e.remove_key {
+                if url_changed || !key.is_empty() || e.remove_key {
                     cfg.rules
                         .retain(|rule| rule.endpoint != e.id || rule.catalog.is_none());
                 }
+                reset_metrics_for_update = url_changed;
                 list[i].label = label.into();
                 list[i].url = url;
                 list[i].favicon = favicon;
@@ -883,6 +1029,15 @@ async fn edit(
                         cfg.disabled_models.remove(&e.id);
                     }
                 }
+            }
+            "favorite" => {
+                if CLIS.contains(&p.as_str()) {
+                    return Err(fail(
+                        Code::BAD_REQUEST,
+                        "Only API endpoints can be favorited.",
+                    ));
+                }
+                list[i].favorite = e.favorite.unwrap_or(!list[i].favorite);
             }
             "select" => {
                 for c in list.iter_mut().filter(|a| a.provider == p) {
@@ -992,6 +1147,9 @@ async fn edit(
             "priorities" | "add" | "update" | "proxy" | "save-proxy"
         );
     save(&s, Arc::new(cfg)).await?;
+    if reset_metrics_for_update {
+        s.clear_api_metrics(Some(&e.id)).await;
+    }
     if matches!(
         e.action.as_str(),
         "delete" | "proxy" | "save-proxy" | "delete-proxy" | "update"
@@ -1011,6 +1169,7 @@ async fn edit(
         s.touch();
     }
     if e.action == "delete" {
+        s.clear_api_metrics(Some(&e.id)).await;
         s.codex.lock().unwrap().remove(&e.id);
         s.auto_start_status.lock().unwrap().remove(&e.id);
         s.codex_unstarted.lock().unwrap().remove(&e.id);
@@ -1429,6 +1588,7 @@ struct RelayTarget<'a> {
     provider: &'a str,
     key: Option<&'a str>,
     proxy: &'a str,
+    endpoint_id: Option<&'a str>,
     subscription: bool,
 }
 
@@ -1440,6 +1600,7 @@ impl<'a> RelayTarget<'a> {
             provider: &endpoint.provider,
             key: cfg.api_keys.get(&endpoint.id).map(String::as_str),
             proxy: &endpoint.id,
+            endpoint_id: Some(&endpoint.id),
             subscription: false,
         }
     }
@@ -1451,6 +1612,7 @@ impl<'a> RelayTarget<'a> {
             provider,
             key: None,
             proxy: "global",
+            endpoint_id: None,
             subscription: true,
         }
     }
@@ -1508,7 +1670,8 @@ async fn relay_for_model(
         if discover {
             models::discover_missing(s, Arc::make_mut(&mut cfg)).await;
         }
-        for (endpoint, upstream_model) in routing::apis_for_model(&cfg, &model) {
+        let metrics = s.metrics.lock().unwrap().clone();
+        for (endpoint, upstream_model) in routing::apis_for_model(&cfg, &metrics, &model, now()) {
             if (count_tokens && endpoint.provider == "openai") || !tried.insert(endpoint.id.clone())
             {
                 continue;
@@ -1556,6 +1719,7 @@ async fn forward(
         provider,
         key: saved_key,
         proxy,
+        endpoint_id,
         subscription,
     } = target;
     let client = proxy::client_for_request(s, cfg, proxy, Some(req.headers()))?;
@@ -1766,6 +1930,16 @@ async fn forward(
         code.as_u16(),
         start,
     );
+    if let Some(id) = endpoint_id {
+        if !path_for_log(route).ends_with("count_tokens") {
+            if code.is_success() {
+                s.record_api_success(id, start.elapsed().as_secs_f64() * 1000.0)
+                    .await;
+            } else if code != Code::BAD_REQUEST {
+                s.record_api_failure(id).await;
+            }
+        }
+    }
     Ok(Forwarded {
         upstream: if !subscription
             && code.is_success()
@@ -1953,6 +2127,7 @@ async fn serve() {
     }
     let journaled = history::replay(&mut config);
     let agy_groups = accounts::load_agy_groups(&config);
+    let api_metrics = ranking::load(&config.connections);
     let app = App {
         launcher_token: routing::issue_token().expect("Create private launcher token"),
         groups: Arc::new(Mutex::new(agy_groups)),
@@ -1966,6 +2141,8 @@ async fn serve() {
         codex: Default::default(),
         wake: Default::default(),
         config: Arc::new(Mutex::new(Arc::new(config))),
+        metrics: Arc::new(Mutex::new(api_metrics)),
+        metrics_io: Default::default(),
         logs: Default::default(),
         started: now(),
         revision: Default::default(),

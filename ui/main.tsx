@@ -21,6 +21,10 @@ import {
   Check,
   Eye,
   EyeOff,
+  Star,
+  ArrowUp,
+  ArrowDown,
+  RotateCcw,
 } from "lucide-react"
 import claude from "@lobehub/icons-static-svg/icons/claude-color.svg"
 import codex from "@lobehub/icons-static-svg/icons/codex-color.svg"
@@ -52,7 +56,18 @@ type Connection = {
   favicon: string
   hasKey: boolean
   active: boolean
+  favorite?: boolean
   readings: Reading[]
+}
+type ApiMetric = {
+  rank: number
+  ewmaMs?: number | null
+  lastMs?: number | null
+  successes: number
+  failures: number
+  consecutiveFailures: number
+  successRate?: number | null
+  degraded: boolean
 }
 type Rule = {
   catalog?: string[]
@@ -85,6 +100,9 @@ type Snapshot = {
   accountGroups: Record<string, { name: string; description?: string | null; buckets: Bucket[] }[]>
   installed: string[]
   connections: Connection[]
+  autoRank?: boolean
+  apiOrder?: string[]
+  apiMetrics?: Record<string, ApiMetric>
   relayTokenRequired: boolean
   localSetup: boolean
   port: number
@@ -532,6 +550,46 @@ function BucketGraph({ bucket }: { bucket: Bucket }) {
 }
 
 type Model = { id: string; display_name?: string; owned_by?: string }
+function orderEndpoints(endpoints: Connection[], apiOrder?: string[]): Connection[] {
+  if (!apiOrder || !apiOrder.length) return endpoints
+  const byId = new Map(endpoints.map(c => [c.id, c]))
+  const seen = new Set<string>()
+  const result: Connection[] = []
+  for (const id of apiOrder) {
+    const match = byId.get(id)
+    if (match && !seen.has(id)) {
+      result.push(match)
+      seen.add(id)
+    }
+  }
+  for (const c of endpoints) {
+    if (!seen.has(c.id)) result.push(c)
+  }
+  return result
+}
+
+function formatLatency(ms: number): string {
+  return ms < 1 ? "<1 ms" : `${Math.round(ms)} ms`
+}
+
+function formatSuccessRate(metric: ApiMetric): number | null {
+  if (metric.successRate != null && Number.isFinite(metric.successRate)) {
+    const pct = metric.successRate <= 1 ? metric.successRate * 100 : metric.successRate
+    return Math.max(0, Math.min(100, Math.round(pct)))
+  }
+  const total = metric.successes + metric.failures
+  if (total <= 0) return null
+  return Math.round((metric.successes / total) * 100)
+}
+
+function hasAnyMetrics(endpoints: Connection[], apiMetrics?: Record<string, ApiMetric>): boolean {
+  if (!apiMetrics) return false
+  return endpoints.some(c => {
+    const m = apiMetrics[c.id]
+    return !!m && (m.successes > 0 || m.failures > 0)
+  })
+}
+
 function modelKey(id: string) {
   return id.trim().toLowerCase().replace(/[._]/g, "-")
 }
@@ -741,6 +799,103 @@ function App() {
     }
   }
 
+  async function toggleFavorite(c: Connection) {
+    if (!data) return
+    const key = "fav:" + c.id
+    if (pending[key]) return
+    const nextFav = !c.favorite
+    const prevConnections = data.connections
+    clearRowError("card:" + c.id)
+    clearRowError("page:APIs")
+    setScopedPending(key, "Saving…")
+    setData(cur => cur && {
+      ...cur,
+      connections: cur.connections.map(item =>
+        item.id === c.id ? { ...item, favorite: nextFav } : item,
+      ),
+    })
+    try {
+      await request("/api/edit", { action: "favorite", id: c.id, favorite: nextFav }, undefined, "update favorite")
+      showRowNotice("card:" + c.id, nextFav ? "Favorited" : "Unfavorited", 2200)
+      await refresh()
+    } catch (e) {
+      setData(cur => cur && { ...cur, connections: prevConnections })
+      const msg = formatError(e, "update favorite")
+      setRowErrors(prev => ({ ...prev, ["card:" + c.id]: msg, "page:APIs": msg }))
+    } finally {
+      setScopedPending(key)
+    }
+  }
+
+  async function setAutoRank(enabled: boolean, rethrow = false) {
+    if (!data) return
+    const key = "auto-rank"
+    if (pending[key] || (data.autoRank !== false) === enabled) return
+    const prevAutoRank = data.autoRank
+    clearRowError("page:APIs")
+    setScopedPending(key, "Saving…")
+    setData(cur => cur && { ...cur, autoRank: enabled })
+    try {
+      await request("/api/edit", { action: "auto-rank", auto_rank: enabled }, undefined, "update API ranking mode")
+      await refresh()
+    } catch (e) {
+      setData(cur => cur && { ...cur, autoRank: prevAutoRank })
+      const msg = formatError(e, "update API ranking mode")
+      if (rethrow) throw e
+      setRowErrors(prev => ({ ...prev, "page:APIs": msg }))
+    } finally {
+      setScopedPending(key)
+    }
+  }
+
+  async function reorderEndpoint(id: string, delta: -1 | 1) {
+    if (!data) return
+    const key = "reorder"
+    if (pending[key]) return
+    const currentOrdered = orderEndpoints(
+      data.connections.filter(c => !official(c.provider)),
+      data.apiOrder,
+    )
+    const idx = currentOrdered.findIndex(c => c.id === id)
+    const targetIdx = idx + delta
+    if (idx < 0 || targetIdx < 0 || targetIdx >= currentOrdered.length) return
+    if (!!currentOrdered[idx].favorite !== !!currentOrdered[targetIdx].favorite) return
+    const nextOrdered = [...currentOrdered]
+    ;[nextOrdered[idx], nextOrdered[targetIdx]] = [nextOrdered[targetIdx], nextOrdered[idx]]
+    const ids = nextOrdered.map(c => c.id)
+    const prevOrder = data.apiOrder
+    clearRowError("page:APIs")
+    setScopedPending(key, "Saving…")
+    setData(cur => cur && { ...cur, apiOrder: ids })
+    try {
+      await request("/api/edit", { action: "reorder", ids }, undefined, "reorder API endpoints")
+      await refresh()
+    } catch (e) {
+      setData(cur => cur && { ...cur, apiOrder: prevOrder })
+      setRowErrors(prev => ({ ...prev, "page:APIs": formatError(e, "reorder API endpoints") }))
+    } finally {
+      setScopedPending(key)
+    }
+  }
+
+  async function resetMetrics(id?: string, rethrow = false) {
+    if (!data) return
+    const key = id ? "reset-metrics:" + id : "reset-metrics"
+    if (pending[key]) return
+    clearRowError("page:APIs")
+    setScopedPending(key, "Resetting…")
+    try {
+      await request("/api/edit", id ? { action: "reset-metrics", id } : { action: "reset-metrics" }, undefined, "reset API speed stats")
+      await refresh()
+      if (!rethrow) showRowNotice(id ? "card:" + id : "page:APIs", "Stats reset")
+    } catch (e) {
+      if (rethrow) throw e
+      setRowErrors(prev => ({ ...prev, "page:APIs": formatError(e, "reset API speed stats") }))
+    } finally {
+      setScopedPending(key)
+    }
+  }
+
   async function submitModal(body: ModalPayload) {
     const verb = body.action === "delete" ? "Removing…" : "Saving…"
     setDialogError("")
@@ -832,6 +987,9 @@ function App() {
 
   const list = data?.connections || []
   const endpoints = list.filter((c) => !official(c.provider))
+  const orderedEndpoints = orderEndpoints(endpoints, data?.apiOrder)
+  const autoRankEnabled = data?.autoRank !== false
+  const metricsRecorded = hasAnyMetrics(endpoints, data?.apiMetrics)
   const cliConnections = list.filter((c) => official(c.provider))
   const detail = cliProviders.find(p => p === page)
   const groupsFor = (id: string) => (data?.accountGroups?.[id] ?? []).map(group => ({
@@ -1138,10 +1296,14 @@ function App() {
                 />
               ) : (
                 <RoutingSettings
-                  endpoints={endpoints}
+                  endpoints={orderedEndpoints}
                   saved={data.priorities}
                   rules={data.rules}
                   disabledModels={data.disabledModels}
+                  autoRank={autoRankEnabled}
+                  apiMetrics={data.apiMetrics}
+                  onAutoRank={enabled => setAutoRank(enabled, true)}
+                  onResetMetrics={() => resetMetrics(undefined, true)}
                   openAPIs={() => go("APIs")}
                   save={async priorities => {
                     await request("/api/edit", { action: "priorities", priorities }, undefined, "save source priority")
@@ -1589,7 +1751,12 @@ function App() {
             </>
           ) : page === "APIs" ? (
             <section className="connections">
-              {!endpoints.length ? (
+              {rowErrors["page:APIs"] && (
+                <div className="alert-banner alert-error" role="alert">
+                  <span>{rowErrors["page:APIs"]}</span>
+                </div>
+              )}
+              {!orderedEndpoints.length ? (
                 <div className="empty">
                   <div className="empty-copy">
                     <strong>No API endpoints yet</strong>
@@ -1604,86 +1771,213 @@ function App() {
                   </div>
                 </div>
               ) : (
-                <div className="directory-list">
-                  {endpoints.map((c) => {
-                    const isDeleting = !!pending["delete:" + c.id] || (!!pending.modal && dialog?.action === "delete" && dialog.id === c.id)
-                    const cardNotice = rowNotices["card:" + c.id]
-                    return (
-                      <div className="connection" key={c.id}>
-                        <div className="endpoint-row">
-                          <div className="connection-id">
-                            <EndpointIcon key={c.favicon || c.url} endpoint={c} />
-                            <div>
-                              <div className="connection-name">{c.label}</div>
-                              <span className="connection-note" title={c.url}>{c.url}</span>
+                <>
+                  <div className="toolbar api-toolbar">
+                    <div className="source-options" role="group" aria-label="API endpoint priority mode">
+                      <button
+                        type="button"
+                        disabled={!!pending["auto-rank"]}
+                        aria-pressed={autoRankEnabled}
+                        aria-busy={(!!pending["auto-rank"] && autoRankEnabled) || undefined}
+                        title={pending["auto-rank"] ? "Saving ranking mode" : "Rank non-favorite endpoints by response speed and reliability"}
+                        onClick={() => setAutoRank(true)}
+                      >
+                        {!!pending["auto-rank"] && autoRankEnabled && <Spinner />}
+                        Fastest first
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!!pending["auto-rank"]}
+                        aria-pressed={!autoRankEnabled}
+                        aria-busy={(!!pending["auto-rank"] && !autoRankEnabled) || undefined}
+                        title={pending["auto-rank"] ? "Saving ranking mode" : "Try non-favorite endpoints in your manual order"}
+                        onClick={() => setAutoRank(false)}
+                      >
+                        {!!pending["auto-rank"] && !autoRankEnabled && <Spinner />}
+                        Manual order
+                      </button>
+                    </div>
+                    {metricsRecorded && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={!!pending["reset-metrics"]}
+                        aria-busy={!!pending["reset-metrics"] || undefined}
+                        title="Clear recorded latency and failure statistics for all endpoints"
+                        onClick={() => resetMetrics()}
+                      >
+                        {pending["reset-metrics"] ? <Spinner /> : <RotateCcw size={13} />}
+                        {pending["reset-metrics"] ? "Resetting…" : "Reset stats"}
+                      </button>
+                    )}
+                  </div>
+                  <div className="directory-list">
+                    {orderedEndpoints.map((c, idx) => {
+                      const isDeleting = !!pending["delete:" + c.id] || (!!pending.modal && dialog?.action === "delete" && dialog.id === c.id)
+                      const isFav = !!c.favorite
+                      const isFavPending = !!pending["fav:" + c.id]
+                      const isReordering = !!pending["reorder"]
+                      const cardNotice = rowNotices["card:" + c.id]
+                      const cardError = rowErrors["card:" + c.id]
+                      const metric = data.apiMetrics?.[c.id]
+                      const rank = metric?.rank ?? idx + 1
+                      const successRate = metric ? formatSuccessRate(metric) : null
+                      const canMoveUp = idx > 0 && !!orderedEndpoints[idx - 1].favorite === isFav
+                      const canMoveDown = idx < orderedEndpoints.length - 1 && !!orderedEndpoints[idx + 1].favorite === isFav
+                      return (
+                        <div className="connection" key={c.id}>
+                          <div className="endpoint-row">
+                            <div className="connection-id">
+                              <span
+                                className={"rank-badge" + (rank === 1 ? " top" : "") + (isFav ? " fav" : "")}
+                                title={isFav ? `Favorite endpoint · priority #${rank}` : `Priority rank #${rank}`}
+                              >
+                                #{rank}
+                              </span>
+                              <EndpointIcon key={c.favicon || c.url} endpoint={c} />
+                              <div>
+                                <div className="connection-name-row">
+                                  <div className="connection-name">{c.label}</div>
+                                  {isFav && <span className="fav-tag">Favorite</span>}
+                                </div>
+                                <span className="connection-note" title={c.url}>{c.url}</span>
+                              </div>
+                            </div>
+                            <div className="endpoint-meta">
+                              <span className="connection-note">{names[c.provider]} compatible · {c.hasKey ? "Key saved" : "No saved key"}</span>
+                              <div className="endpoint-speed">
+                                {metric?.degraded ? (
+                                  <>
+                                    <span
+                                      className="status-warn-pill"
+                                      title="Temporarily demoted after repeated failures; retries automatically after 60s"
+                                    >
+                                      Degraded
+                                    </span>
+                                    {metric.ewmaMs != null && <span className="speed-pill">{formatLatency(metric.ewmaMs)}</span>}
+                                  </>
+                                ) : metric?.ewmaMs != null ? (
+                                  <>
+                                    <span className="speed-pill" title="Smoothed response latency (EWMA)">{formatLatency(metric.ewmaMs)}</span>
+                                    {metric.failures > 0 && successRate != null ? (
+                                      <span className="connection-note">· {successRate}% ok</span>
+                                    ) : metric.successes > 0 ? (
+                                      <span className="connection-note">· {metric.successes} req</span>
+                                    ) : null}
+                                  </>
+                                ) : metric && metric.failures > 0 ? (
+                                  <span className="connection-note">{metric.failures} failed</span>
+                                ) : (
+                                  <span className="connection-note">Unmeasured</span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="endpoint-actions">
+                              {cardNotice && <span className="status-ok-pill" role="status">{cardNotice}</span>}
+                              <button
+                                type="button"
+                                className={"icon-btn favorite-btn" + (isFav ? " active" : "")}
+                                aria-pressed={isFav}
+                                aria-label={isFav ? `Remove ${c.label} from favorites` : `Mark ${c.label} as favorite`}
+                                title="Favorite endpoints are tried first"
+                                disabled={isDeleting || isFavPending}
+                                aria-busy={isFavPending || undefined}
+                                onClick={() => toggleFavorite(c)}
+                              >
+                                <Star size={15} fill={isFav ? "currentColor" : "none"} />
+                              </button>
+                              {!autoRankEnabled && orderedEndpoints.length > 1 && (
+                                <div className="reorder-group" role="group" aria-label={`Reorder ${c.label}`}>
+                                  <button
+                                    type="button"
+                                    className="icon-btn reorder-btn"
+                                    aria-label={`Move ${c.label} up`}
+                                    title={!canMoveUp ? (idx === 0 ? "Already first" : "Favorites stay above non-favorites") : "Move up"}
+                                    disabled={!canMoveUp || isDeleting || isReordering}
+                                    onClick={() => reorderEndpoint(c.id, -1)}
+                                  >
+                                    <ArrowUp size={14} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="icon-btn reorder-btn"
+                                    aria-label={`Move ${c.label} down`}
+                                    title={!canMoveDown ? (idx === orderedEndpoints.length - 1 ? "Already last" : "Favorites stay above non-favorites") : "Move down"}
+                                    disabled={!canMoveDown || isDeleting || isReordering}
+                                    onClick={() => reorderEndpoint(c.id, 1)}
+                                  >
+                                    <ArrowDown size={14} />
+                                  </button>
+                                </div>
+                              )}
+                              <button
+                                type="button"
+                                className="btn"
+                                aria-expanded={catalog === c.id}
+                                disabled={isDeleting}
+                                title={isDeleting ? "Removal in progress" : undefined}
+                                onClick={() => setCatalog(catalog === c.id ? undefined : c.id)}
+                              >
+                                {catalog === c.id ? "Hide models" : "View models"}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn"
+                                disabled={isDeleting}
+                                title={isDeleting ? "Removal in progress" : undefined}
+                                onClick={() => openDialog({ action: "update", provider: c.provider, id: c.id })}
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                className="quota-link"
+                                disabled={isDeleting}
+                                aria-label={"Remove " + c.label}
+                                title={isDeleting ? "Removing endpoint" : "Remove endpoint"}
+                                onClick={() => openDialog({ action: "delete", provider: c.provider, id: c.id })}
+                              >
+                                <Trash2 size={16} />
+                              </button>
                             </div>
                           </div>
-                          <div>
-                            <span className="connection-note">{names[c.provider]} compatible</span>
-                            <span className="connection-note">{c.hasKey ? "Key saved" : "No saved key"}</span>
-                          </div>
-                          <div className="endpoint-actions">
-                            {cardNotice && <span className="status-ok-pill" role="status">{cardNotice}</span>}
-                            <button
-                              type="button"
-                              className="btn"
-                              aria-expanded={catalog === c.id}
-                              disabled={isDeleting}
-                              title={isDeleting ? "Removal in progress" : undefined}
-                              onClick={() => setCatalog(catalog === c.id ? undefined : c.id)}
-                            >
-                              {catalog === c.id ? "Hide models" : "View models"}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn"
-                              disabled={isDeleting}
-                              title={isDeleting ? "Removal in progress" : undefined}
-                              onClick={() => openDialog({ action: "update", provider: c.provider, id: c.id })}
-                            >
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              className="quota-link"
-                              disabled={isDeleting}
-                              aria-label={"Remove " + c.label}
-                              title={isDeleting ? "Removing endpoint" : "Remove endpoint"}
-                              onClick={() => openDialog({ action: "delete", provider: c.provider, id: c.id })}
-                            >
-                              <Trash2 size={16} />
-                            </button>
-                          </div>
-                        </div>
-                        <ApiUsage billing={c.billing} id={c.id} provider={c.provider}
-                          catalog={data.rules.find(rule => rule.endpoint === c.id)?.catalog ?? modelCache.get(c.id)?.models.map(m => m.id) ?? []}
-                          save={async (model, price) => {
-                            await request("/api/edit", { action: "price", id: c.id, model, price })
-                            await refresh()
-                          }}
-                          autoResolve={async () => {
-                            await request("/api/edit", { action: "auto-price", id: c.id })
-                            await refresh()
-                          }} />
-                        {catalog === c.id && (
-                          <EndpointModels
-                            key={c.id}
-                            id={c.id}
-                            disabledModels={data.disabledModels?.[c.id] ?? []}
-                            saveAvailability={async (model, disabled) => {
-                              await request("/api/edit", {
-                                action: "model-availability", id: c.id, model, disabled,
-                              }, undefined, "save model availability")
+                          {cardError && <div className="alert-error endpoint-card-error" role="alert">{cardError}</div>}
+                          <ApiUsage billing={c.billing} id={c.id} provider={c.provider}
+                            catalog={data.rules.find(rule => rule.endpoint === c.id)?.catalog ?? modelCache.get(c.id)?.models.map(m => m.id) ?? []}
+                            save={async (model, price) => {
+                              await request("/api/edit", { action: "price", id: c.id, model, price })
                               await refresh()
                             }}
-                          />
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
+                            autoResolve={async () => {
+                              await request("/api/edit", { action: "auto-price", id: c.id })
+                              await refresh()
+                            }} />
+                          {catalog === c.id && (
+                            <EndpointModels
+                              key={c.id}
+                              id={c.id}
+                              disabledModels={data.disabledModels?.[c.id] ?? []}
+                              saveAvailability={async (model, disabled) => {
+                                await request("/api/edit", {
+                                  action: "model-availability", id: c.id, model, disabled,
+                                }, undefined, "save model availability")
+                                await refresh()
+                              }}
+                            />
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                </>
               )}
-              {endpoints.length > 0 && <p className="provider-help">Endpoints with saved keys are tried in the order shown.</p>}
+              {orderedEndpoints.length > 0 && (
+                <p className="provider-help">
+                  {autoRankEnabled
+                    ? "Favorite endpoints are tried first. Remaining endpoints are ranked by response speed and reliability."
+                    : "Favorite endpoints are tried first, followed by remaining endpoints in manual order."}
+                </p>
+              )}
               <p className="provider-help">
                 {data.relayTokenRequired ? "API forwarding requires the relay token." : (
                   <>
@@ -2186,23 +2480,81 @@ function DialogModal({
   )
 }
 
-function RoutingSettings({ endpoints, saved, rules, disabledModels, save, openAPIs }: {
+function RoutingSettings({
+  endpoints,
+  saved,
+  rules,
+  disabledModels,
+  autoRank,
+  apiMetrics,
+  onAutoRank,
+  onResetMetrics,
+  save,
+  openAPIs,
+}: {
   endpoints: Connection[]
   saved: Priorities
   rules: Rule[]
   disabledModels: Record<string, string[]>
+  autoRank: boolean
+  apiMetrics?: Record<string, ApiMetric>
+  onAutoRank: (enabled: boolean) => Promise<void>
+  onResetMetrics: () => Promise<void>
   save: (priorities: Priorities) => Promise<void>
   openAPIs: () => void
 }) {
   const [pendingClient, setPendingClient] = useState<keyof Priorities>()
   const [pendingPriorities, setPendingPriorities] = useState<Priorities>()
+  const [pendingRank, setPendingRank] = useState<"mode" | "reset">()
+  const [pendingRankValue, setPendingRankValue] = useState<boolean>()
+  const [rankStatus, setRankStatus] = useState<{ text: string; kind: "ok" | "error" | "saving" }>()
   const [statusByClient, setStatusByClient] = useState<Partial<Record<keyof Priorities, { text: string; kind: "ok" | "error" | "saving" }>>>({})
-  const timers = useRef<Partial<Record<keyof Priorities, number>>>({})
+  const timers = useRef<Partial<Record<keyof Priorities | "ranking", number>>>({})
   const clients = ["codex", "claude"] as const
+  const eligibleEndpoints = endpoints.filter(c => (c.provider === "openai" || c.provider === "anthropic") && c.hasKey)
+  const metricsRecorded = hasAnyMetrics(endpoints, apiMetrics)
 
   useEffect(() => () => {
     Object.values(timers.current).forEach(t => window.clearTimeout(t))
   }, [])
+
+  async function chooseRanking(enabled: boolean) {
+    if (pendingRank || autoRank === enabled) return
+    setPendingRank("mode")
+    setPendingRankValue(enabled)
+    setRankStatus({ text: "Saving…", kind: "saving" })
+    try {
+      await onAutoRank(enabled)
+      setRankStatus({ text: "Saved", kind: "ok" })
+      window.clearTimeout(timers.current.ranking)
+      timers.current.ranking = window.setTimeout(() => {
+        setRankStatus(prev => (prev?.kind === "ok" ? undefined : prev))
+      }, 2500)
+    } catch (e) {
+      setRankStatus({ text: formatError(e, "update API ranking mode"), kind: "error" })
+    } finally {
+      setPendingRank(undefined)
+      setPendingRankValue(undefined)
+    }
+  }
+
+  async function handleResetStats() {
+    if (pendingRank) return
+    setPendingRank("reset")
+    setRankStatus({ text: "Resetting…", kind: "saving" })
+    try {
+      await onResetMetrics()
+      setRankStatus({ text: "Stats reset", kind: "ok" })
+      window.clearTimeout(timers.current.ranking)
+      timers.current.ranking = window.setTimeout(() => {
+        setRankStatus(prev => (prev?.kind === "ok" ? undefined : prev))
+      }, 2500)
+    } catch (e) {
+      setRankStatus({ text: formatError(e, "reset API speed stats"), kind: "error" })
+    } finally {
+      setPendingRank(undefined)
+    }
+  }
 
   async function choose(client: keyof Priorities, first: boolean) {
     if (pendingClient || saved[client] === first) return
@@ -2294,6 +2646,83 @@ function RoutingSettings({ endpoints, saved, rules, disabledModels, save, openAP
             </section>
           )
         })}
+        <section className="connection source-priority">
+          <div className="routing-heading">
+            <div className="card-id">
+              <b>API endpoint ranking</b>
+              {rankStatus?.kind === "ok" && <span className="status-ok-pill" role="status">{rankStatus.text}</span>}
+              {rankStatus?.kind === "saving" && <span className="page-meta" role="status">{rankStatus.text}</span>}
+            </div>
+            <div className="setting-actions">
+              <div className="source-options" role="group" aria-label="API endpoint ranking mode">
+                {[true, false].map(enabled => {
+                  const selected = pendingRank === "mode" && pendingRankValue !== undefined ? pendingRankValue : autoRank
+                  const isSavingThis = pendingRank === "mode" && pendingRankValue === enabled
+                  return (
+                    <button
+                      key={String(enabled)}
+                      type="button"
+                      disabled={!!pendingRank}
+                      aria-pressed={selected === enabled}
+                      aria-busy={isSavingThis || undefined}
+                      onClick={() => chooseRanking(enabled)}
+                    >
+                      {isSavingThis && <Spinner />}
+                      {enabled ? "Fastest first" : "Manual order"}
+                    </button>
+                  )
+                })}
+              </div>
+              {metricsRecorded && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={!!pendingRank}
+                  aria-busy={pendingRank === "reset" || undefined}
+                  onClick={handleResetStats}
+                >
+                  {pendingRank === "reset" ? <Spinner /> : <RotateCcw size={13} />}
+                  Reset stats
+                </button>
+              )}
+            </div>
+          </div>
+          <p>
+            Favorite endpoints are always tried first.{" "}
+            {autoRank
+              ? "Remaining endpoints are ranked automatically by smoothed response speed and reliability, with failing endpoints temporarily demoted."
+              : "Remaining endpoints are tried in your manual order from the APIs page."}
+          </p>
+          {eligibleEndpoints.length > 0 ? (
+            <div className="rank-preview" aria-label="Current effective endpoint order">
+              {eligibleEndpoints.map((c, idx) => {
+                const metric = apiMetrics?.[c.id]
+                const rank = metric?.rank ?? idx + 1
+                const detail = metric?.degraded
+                  ? "Degraded"
+                  : metric?.ewmaMs != null
+                    ? formatLatency(metric.ewmaMs)
+                    : null
+                return (
+                  <React.Fragment key={c.id}>
+                    {idx > 0 && <span className="rank-preview-sep" aria-hidden="true">·</span>}
+                    <span className="rank-preview-item">
+                      <span className="rank-preview-num">#{rank}</span>
+                      {c.favorite && <Star size={11} fill="currentColor" className="rank-preview-star" aria-label="Favorite" />}
+                      <span>{c.label}</span>
+                      {detail && <span className={"rank-preview-metric" + (metric?.degraded ? " degraded" : "")}>({detail})</span>}
+                    </span>
+                  </React.Fragment>
+                )
+              })}
+            </div>
+          ) : (
+            <span className="connection-note">Save a key for an OpenAI-compatible or Anthropic-compatible endpoint in APIs.</span>
+          )}
+          {rankStatus?.kind === "error" && (
+            <div className="alert-error inline-feedback" role="alert">{rankStatus.text}</div>
+          )}
+        </section>
       </div>
       <p>API requests use the endpoint’s billing. VibeRouter tries other matching endpoints if a provider fails before a response starts.</p>
     </section>

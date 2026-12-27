@@ -386,11 +386,15 @@ pub async fn probe(
         };
     }
     let start = std::time::Instant::now();
-    let mut response = request
-        .send()
-        .await
-        .map_err(|e| classify_reqwest_error(&e, "testing model"))?;
+    let mut response = match request.send().await {
+        Ok(response) => response,
+        Err(e) => {
+            s.record_api_failure(&id).await;
+            return Err(classify_reqwest_error(&e, "testing model"));
+        }
+    };
     if !response.status().is_success() {
+        s.record_api_failure(&id).await;
         return Err(fail(
             Code::BAD_GATEWAY,
             format!("Provider returned HTTP {}", response.status().as_u16()),
@@ -425,5 +429,8 @@ pub async fn probe(
     }) {
         return Err(fail(Code::BAD_GATEWAY, "Expected a pong reply"));
     }
-    Ok(Json(json!({"ms":start.elapsed().as_millis()})))
+    let elapsed = start.elapsed();
+    s.record_api_success(&id, elapsed.as_secs_f64() * 1000.0)
+        .await;
+    Ok(Json(json!({"ms":elapsed.as_millis()})))
 }
