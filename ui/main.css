@@ -2323,6 +2323,7 @@ code {
 .usage-body form { border-top: 1px solid var(--border); padding-top: 14px; }
 .usage-body p { margin: 0; line-height: 1.5; }
 .usage-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: space-between; }
+.usage-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .usage-tools .field-input { flex: 1 1 160px; min-width: 0; max-width: 100%; }
 .usage-tools select.field-input { max-width: min(260px,100%); }
 .usage-rates { display: grid; grid-template-columns: repeat(auto-fit,minmax(120px,1fr)); gap: 10px; }

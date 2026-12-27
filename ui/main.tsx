@@ -1637,10 +1637,14 @@ function App() {
                             </button>
                           </div>
                         </div>
-                        <ApiUsage billing={c.billing} id={c.id}
+                        <ApiUsage billing={c.billing} id={c.id} provider={c.provider}
                           catalog={data.rules.find(rule => rule.endpoint === c.id)?.catalog ?? modelCache.get(c.id)?.models.map(m => m.id) ?? []}
                           save={async (model, price) => {
                             await request("/api/edit", { action: "price", id: c.id, model, price })
+                            await refresh()
+                          }}
+                          autoResolve={async () => {
+                            await request("/api/edit", { action: "auto-price", id: c.id })
                             await refresh()
                           }} />
                         {catalog === c.id && (

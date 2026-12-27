@@ -555,6 +555,11 @@ async fn edit(
             "API key must be at most 8192 printable ASCII characters without spaces.",
         ));
     }
+    if e.action == "auto-price" {
+        let only_id = (!e.id.is_empty()).then_some(e.id.as_str());
+        billing::fetch_and_apply(&s, true, only_id).await?;
+        return Ok(Code::OK);
+    }
     if e.action == "login" {
         let probe_target = {
             let _guard = s.edit.lock().await;
@@ -1925,6 +1930,7 @@ async fn serve() {
         }
     }
     tokio::spawn(models::refresh_catalogs(app.clone()));
+    tokio::spawn(billing::refresh_prices(app.clone()));
     tokio::spawn(accounts::antigravity(app.clone()));
     tokio::spawn(codex::monitor(app.clone()));
     let access = app.clone();
@@ -1952,6 +1958,7 @@ async fn serve() {
         .route("/api/edit", post(edit))
         .route("/api/models/{id}", get(models::list))
         .route("/api/models/{id}/test", post(models::probe))
+        .route("/api/prices/resolve", get(billing::resolve_handler))
         .route("/api/client-setup", post(client_setup::apply))
         .route("/api/auth", post(auth::handle))
         .route("/api/claude-status", post(accounts::receive))
