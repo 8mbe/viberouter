@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react"
+import React, { useEffect, useRef, useState } from "react"
 
 type Tokens = { input: number; cached: number; write: number; output: number; requests: number }
 export type Price = {
@@ -55,6 +55,205 @@ function priceHint(p?: Price) {
   if (p.auto && p.matched_id) return "Auto · " + p.matched_id
   if (p.auto) return "Auto-matched"
   return "Manual"
+}
+
+function ModelPicker({
+  id,
+  value,
+  options,
+  prices,
+  disabled,
+  onSelect,
+}: {
+  id: string
+  value: string
+  options: string[]
+  prices: Record<string, Price>
+  disabled: boolean
+  onSelect: (model: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState("")
+  const [active, setActive] = useState(0)
+  const rootRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+
+  const needle = query.trim().toLowerCase()
+  const filtered = needle
+    ? options.filter(opt => opt.toLowerCase().includes(needle))
+    : options
+  const exactMatch = needle !== "" && options.some(opt => opt.toLowerCase() === needle)
+  const showCustom = query.trim() !== "" && !exactMatch
+  const items = showCustom ? [...filtered, query.trim()] : filtered
+
+  useEffect(() => {
+    if (!open) return
+    function onPointerDown(e: MouseEvent) {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpen(false)
+        setQuery("")
+      }
+    }
+    document.addEventListener("mousedown", onPointerDown)
+    return () => document.removeEventListener("mousedown", onPointerDown)
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    const idx = items.indexOf(value)
+    setActive(idx >= 0 ? idx : 0)
+  }, [open, needle])
+
+  useEffect(() => {
+    if (!open || !listRef.current) return
+    const el = listRef.current.querySelector(`[data-index="${active}"]`) as HTMLElement | null
+    el?.scrollIntoView({ block: "nearest" })
+  }, [active, open])
+
+  function pick(choice: string) {
+    onSelect(choice)
+    setQuery("")
+    setOpen(false)
+    inputRef.current?.blur()
+  }
+
+  function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (disabled) return
+    if (e.key === "ArrowDown") {
+      e.preventDefault()
+      if (!open) {
+        setOpen(true)
+        return
+      }
+      if (items.length > 0) setActive(i => (i + 1) % items.length)
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault()
+      if (!open) {
+        setOpen(true)
+        return
+      }
+      if (items.length > 0) setActive(i => (i - 1 + items.length) % items.length)
+    } else if (e.key === "Enter" && open) {
+      if (items[active]) {
+        e.preventDefault()
+        pick(items[active])
+      } else if (query.trim()) {
+        e.preventDefault()
+        pick(query.trim())
+      }
+    } else if (e.key === "Escape" && open) {
+      e.preventDefault()
+      setOpen(false)
+      setQuery("")
+    }
+  }
+
+  return (
+    <div className="model-picker" ref={rootRef}>
+      <div className={"model-picker-control" + (open ? " is-open" : "")}>
+        <input
+          ref={inputRef}
+          id={id}
+          className="field-input model-picker-input"
+          type="text"
+          role="combobox"
+          aria-label="Model ID"
+          aria-expanded={open}
+          aria-autocomplete="list"
+          aria-controls={id + "-listbox"}
+          autoComplete="off"
+          placeholder="Select or search a model…"
+          disabled={disabled}
+          value={open ? (query !== "" ? query : value) : value}
+          onFocus={() => {
+            setQuery("")
+            setOpen(true)
+          }}
+          onChange={e => {
+            const next = e.target.value
+            setQuery(next)
+            setOpen(true)
+            setActive(0)
+            onSelect(next)
+          }}
+          onKeyDown={handleKeyDown}
+        />
+        <button
+          type="button"
+          className="model-picker-toggle"
+          aria-label={open ? "Close model list" : "Open model list"}
+          disabled={disabled}
+          tabIndex={-1}
+          onMouseDown={e => {
+            e.preventDefault()
+            if (open) {
+              setOpen(false)
+              setQuery("")
+            } else {
+              setQuery("")
+              setOpen(true)
+              inputRef.current?.focus()
+            }
+          }}
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      </div>
+      {open && (
+        <div
+          id={id + "-listbox"}
+          ref={listRef}
+          className="model-picker-menu"
+          role="listbox"
+        >
+          {items.length === 0 ? (
+            <div className="model-picker-empty">Type a model ID to price it</div>
+          ) : (
+            items.map((opt, idx) => {
+              const isCustom = showCustom && idx === items.length - 1
+              const p = prices[opt]
+              const isSelected = !isCustom && opt === value
+              const isActive = idx === active
+              return (
+                <button
+                  key={isCustom ? "__custom__" + opt : opt}
+                  type="button"
+                  role="option"
+                  data-index={idx}
+                  aria-selected={isSelected}
+                  className={
+                    "model-picker-option" +
+                    (isActive ? " is-active" : "") +
+                    (isSelected ? " is-selected" : "")
+                  }
+                  onMouseEnter={() => setActive(idx)}
+                  onMouseDown={e => {
+                    e.preventDefault()
+                    pick(opt)
+                  }}
+                >
+                  <span className="model-picker-name">
+                    {isCustom ? `Use "${opt}"` : opt}
+                  </span>
+                  {!isCustom && p && (
+                    <span
+                      className={"model-picker-badge" + (p.auto ? " is-auto" : " is-manual")}
+                      title={priceHint(p)}
+                    >
+                      {p.auto ? "Auto" : "Manual"}
+                    </span>
+                  )}
+                </button>
+              )
+            })
+          )}
+        </div>
+      )}
+    </div>
+  )
 }
 
 export function ApiUsage({ billing: b, catalog, id, provider, save, autoResolve }: {
@@ -186,8 +385,14 @@ export function ApiUsage({ billing: b, catalog, id, provider, save, autoResolve 
       <form onSubmit={e => { e.preventDefault(); void change("save") }}>
         <b>USD per million tokens</b>
         <div className="usage-tools">
-          <input className="field-input" placeholder="Model ID" aria-label="Model ID" list={"prices-" + id} required disabled={busy} value={model} onChange={e => select(e.target.value)} />
-          <datalist id={"prices-" + id}>{ids.map(key => <option key={key} value={key} />)}</datalist>
+          <ModelPicker
+            id={"model-picker-" + id}
+            value={model}
+            options={ids}
+            prices={b.prices}
+            disabled={busy}
+            onSelect={select}
+          />
           <button type="button" className="btn" disabled={busy || !model} onClick={() => change("fetch")}>Resolve rate</button>
         </div>
         <div className="usage-rates">{rates.map((key, i) => <label key={key}>{labels[i]}
