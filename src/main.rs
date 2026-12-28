@@ -1,4 +1,5 @@
 mod accounts;
+mod acp;
 mod anthropic_responses;
 mod auth;
 mod auto_start;
@@ -2159,6 +2160,9 @@ fn main() {
     }
     if args.first().is_some_and(|a| a == "launch") {
         return launch(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "acp") {
+        return acp::launch(&args[1..]);
     }
     // The relay is I/O bound, so a few workers cover it on machines with many cores.
     let workers = std::thread::available_parallelism().map_or(2, |n| n.get().min(4));

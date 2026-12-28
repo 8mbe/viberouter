@@ -27,6 +27,16 @@ The CLI keeps its profile for the life of the process. At zero, a new launch can
 
 Default profiles inherit the CLI environment. Additional Codex and Claude Code profiles get separate configuration directories. Each additional Antigravity profile has its own home and XDG directories. Antigravity launches the preferred profile unless you pass `--account`. Changes apply on the next launch. CLI traffic goes directly to the provider and stays out of the relay logs.
 
+## Agent Client Protocol
+
+Start VibeRouter, then add a **Local command** in T3 Code or another ACP client. Set **Executable** to the absolute path to `viberouter` and **Arguments** to `acp claude` for Claude Code or `acp codex` for Codex. The editor needs Bun on its `PATH`. The first launch downloads the adapter and its bundled CLI.
+
+VibeRouter selects a profile when the ACP process starts and keeps it for the life of the process. Append `--account "Work"` to select a profile. For a subscription, sign in with `viberouter launch claude --account "Work" auth login` or `viberouter launch codex --account "Work" login`. To use saved API keys without a subscription, choose **API only** for that client in VibeRouter Settings, then start a new ACP connection.
+
+In API-only mode, Claude Code adds the relay's advertised models to its picker. To start either adapter on a specific model, append `--model MODEL`. For example, use `acp codex --model my-api-model` for a model outside Codex's built-in list.
+
+Set `VIBEROUTER_PORT` and `VIBEROUTER_HOME` in the ACP client if your local server uses custom values. If the relay requires `VIBEROUTER_TOKEN`, give the ACP command the same value.
+
 ## Provider accounts
 
 Choose Claude Code, Codex or Antigravity under Accounts to compare profiles, rename them or choose a preferred account. Removing a profile drops its dashboard entry and quota history. Its CLI files stay on disk.
@@ -101,5 +111,7 @@ When `VIBEROUTER_TOKEN` is set on the server, enter it in T3 Code's **Bearer tok
 ## Verification
 
 Run `bunx --bun tsc`, `cargo fmt --check` and, after a release build, `bun tests/smoke.ts`, `bun tests/history.ts`, and `bun tests/t3-usage.ts`. All use an isolated configuration. The smoke test uses a loopback provider. The history test uses a stub Codex to check the quota journal and restart recovery. The T3 usage test verifies both the HTTP quota source and CLIProxyAPI hub endpoints.
+
+Run `bun tests/acp.ts` to check Claude Code and Codex through their ACP adapters against a loopback provider.
 
 See the [plan and benchmark results](PLAN.md) and [original design gallery](opendesign/mockups/provider-comparison/index.html). Provider artwork comes from [Lobe Icons](https://github.com/lobehub/lobe-icons). Interface icons come from [Lucide](https://lucide.dev).
