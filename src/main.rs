@@ -1,5 +1,6 @@
 mod accounts;
 mod acp;
+mod acp_client;
 mod anthropic_responses;
 mod auth;
 mod auto_start;
@@ -39,7 +40,13 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 const CLIS: [&str; 3] = ["claude", "codex", "agy"];
-const PROVIDERS: [&str; 5] = ["claude", "codex", "agy", "openai", "anthropic"];
+const PROVIDERS: [&str; 6] = ["claude", "codex", "agy", "openai", "anthropic", "acp"];
+fn is_endpoint(provider: &str) -> bool {
+    matches!(provider, "openai" | "anthropic" | "acp")
+}
+fn endpoint_ready(cfg: &Config, c: &Connection) -> bool {
+    c.provider == "acp" || cfg.api_keys.contains_key(&c.id)
+}
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -76,6 +83,10 @@ struct Connection {
     favorite: bool,
     #[serde(default)]
     billing: billing::Billing,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    acp_args: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    acp_env: std::collections::BTreeMap<String, String>,
     readings: Vec<Reading>,
 }
 #[derive(Clone, Serialize, Deserialize)]
@@ -135,6 +146,8 @@ fn load() -> Config {
                 active: true,
                 favorite: false,
                 billing: Default::default(),
+                acp_args: vec![],
+                acp_env: Default::default(),
                 readings: vec![],
             })
             .into(),
@@ -269,6 +282,7 @@ struct App {
     launcher_token: String,
     groups: Arc<Mutex<HashMap<String, Vec<accounts::Group>>>>,
     agy_wake: Arc<tokio::sync::Notify>,
+    acp_wake: Arc<tokio::sync::Notify>,
     auto_start_wake: Arc<tokio::sync::Notify>,
     auto_start_status: Arc<Mutex<HashMap<String, auto_start::Status>>>,
     codex_unstarted: Arc<Mutex<std::collections::HashSet<String>>>,
@@ -541,6 +555,10 @@ struct Edit {
     url: String,
     #[serde(default)]
     favicon: String,
+    #[serde(default)]
+    acp_args: Option<Vec<String>>,
+    #[serde(default)]
+    acp_env: Option<std::collections::BTreeMap<String, String>>,
     api_key: String,
     remove_key: bool,
     proxy: Option<String>,
@@ -754,6 +772,8 @@ async fn edit(
                 url: String::new(),
                 favicon: String::new(),
                 billing: Default::default(),
+                acp_args: vec![],
+                acp_env: Default::default(),
                 readings: vec![],
             });
             save(&s, Arc::new(cfg)).await?;
@@ -766,6 +786,7 @@ async fn edit(
     let _guard = s.edit.lock().await;
     let mut cfg = Config::clone(&s.config.lock().unwrap());
     let mut reset_metrics_for_update = false;
+    let mut acp_touched = e.provider == "acp";
     let list = &mut cfg.connections;
     if e.action == "proxy" {
         proxy::change(&mut cfg, &e)?;
@@ -808,7 +829,7 @@ async fn edit(
         let api_positions: Vec<usize> = list
             .iter()
             .enumerate()
-            .filter(|(_, c)| matches!(c.provider.as_str(), "openai" | "anthropic"))
+            .filter(|(_, c)| is_endpoint(&c.provider))
             .map(|(i, _)| i)
             .collect();
         let by_id: HashMap<&str, usize> = api_positions
@@ -840,7 +861,7 @@ async fn edit(
         }
         if !list
             .iter()
-            .any(|c| c.id == e.id && matches!(c.provider.as_str(), "openai" | "anthropic"))
+            .any(|c| c.id == e.id && is_endpoint(&c.provider))
         {
             return Err(fail(
                 Code::BAD_REQUEST,
@@ -894,7 +915,7 @@ async fn edit(
         if !PROVIDERS.contains(&p) {
             return Err(fail(
                 Code::BAD_REQUEST,
-                "Choose a supported provider: claude, codex, agy, openai, or anthropic.",
+                "Choose a supported provider: claude, codex, agy, openai, anthropic, or acp.",
             ));
         }
         let label = e.label.trim();
@@ -913,10 +934,28 @@ async fn edit(
                 "A connection with this name already exists for this provider. Choose a different name.",
             ));
         }
-        let (url, favicon) = if CLIS.contains(&p) {
-            (String::new(), String::new())
+        let (url, favicon, acp_args, acp_env) = if CLIS.contains(&p) {
+            (String::new(), String::new(), vec![], Default::default())
+        } else if p == "acp" {
+            let cmd = acp_client::validate_command(&e.url)?;
+            let icon = if e.favicon.trim().is_empty() {
+                String::new()
+            } else {
+                endpoint_url(&e.favicon)
+                    .map_err(|(code, msg)| fail(code, format!("Favicon URL: {msg}")))?
+                    .into()
+            };
+            let args = acp_client::validate_args(e.acp_args.as_deref().unwrap_or(&[]))?;
+            let env = e
+                .acp_env
+                .as_ref()
+                .map(acp_client::validate_env)
+                .transpose()?
+                .unwrap_or_default();
+            (cmd, icon, args, env)
         } else {
-            endpoint_urls(&e)?
+            let (url, favicon) = endpoint_urls(&e)?;
+            (url, favicon, vec![], Default::default())
         };
         if CLIS.contains(&p) {
             for a in list.iter_mut().filter(|a| a.provider == p) {
@@ -925,7 +964,7 @@ async fn edit(
         }
         let active = CLIS.contains(&p) || !list.iter().any(|a| a.provider == p);
         let id = new_connection_id(list, p);
-        if !key.is_empty() && !CLIS.contains(&p) {
+        if !key.is_empty() && !CLIS.contains(&p) && p != "acp" {
             cfg.api_keys.insert(id.clone(), key.into());
         }
         list.push(Connection {
@@ -937,6 +976,8 @@ async fn edit(
             url,
             favicon,
             billing: Default::default(),
+            acp_args,
+            acp_env,
             readings: vec![],
         });
         if !CLIS.contains(&p) {
@@ -953,6 +994,9 @@ async fn edit(
             )
         })?;
         let p = list[i].provider.clone();
+        if p == "acp" {
+            acp_touched = true;
+        }
         match e.action.as_str() {
             "rename" => {
                 if !CLIS.contains(&p.as_str()) {
@@ -1012,22 +1056,54 @@ async fn edit(
                         "Another endpoint for this provider already uses this name.",
                     ));
                 }
-                let (url, favicon) = endpoint_urls(&e)?;
-                let url_changed = url != list[i].url;
-                if e.remove_key || url_changed {
-                    cfg.api_keys.remove(&e.id);
+                if p == "acp" {
+                    let url = acp_client::validate_command(&e.url)?;
+                    let favicon = if e.favicon.trim().is_empty() {
+                        String::new()
+                    } else {
+                        endpoint_url(&e.favicon)
+                            .map_err(|(code, msg)| fail(code, format!("Favicon URL: {msg}")))?
+                            .into()
+                    };
+                    let new_args = match e.acp_args.as_deref() {
+                        Some(args) => acp_client::validate_args(args)?,
+                        None => list[i].acp_args.clone(),
+                    };
+                    let new_env = match e.acp_env.as_ref() {
+                        Some(env) => acp_client::validate_env(env)?,
+                        None => list[i].acp_env.clone(),
+                    };
+                    let cmd_changed = url != list[i].url;
+                    let args_changed = new_args != list[i].acp_args;
+                    let env_changed = new_env != list[i].acp_env;
+                    if cmd_changed || args_changed || env_changed {
+                        cfg.rules
+                            .retain(|rule| rule.endpoint != e.id || rule.catalog.is_none());
+                    }
+                    reset_metrics_for_update = cmd_changed;
+                    list[i].label = label.into();
+                    list[i].url = url;
+                    list[i].favicon = favicon;
+                    list[i].acp_args = new_args;
+                    list[i].acp_env = new_env;
+                } else {
+                    let (url, favicon) = endpoint_urls(&e)?;
+                    let url_changed = url != list[i].url;
+                    if e.remove_key || url_changed {
+                        cfg.api_keys.remove(&e.id);
+                    }
+                    if !key.is_empty() {
+                        cfg.api_keys.insert(e.id.clone(), key.into());
+                    }
+                    if url_changed || !key.is_empty() || e.remove_key {
+                        cfg.rules
+                            .retain(|rule| rule.endpoint != e.id || rule.catalog.is_none());
+                    }
+                    reset_metrics_for_update = url_changed;
+                    list[i].label = label.into();
+                    list[i].url = url;
+                    list[i].favicon = favicon;
                 }
-                if !key.is_empty() {
-                    cfg.api_keys.insert(e.id.clone(), key.into());
-                }
-                if url_changed || !key.is_empty() || e.remove_key {
-                    cfg.rules
-                        .retain(|rule| rule.endpoint != e.id || rule.catalog.is_none());
-                }
-                reset_metrics_for_update = url_changed;
-                list[i].label = label.into();
-                list[i].url = url;
-                list[i].favicon = favicon;
                 if let Some(selection) = &e.proxy {
                     proxy::assign(&mut cfg, &e.id, selection)?;
                 }
@@ -1164,7 +1240,9 @@ async fn edit(
                 ),
             })?;
     }
-    let refresh_catalogs = (!cfg.priorities.is_empty() || !cfg.api_keys.is_empty())
+    let refresh_catalogs = (!cfg.priorities.is_empty()
+        || !cfg.api_keys.is_empty()
+        || cfg.connections.iter().any(|c| c.provider == "acp"))
         && matches!(
             e.action.as_str(),
             "priorities" | "add" | "update" | "proxy" | "save-proxy"
@@ -1218,6 +1296,14 @@ async fn edit(
     }
     if e.provider == "codex" {
         s.wake.notify_one();
+    }
+    if acp_touched
+        || matches!(
+            e.action.as_str(),
+            "update" | "delete" | "proxy" | "save-proxy" | "delete-proxy"
+        )
+    {
+        s.acp_wake.notify_one();
     }
     Ok(Code::NO_CONTENT)
 }
@@ -1310,9 +1396,10 @@ async fn relay_models(State(s): State<App>, req: Request) -> Result<Response, Fa
     let start = std::time::Instant::now();
     let client = if anthropic_client { "claude" } else { "codex" };
     let cfg = s.config.lock().unwrap().clone();
-    let has_saved_api = cfg.connections.iter().any(|c| {
-        matches!(c.provider.as_str(), "openai" | "anthropic") && cfg.api_keys.contains_key(&c.id)
-    });
+    let has_saved_api = cfg
+        .connections
+        .iter()
+        .any(|c| is_endpoint(&c.provider) && endpoint_ready(&cfg, c));
     let subscription = !anthropic_client
         && !cfg.priorities.get(client).copied().unwrap_or(false)
         && codex_oauth(headers);
@@ -1533,9 +1620,10 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
     } else {
         None
     };
-    let has_saved_api = cfg.connections.iter().any(|c| {
-        matches!(c.provider.as_str(), "openai" | "anthropic") && cfg.api_keys.contains_key(&c.id)
-    });
+    let has_saved_api = cfg
+        .connections
+        .iter()
+        .any(|c| is_endpoint(&c.provider) && endpoint_ready(&cfg, c));
     if !session && (has_saved_api || api_first == Some(true)) {
         if req.method() == axum::http::Method::GET {
             return Err(fail(
@@ -1561,12 +1649,14 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
         .connections
         .iter()
         .find(|c| {
-            c.provider == native
-                && target.as_deref().map_or(c.active, |id| {
-                    c.id == id
-                        && cfg.rules.iter().any(|rule| rule.endpoint == id)
-                        && cfg.api_keys.contains_key(id)
-                })
+            if let Some(id) = target.as_deref() {
+                c.id == id
+                    && (c.provider == native || c.provider == "acp")
+                    && cfg.rules.iter().any(|rule| rule.endpoint == id)
+                    && endpoint_ready(&cfg, c)
+            } else {
+                c.provider == native && c.active
+            }
         })
         .ok_or_else(|| {
             fail(
@@ -1574,6 +1664,25 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
                 "Add an API endpoint or save an API key in APIs",
             )
         })?;
+
+    if endpoint.provider == "acp" {
+        if req.method() == axum::http::Method::GET {
+            return Err(fail(
+                Code::UPGRADE_REQUIRED,
+                "Use HTTP POST for ACP endpoints",
+            ));
+        }
+        let (parts, body) = req.into_parts();
+        let body = read_relay_body(body).await?;
+        let (input, model) = model_request(&body)?;
+        if routing::model_disabled(&cfg, &endpoint.id, &model) {
+            return Err(fail(
+                Code::NOT_FOUND,
+                "This model is disabled on the selected API endpoint",
+            ));
+        }
+        return acp_client::relay(&s, &cfg, endpoint, parts.uri.path(), &input, &model).await;
+    }
 
     let restricted = cfg.disabled_models.contains_key(&endpoint.id);
     let mut input = None;
@@ -1680,6 +1789,27 @@ fn model_request(body: &[u8]) -> Result<(Value, String), Failure> {
     Ok((input, model))
 }
 
+enum Attempt {
+    Forwarded(Forwarded),
+    Direct(Response),
+}
+
+impl Attempt {
+    fn is_success(&self) -> bool {
+        match self {
+            Self::Forwarded(f) => f.upstream.status().is_success(),
+            Self::Direct(r) => r.status().is_success(),
+        }
+    }
+
+    async fn respond(self) -> Result<Response, Failure> {
+        match self {
+            Self::Forwarded(f) => f.respond().await,
+            Self::Direct(r) => Ok(r),
+        }
+    }
+}
+
 async fn relay_for_model(
     s: &App,
     mut cfg: Arc<Config>,
@@ -1691,11 +1821,10 @@ async fn relay_for_model(
     let mut last_attempt = None;
     if let Some(subscription) = subscription {
         let req = Request::from_parts(parts.clone(), Body::from(body.clone()));
-        let attempt = forward(s, &cfg, req, subscription, None).await;
-        if attempt
-            .as_ref()
-            .is_ok_and(|response| response.upstream.status().is_success())
-        {
+        let attempt = forward(s, &cfg, req, subscription, None)
+            .await
+            .map(Attempt::Forwarded);
+        if attempt.as_ref().is_ok_and(Attempt::is_success) {
             return attempt?.respond().await;
         }
         last_attempt = Some(attempt);
@@ -1712,23 +1841,28 @@ async fn relay_for_model(
         }
         let metrics = s.metrics.lock().unwrap().clone();
         for (endpoint, upstream_model) in routing::apis_for_model(&cfg, &metrics, &model, now()) {
-            if (count_tokens && endpoint.provider == "openai") || !tried.insert(endpoint.id.clone())
+            if (count_tokens && matches!(endpoint.provider.as_str(), "openai" | "acp"))
+                || !tried.insert(endpoint.id.clone())
             {
                 continue;
             }
-            let req = Request::from_parts(parts.clone(), Body::empty());
-            let attempt = forward(
-                s,
-                &cfg,
-                req,
-                RelayTarget::api(&cfg, endpoint),
-                Some((&input, upstream_model)),
-            )
-            .await;
-            if attempt
-                .as_ref()
-                .is_ok_and(|response| response.upstream.status().is_success())
-            {
+            let attempt = if endpoint.provider == "acp" {
+                acp_client::relay(s, &cfg, endpoint, parts.uri.path(), &input, upstream_model)
+                    .await
+                    .map(Attempt::Direct)
+            } else {
+                let req = Request::from_parts(parts.clone(), Body::empty());
+                forward(
+                    s,
+                    &cfg,
+                    req,
+                    RelayTarget::api(&cfg, endpoint),
+                    Some((&input, upstream_model)),
+                )
+                .await
+                .map(Attempt::Forwarded)
+            };
+            if attempt.as_ref().is_ok_and(Attempt::is_success) {
                 return attempt?.respond().await;
             }
             last_attempt = Some(attempt);
@@ -2197,6 +2331,7 @@ async fn serve() {
         launcher_token: routing::issue_token().expect("Create private launcher token"),
         groups: Arc::new(Mutex::new(agy_groups)),
         agy_wake: Default::default(),
+        acp_wake: Default::default(),
         auto_start_wake: Default::default(),
         auto_start_status: Default::default(),
         codex_unstarted: Default::default(),
@@ -2225,6 +2360,7 @@ async fn serve() {
     tokio::spawn(models::refresh_catalogs(app.clone()));
     tokio::spawn(billing::refresh_prices(app.clone()));
     tokio::spawn(accounts::antigravity(app.clone()));
+    tokio::spawn(acp_client::monitor(app.clone()));
     tokio::spawn(codex::monitor(app.clone()));
     tokio::spawn(auto_start::monitor(app.clone()));
     let access = app.clone();

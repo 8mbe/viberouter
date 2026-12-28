@@ -19,6 +19,7 @@ fn family(client: &str) -> Option<&'static str> {
     match client {
         "codex" => Some("openai"),
         "claude" => Some("anthropic"),
+        "acp" => Some("acp"),
         _ => None,
     }
 }
@@ -42,18 +43,24 @@ fn catalog_match<'a>(
     requested: &str,
     client: &str,
 ) -> Option<&'a str> {
-    let vendor = if client == "codex" {
-        "openai/"
-    } else {
-        "anthropic/"
-    };
     let wanted = normalized(requested);
     let mut best = None;
     for id in ids {
         let candidate = normalized(id);
+        let vendor_match = if client == "acp" {
+            candidate.strip_prefix("anthropic/") == Some(wanted.as_str())
+                || candidate.strip_prefix("openai/") == Some(wanted.as_str())
+        } else {
+            let vendor = if client == "codex" {
+                "openai/"
+            } else {
+                "anthropic/"
+            };
+            candidate.strip_prefix(vendor) == Some(wanted.as_str())
+        };
         let score = if candidate == wanted {
             2
-        } else if candidate.strip_prefix(vendor) == Some(wanted.as_str()) {
+        } else if vendor_match {
             1
         } else {
             continue;
@@ -77,10 +84,10 @@ pub fn apis_for_model<'a>(
         let family = match endpoint.provider.as_str() {
             "openai" => "codex",
             "anthropic" => "claude",
+            "acp" => "acp",
             _ => continue,
         };
-        if !cfg.api_keys.contains_key(&endpoint.id) || model_disabled(cfg, &endpoint.id, requested)
-        {
+        if !endpoint_ready(cfg, endpoint) || model_disabled(cfg, &endpoint.id, requested) {
             continue;
         }
         let ids = cfg
@@ -100,7 +107,11 @@ pub fn apis_for_model<'a>(
 pub fn advertised_models(cfg: &Config) -> impl Iterator<Item = &str> {
     let mut names = std::collections::BTreeMap::new();
     for rule in &cfg.rules {
-        if !cfg.api_keys.contains_key(&rule.endpoint) {
+        if !cfg
+            .connections
+            .iter()
+            .any(|c| c.id == rule.endpoint && endpoint_ready(cfg, c))
+        {
             continue;
         }
         for id in rule.catalog.iter().flatten() {
@@ -142,7 +153,7 @@ pub fn validate(rules: &mut [Rule], connections: &[Connection]) -> Result<(), Fa
         let provider = family(&rule.client).ok_or_else(|| {
             fail(
                 Code::BAD_REQUEST,
-                "Routing rules only support 'codex' and 'claude' clients.",
+                "Routing rules only support 'codex', 'claude', and 'acp' clients.",
             )
         })?;
         if !connections
@@ -320,7 +331,10 @@ pub fn apply(
     };
     let candidate = manual
         .filter(|r| {
-            cfg.api_keys.contains_key(&r.endpoint) && !model_disabled(cfg, &r.endpoint, &r.api)
+            cfg.connections
+                .iter()
+                .any(|c| c.id == r.endpoint && endpoint_ready(cfg, c))
+                && !model_disabled(cfg, &r.endpoint, &r.api)
         })
         .map(|r| (r, r.api.as_str()))
         .or_else(|| {
@@ -331,7 +345,7 @@ pub fn apply(
                     let rule = rules
                         .clone()
                         .find(|rule| rule.endpoint == endpoint.id && rule.catalog.is_some())?;
-                    if !cfg.api_keys.contains_key(&rule.endpoint) {
+                    if !endpoint_ready(cfg, endpoint) {
                         return None;
                     }
                     let enabled = rule
@@ -357,7 +371,10 @@ pub fn apply(
         .unwrap_or(8317);
     let api = (preferred.unwrap_or(rule.api_first) || !subscription)
         && token.is_some()
-        && cfg.api_keys.contains_key(&rule.endpoint)
+        && cfg
+            .connections
+            .iter()
+            .any(|c| c.id == rule.endpoint && endpoint_ready(cfg, c))
         && std::net::TcpStream::connect_timeout(
             &([127, 0, 0, 1], port).into(),
             std::time::Duration::from_millis(250),

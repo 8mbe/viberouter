@@ -33,6 +33,7 @@
   --c-antigravity: #0d8a72;
   --c-openai: #a05f0a;
   --c-anthropic: #8e4474;
+  --c-acp: #5b5bd6;
 
   --status-ok: #047857;
   --status-ok-bg: #e6f5ee;
@@ -89,6 +90,7 @@
   --c-antigravity: #2ab59a;
   --c-openai: #e8a848;
   --c-anthropic: #c978ad;
+  --c-acp: #8b8bf5;
 
   --status-ok: #34d399;
   --status-ok-bg: rgba(16, 185, 129, 0.14);
@@ -129,7 +131,8 @@ h3,
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
 }
@@ -143,6 +146,7 @@ button {
 button:focus-visible,
 select:focus-visible,
 input:focus-visible,
+textarea:focus-visible,
 a:focus-visible,
 summary:focus-visible {
   outline: 2px solid var(--brand);
@@ -1370,6 +1374,20 @@ summary:focus-visible {
   opacity: 0.6;
   background: var(--bg-subtle);
   cursor: not-allowed;
+}
+
+.field-textarea {
+  height: auto;
+  min-height: 60px;
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.acp-quota-link {
+  font-size: 12px;
 }
 
 .field-input[aria-invalid="true"],

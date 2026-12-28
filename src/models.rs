@@ -25,6 +25,9 @@ pub async fn list(
 ) -> Result<Json<Value>, Failure> {
     management(&h)?;
     let (endpoint, key, client) = connection(&s, &id)?;
+    if endpoint.provider == "acp" {
+        return acp_client::list_models(&s, &endpoint).await;
+    }
     fetch(&s, endpoint, key, client).await
 }
 
@@ -218,25 +221,30 @@ pub async fn refresh_catalogs(s: App) {
             let client = match c.provider.as_str() {
                 "openai" => "codex",
                 "anthropic" => "claude",
+                "acp" => "acp",
                 _ => continue,
             };
-            if !catalog_enabled(&snapshot, client) || !snapshot.api_keys.contains_key(&c.id) {
+            if !catalog_enabled(&snapshot, client)
+                || (c.provider != "acp" && !snapshot.api_keys.contains_key(&c.id))
+            {
                 continue;
             }
             let s = s.clone();
             let id = c.id.clone();
             let url = c.url.clone();
+            let acp_args = c.acp_args.clone();
+            let acp_env = c.acp_env.clone();
             let key = snapshot.api_keys.get(&c.id).cloned();
             set.spawn(async move {
                 let mut headers = HeaderMap::new();
                 headers.insert("x-viberouter", "dashboard".parse().unwrap());
                 let response = list(State(s), headers, Path(id.clone())).await;
-                (client, id, url, key, response)
+                (client, id, url, acp_args, acp_env, key, response)
             });
         }
         drop(snapshot);
         while let Some(joined) = set.join_next().await {
-            let Ok((client, id, url, saved_key, response)) = joined else {
+            let Ok((client, id, url, acp_args, acp_env, saved_key, response)) = joined else {
                 continue;
             };
             // Preserve last-known-good catalog on transient fetch failures.
@@ -246,13 +254,18 @@ pub async fn refresh_catalogs(s: App) {
             let ids = catalog_ids(&result);
             let _guard = s.edit.lock().await;
             let current = s.config.lock().unwrap().clone();
-            if !catalog_enabled(&current, client)
-                || current.api_keys.get(&id) != saved_key.as_ref()
-                || !current
-                    .connections
-                    .iter()
-                    .any(|a| a.id == id && a.url == url)
-            {
+            let unchanged = if client == "acp" {
+                current.connections.iter().any(|a| {
+                    a.id == id && a.url == url && a.acp_args == acp_args && a.acp_env == acp_env
+                })
+            } else {
+                current.api_keys.get(&id) == saved_key.as_ref()
+                    && current
+                        .connections
+                        .iter()
+                        .any(|a| a.id == id && a.url == url)
+            };
+            if !catalog_enabled(&current, client) || !unchanged {
                 continue;
             }
             let existing = current
@@ -284,6 +297,7 @@ fn catalog_enabled(cfg: &Config, client: &str) -> bool {
     cfg.priorities.contains_key(client)
         || cfg.priorities.values().any(|api| *api)
         || !cfg.api_keys.is_empty()
+        || cfg.connections.iter().any(|c| c.provider == "acp")
 }
 
 fn catalog_ids(result: &Value) -> Vec<String> {
@@ -306,10 +320,8 @@ pub async fn discover_missing(s: &App, cfg: &mut Config) {
         let client_name = match endpoint.provider.as_str() {
             "anthropic" => "claude",
             "openai" => "codex",
+            "acp" => "acp",
             _ => continue,
-        };
-        let Some(key) = cfg.api_keys.get(&endpoint.id).cloned() else {
-            continue;
         };
         if cfg
             .rules
@@ -318,6 +330,19 @@ pub async fn discover_missing(s: &App, cfg: &mut Config) {
         {
             continue;
         }
+        if endpoint.provider == "acp" {
+            let endpoint = endpoint.clone();
+            let s = s.clone();
+            lookups.spawn(async move {
+                let id = endpoint.id.clone();
+                let Json(data) = acp_client::list_models(&s, &endpoint).await.ok()?;
+                Some(routing::catalog(client_name, id, catalog_ids(&data)))
+            });
+            continue;
+        }
+        let Some(key) = cfg.api_keys.get(&endpoint.id).cloned() else {
+            continue;
+        };
         let Ok(client) = proxy::client(s, cfg, &endpoint.id) else {
             continue;
         };
@@ -362,6 +387,9 @@ pub async fn probe(
 ) -> Result<Json<Value>, Failure> {
     management(&h)?;
     let (endpoint, key, client) = connection(&s, &id)?;
+    if endpoint.provider == "acp" {
+        return acp_client::probe(&s, &endpoint, &input.model).await;
+    }
     let anthropic = endpoint.provider == "anthropic";
     let path = if anthropic {
         "messages"

@@ -193,7 +193,9 @@ pub fn claude_limits(headers: &HeaderMap, time: u64) -> Option<Reading> {
         let used: f64 = headers
             .get(format!("anthropic-ratelimit-unified-{name}-utilization"))
             .or_else(|| {
-                headers.get(format!("anthropic-ratelimit-unified-grace-{name}-utilization"))
+                headers.get(format!(
+                    "anthropic-ratelimit-unified-grace-{name}-utilization"
+                ))
             })?
             .to_str()
             .ok()?
@@ -252,7 +254,7 @@ pub async fn record_claude(s: &App, id: &str, reading: Reading) -> Result<(), Fa
     Ok(())
 }
 
-const AGY_HISTORY_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
+pub const AGY_HISTORY_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
 
 #[derive(Deserialize, Serialize, Clone, PartialEq)]
 pub struct Group {
@@ -263,6 +265,10 @@ pub struct Group {
 }
 #[derive(Deserialize, Serialize, Clone, PartialEq)]
 pub struct Bucket {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     pub window: String,
     pub remaining_fraction: Option<f64>,
     pub reset_time: Option<String>,
@@ -288,7 +294,7 @@ pub fn load_agy_groups(cfg: &Config) -> HashMap<String, Vec<Group>> {
         if !cfg
             .connections
             .iter()
-            .any(|c| c.id == *id && c.provider == "agy")
+            .any(|c| c.id == *id && matches!(c.provider.as_str(), "agy" | "acp"))
         {
             return false;
         }

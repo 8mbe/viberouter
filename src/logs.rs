@@ -6,7 +6,7 @@ pub const MIN_MAX_ENTRIES: usize = 10;
 pub const MAX_MAX_ENTRIES: usize = 2000;
 pub const MAX_IGNORED_PATHS: usize = 50;
 pub const MAX_PATH_LEN: usize = 200;
-pub const LOG_PROVIDERS: [&str; 4] = ["claude", "codex", "openai", "anthropic"];
+pub const LOG_PROVIDERS: [&str; 5] = ["claude", "codex", "openai", "anthropic", "acp"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -135,7 +135,7 @@ pub fn validate(settings: &mut Settings, cfg: &Config) -> Result<(), Failure> {
     {
         return Err(fail(
             Code::BAD_REQUEST,
-            "Ignored providers only support 'claude', 'codex', 'openai', and 'anthropic'.",
+            "Ignored providers only support 'claude', 'codex', 'openai', 'anthropic', and 'acp'.",
         ));
     }
     if settings.ignored_apis.iter().any(|id| {
@@ -233,6 +233,8 @@ mod tests {
                     active: true,
                     favorite: false,
                     billing: Default::default(),
+                    acp_args: vec![],
+                    acp_env: Default::default(),
                     readings: vec![],
                 },
                 Connection {
@@ -244,6 +246,8 @@ mod tests {
                     active: true,
                     favorite: false,
                     billing: Default::default(),
+                    acp_args: vec![],
+                    acp_env: Default::default(),
                     readings: vec![],
                 },
                 Connection {
@@ -255,6 +259,8 @@ mod tests {
                     active: true,
                     favorite: false,
                     billing: Default::default(),
+                    acp_args: vec![],
+                    acp_env: Default::default(),
                     readings: vec![],
                 },
             ],

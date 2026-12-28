@@ -29,6 +29,17 @@ Default profiles inherit the CLI environment. Additional Codex and Claude Code p
 
 ## Agent Client Protocol
 
+### ACP agents inside VibeRouter
+
+Add local ACP agent commands under **APIs → Add endpoint → ACP agent (local command)**—for example, `/home/admin/.local/bin/mirasim-acp`—with optional CLI arguments and environment overrides. VibeRouter spawns the agent over stdio JSON-RPC 2.0 to:
+
+- Monitor `_meta.t3code.usageLimits` on the **Quotas** page and in `/quota.json` (queried periodically and refreshed during model discovery, probes, and relay requests).
+- Discover advertised models via `session/new` (`models.availableModels` and `configOptions`) and expose them in `/api/models/{id}`, `/v1/models`, and `/claude/v1/models`.
+- Test connectivity and measure latency via **Test model** (`/api/models/{id}/test`).
+- Relay `/v1/chat/completions`, `/v1/responses`, and `/v1/messages` requests (streaming SSE and non-streaming), automatically cancelling `session/request_permission` prompts.
+
+### Using VibeRouter as an ACP command
+
 Start VibeRouter, then add a **Local command** in T3 Code or another ACP client. Set **Executable** to the absolute path to `viberouter` and **Arguments** to `acp claude` for Claude Code or `acp codex` for Codex. The editor needs Bun on its `PATH`. The first launch downloads the adapter and its bundled CLI.
 
 VibeRouter selects a profile when the ACP process starts and keeps it for the life of the process. Append `--account "Work"` to select a profile. For a subscription, sign in with `viberouter launch claude --account "Work" auth login` or `viberouter launch codex --account "Work" login`. To use saved API keys without a subscription, choose **API only** for that client in VibeRouter Settings, then start a new ACP connection.
@@ -103,7 +114,7 @@ The estimate uses token counts from successful HTTP relay responses, including s
 
 Connect VibeRouter in **T3 Code → Settings → Providers → Usage providers** using either protocol (or combine them):
 
-- **HTTP quota source (`+ Add HTTP source`, recommended):** Point T3 Code at `http://127.0.0.1:8317/quota.json` for complete coverage of **Codex** (5-hour & weekly), **Claude Code** (5-hour & weekly), **Antigravity** (all native quota groups plus manual readings), and custom APIs with a balance. Each API shows the estimated dollars left and the percentage spent since the latest balance entry. Pass `?provider=agy,openai,anthropic` if you also add the usage hub and want to avoid duplicating Codex and Claude Code.
+- **HTTP quota source (`+ Add HTTP source`, recommended):** Point T3 Code at `http://127.0.0.1:8317/quota.json` for complete coverage of **Codex** (5-hour & weekly), **Claude Code** (5-hour & weekly), **Antigravity** (all native quota groups plus manual readings), **ACP agents** (`_meta.t3code.usageLimits` windows), and custom APIs with a balance. Each API shows the estimated dollars left and the percentage spent since the latest balance entry. Pass `?provider=agy,acp,openai,anthropic` if you also add the usage hub and want to avoid duplicating Codex and Claude Code.
 - **Usage hub (`+ Add hub`):** Point T3 Code at `http://127.0.0.1:8317` to use the CLIProxyAPI hub protocol (`/v0/management/auth-files` and `/v0/management/api-call`) for pooled **Codex** and **Claude Code** accounts.
 
 When `VIBEROUTER_TOKEN` is set on the server, enter it in T3 Code's **Bearer token** field (HTTP quota source) or **Management key** field (usage hub). When `VIBEROUTER_TOKEN` is unset, leave **Bearer token** blank for HTTP quota sources; for usage hubs, enter any non-empty value (for example, `viberouter`) because T3 Code requires a non-empty management key.
@@ -112,6 +123,6 @@ When `VIBEROUTER_TOKEN` is set on the server, enter it in T3 Code's **Bearer tok
 
 Run `bunx --bun tsc`, `cargo fmt --check` and, after a release build, `bun tests/smoke.ts`, `bun tests/history.ts`, and `bun tests/t3-usage.ts`. All use an isolated configuration. The smoke test uses a loopback provider. The history test uses a stub Codex to check the quota journal and restart recovery. The T3 usage test verifies both the HTTP quota source and CLIProxyAPI hub endpoints.
 
-Run `bun tests/acp.ts` to check Claude Code and Codex through their ACP adapters against a loopback provider.
+Run `bun tests/acp.ts` to check Claude Code and Codex through their ACP adapters against a loopback provider. Run `bun tests/acp-provider.ts` to verify ACP agent endpoints end to end against a mock stdio ACP agent (usage monitoring, `/quota.json`, model discovery, probes, `/v1/chat/completions`, `/v1/responses`, `/v1/messages` streaming and non-streaming relay, permission cancellation, update, and delete).
 
 See the [plan and benchmark results](PLAN.md) and [original design gallery](opendesign/mockups/provider-comparison/index.html). Provider artwork comes from [Lobe Icons](https://github.com/lobehub/lobe-icons). Interface icons come from [Lucide](https://lucide.dev).

@@ -34,13 +34,15 @@ import anthropic from "@lobehub/icons-static-svg/icons/anthropic.svg"
 import { agyModels, agyPlanBadge, bucketForecast, combinedTimeline, evenPaceLeft, hasQuota, hour, nearestQuotaLine, paceTimeline, quotaAt, type Reading } from "./quota"
 import "./main.css"
 
-const brands = { claude, codex, agy, openai, anthropic }
+const acp = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M8 10l2.5 2L8 14"/><path d="M13 14h3"/></svg>`
+const brands = { claude, codex, agy, openai, anthropic, acp }
 const names = {
   claude: "Claude Code",
   codex: "Codex",
   agy: "Antigravity",
   openai: "OpenAI",
   anthropic: "Anthropic",
+  acp: "ACP",
 }
 type Provider = keyof typeof names
 const providers = Object.keys(names) as Provider[]
@@ -53,6 +55,8 @@ type Connection = {
   label: string
   provider: Provider
   url: string
+  acp_args?: string[]
+  acp_env?: Record<string, string>
   favicon: string
   hasKey: boolean
   active: boolean
@@ -84,7 +88,7 @@ type AutoStartStatus = {
   lastPing?: number
   error?: string
 }
-type Bucket = { window: string; remaining_fraction?: number; reset_time?: string; disabled: boolean; history: [number, number][] }
+type Bucket = { id?: string; kind?: string; window: string; remaining_fraction?: number; reset_time?: string; disabled: boolean; history: [number, number][] }
 type SavedProxy = { id: string; label: string; address: string }
 type LogStatusFilter = "all" | "errors" | "success"
 type LogSettings = {
@@ -288,6 +292,33 @@ function validateOptionalUrl(raw: string): string {
   }
 }
 
+function validateCommand(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return "Enter a command or executable path."
+  if (trimmed.length > 1024) return "Keep the command to 1024 characters or fewer."
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return "Command must not contain control characters."
+  return ""
+}
+
+function parseAcpEnv(raw: string): { env: Record<string, string>; error: string } {
+  const env: Record<string, string> = {}
+  const lines = raw.split(/\r?\n/)
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim()
+    if (!line) continue
+    const eq = line.indexOf("=")
+    if (eq < 1) {
+      return { env: {}, error: `Line ${i + 1}: use KEY=VALUE format.` }
+    }
+    const key = line.slice(0, eq).trim()
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+      return { env: {}, error: `Line ${i + 1}: invalid variable name "${key}".` }
+    }
+    env[key] = line.slice(eq + 1)
+  }
+  return { env, error: "" }
+}
+
 function validateProxyUrl(raw: string): string {
   const trimmed = raw.trim()
   if (!trimmed) return "Enter a proxy URL."
@@ -452,6 +483,9 @@ function Icon({ p }: { p: Provider }) {
 function EndpointIcon({ endpoint }: { endpoint: Connection }) {
   const [failed, setFailed] = useState(false)
   let src = endpoint.favicon
+  if (!src && endpoint.provider === "acp") {
+    return <Icon p="acp" />
+  }
   if (!src) {
     try {
       src = new URL("/favicon.ico", endpoint.url).href
@@ -680,6 +714,8 @@ type ModalPayload = Dialog & {
   reset_balance?: boolean
   label?: string
   url?: string
+  acp_args?: string[]
+  acp_env?: Record<string, string>
   favicon?: string
   api_key?: string
   remove_key?: boolean
@@ -1027,8 +1063,8 @@ function App() {
         : body.action === "reading" ? "Limits recorded"
         : body.action === "rename" ? "Profile renamed"
         : body.action === "update"
-          ? (body.remove_key ? "API key removed" : body.api_key ? "API key updated" : "Endpoint updated")
-        : body.provider && official(body.provider) ? "Profile added" : "Endpoint added"
+          ? (body.remove_key ? "API key removed" : body.api_key ? "API key updated" : body.provider === "acp" ? "ACP agent updated" : "Endpoint updated")
+        : body.provider && official(body.provider) ? "Profile added" : body.provider === "acp" ? "ACP agent added" : "Endpoint added"
       const targetKey = body.action === "delete" || body.action === "add"
         ? "page:" + page
         : body.id ? "card:" + body.id : "page:" + page
@@ -1117,13 +1153,15 @@ function App() {
     const status = data?.codex[c.id]
     return c.readings.length > 0 && (status === "Limits unavailable" || status === "Codex unavailable")
   }
-  const quotaProfiles = list.filter(c => official(c.provider) && (
-    (c.provider === "agy" && groupsFor(c.id).length > 0) ||
-    hasQuota(c.provider, c.readings, data?.codex[c.id], updated) ||
-    hasCachedReadings(c)
+  const quotaProfiles = list.filter(c => (
+    ((c.provider === "agy" || c.provider === "acp") && groupsFor(c.id).length > 0) ||
+    (official(c.provider) && (
+      hasQuota(c.provider, c.readings, data?.codex[c.id], updated) ||
+      hasCachedReadings(c)
+    ))
   ))
   const profilesFor = (p: Provider) => quotaProfiles.filter(c => c.provider === p)
-  const quotaProviders = cliProviders.filter(p => profilesFor(p).length)
+  const quotaProviders = [...cliProviders, "acp" as const].filter(p => profilesFor(p).length)
   const sidebarAccounts = cliProviders.map(provider => {
     const count = list.filter(c => {
       if (c.provider !== provider) return false
@@ -1289,7 +1327,7 @@ function App() {
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => add(page === "APIs" ? "openai" : (page === "Quotas" && quotaFilter !== "all" ? (quotaFilter as Provider) : "claude"))}
+                onClick={() => add(page === "APIs" ? "openai" : (page === "Quotas" && quotaFilter !== "all" && quotaFilter !== "acp" ? (quotaFilter as Provider) : "claude"))}
               >
                 <Plus />
                 {page === "APIs" ? "Add endpoint" : "Add profile"}
@@ -1698,7 +1736,7 @@ function App() {
                                     ? "Sign in with Codex or wait for the next check to read your usage limits."
                                     : "Sign in and open Antigravity to populate usage buckets."}
                             </p>
-                          ) : p === "agy" && quotaGroups.length ? (
+                          ) : (p === "agy" || p === "acp") && quotaGroups.length ? (
                             <div className="agy-usage">
                               {quotaGroups.map(group => {
                                 const models = agyModels(group.description)
@@ -1728,10 +1766,10 @@ function App() {
                         </div>
                         <footer className="card-footer">
                           <div className="card-footer-status">
-                            <span>{status || (installed(p) ? "CLI installed" : "CLI missing")}</span>
+                            <span>{status || (p === "acp" ? "ACP agent" : installed(p) ? "CLI installed" : "CLI missing")}</span>
                           </div>
                           <div className="client-actions">
-                            {detail && !available && (
+                            {detail && !available && p !== "acp" && (
                               <button
                                 type="button"
                                 className="btn"
@@ -1743,15 +1781,21 @@ function App() {
                                 {pending[loginKey] ? <><Spinner />Opening browser…</> : "Sign in"}
                               </button>
                             )}
-                            {p !== "codex" && !quotaGroups.length && (
+                            {p !== "codex" && p !== "acp" && !quotaGroups.length && (
                               <button type="button" className="btn" onClick={() => openDialog({ action: "reading", provider: p, id: c.id })}>
                                 Record limits
                               </button>
                             )}
                             {!detail && (
-                              <button type="button" className="expand-trigger" onClick={() => go(p)}>
-                                Manage accounts <ChevronRight size={14} />
-                              </button>
+                              p === "acp" ? (
+                                <button type="button" className="expand-trigger" onClick={() => go("APIs")}>
+                                  Manage in APIs <ChevronRight size={14} />
+                                </button>
+                              ) : (
+                                <button type="button" className="expand-trigger" onClick={() => go(p)}>
+                                  Manage accounts <ChevronRight size={14} />
+                                </button>
+                              )
                             )}
                           </div>
                         </footer>
@@ -1887,7 +1931,7 @@ function App() {
                   <div className="empty-copy">
                     <strong>No API endpoints yet</strong>
                     <span>
-                      Add OpenAI- or Anthropic-compatible API endpoints so VibeRouter can forward requests, inspect available models, and fall back when subscriptions hit their limits.
+                      Add OpenAI- or Anthropic-compatible API endpoints, or local ACP agents, so VibeRouter can forward requests, inspect available models, and fall back when subscriptions hit their limits.
                     </span>
                   </div>
                   <div className="empty-actions">
@@ -1939,6 +1983,9 @@ function App() {
                   </div>
                   <div className="directory-list">
                     {orderedEndpoints.map((c, idx) => {
+                      const isAcp = c.provider === "acp"
+                      const cmdPreview = isAcp ? [c.url, ...(c.acp_args ?? [])].join(" ") : c.url
+                      const acpBuckets = isAcp ? groupsFor(c.id).reduce((n, g) => n + g.buckets.length, 0) : 0
                       const isDeleting = !!pending["delete:" + c.id] || (!!pending.modal && dialog?.action === "delete" && dialog.id === c.id)
                       const isFav = !!c.favorite
                       const isFavPending = !!pending["fav:" + c.id]
@@ -1966,12 +2013,29 @@ function App() {
                                   <div className="connection-name">{c.label}</div>
                                   {isFav && <span className="fav-tag">Favorite</span>}
                                 </div>
-                                <span className="connection-note" title={c.url}>{c.url}</span>
+                                <span className="connection-note" title={cmdPreview}>{cmdPreview}</span>
                               </div>
                             </div>
                             <div className="endpoint-meta">
-                              <span className="connection-note">{names[c.provider]} compatible · {c.hasKey ? "Key saved" : "No saved key"}</span>
+                              <span className="connection-note">
+                                {isAcp
+                                  ? `ACP agent${data.codex[c.id] ? ` · ${data.codex[c.id]}` : ""}`
+                                  : `${names[c.provider]} compatible · ${c.hasKey ? "Key saved" : "No saved key"}`}
+                              </span>
                               <div className="endpoint-speed">
+                                {isAcp && acpBuckets > 0 && (
+                                  <button
+                                    type="button"
+                                    className="expand-trigger acp-quota-link"
+                                    onClick={() => {
+                                      view({ ...viewed, acp: c.id })
+                                      go("Quotas")
+                                      filterBy("acp")
+                                    }}
+                                  >
+                                    {acpBuckets} quota {acpBuckets === 1 ? "bucket" : "buckets"} · Quotas <ChevronRight size={13} />
+                                  </button>
+                                )}
                                 {metric?.degraded ? (
                                   <>
                                     <span
@@ -2068,16 +2132,18 @@ function App() {
                             </div>
                           </div>
                           {cardError && <div className="alert-error endpoint-card-error" role="alert">{cardError}</div>}
-                          <ApiUsage billing={c.billing} id={c.id} provider={c.provider}
-                            catalog={data.rules.find(rule => rule.endpoint === c.id)?.catalog ?? modelCache.get(c.id)?.models.map(m => m.id) ?? []}
-                            save={async (model, price) => {
-                              await request("/api/edit", { action: "price", id: c.id, model, price })
-                              await refresh()
-                            }}
-                            autoResolve={async () => {
-                              await request("/api/edit", { action: "auto-price", id: c.id })
-                              await refresh()
-                            }} />
+                          {(c.provider !== "acp" || c.billing.balance != null) && (
+                            <ApiUsage billing={c.billing} id={c.id} provider={c.provider}
+                              catalog={data.rules.find(rule => rule.endpoint === c.id)?.catalog ?? modelCache.get(c.id)?.models.map(m => m.id) ?? []}
+                              save={async (model, price) => {
+                                await request("/api/edit", { action: "price", id: c.id, model, price })
+                                await refresh()
+                              }}
+                              autoResolve={async () => {
+                                await request("/api/edit", { action: "auto-price", id: c.id })
+                                await refresh()
+                              }} />
+                          )}
                           {catalog === c.id && (
                             <EndpointModels
                               key={c.id}
@@ -2267,6 +2333,7 @@ function DialogModal({
   onSubmit: (body: ModalPayload) => void
 }) {
   const isOfficial = official(dialog.provider)
+  const isAcp = dialog.provider === "acp"
   const isBusy = !!pendingLabel
   const latestReading = current?.readings.at(-1)
   const now = Date.now()
@@ -2279,6 +2346,10 @@ function DialogModal({
 
   const [label, setLabel] = useState(current?.label ?? "")
   const [url, setUrl] = useState(current?.url ?? "")
+  const [argsStr, setArgsStr] = useState((current?.acp_args ?? []).join("\n"))
+  const [envStr, setEnvStr] = useState(
+    Object.entries(current?.acp_env ?? {}).map(([k, v]) => `${k}=${v}`).join("\n"),
+  )
   const [balance, setBalance] = useState(() => {
     const value = current && remaining(current.billing)
     return value == null ? "" : String(Number(value.toFixed(8)))
@@ -2298,7 +2369,13 @@ function DialogModal({
 
   // Validation
   const nameError = !label.trim() ? "Name is required." : label.length > 80 ? "Keep the name to 80 characters or fewer." : ""
-  const urlCheck = !isOfficial && (dialog.action === "add" || dialog.action === "update")
+  const commandError = isAcp && (dialog.action === "add" || dialog.action === "update")
+    ? validateCommand(url)
+    : ""
+  const envCheck = isAcp && (dialog.action === "add" || dialog.action === "update")
+    ? parseAcpEnv(envStr)
+    : { env: {}, error: "" }
+  const urlCheck = !isOfficial && !isAcp && (dialog.action === "add" || dialog.action === "update")
     ? validateBaseUrl(url)
     : { normalized: "", error: "", preview: undefined }
   const faviconError = !isOfficial && (dialog.action === "add" || dialog.action === "update")
@@ -2317,8 +2394,10 @@ function DialogModal({
     }
   } else if (dialog.action !== "delete") {
     if (nameError) formMissingHint = "Enter a name to continue."
-    else if (balanceEdited && balance && !(Number(balance) >= 0 && Number(balance) <= 1e12)) formMissingHint = "Enter a nonnegative balance up to one trillion."
-    else if (urlCheck.error) formMissingHint = "Enter a valid base URL to continue."
+    else if (!isAcp && balanceEdited && balance && !(Number(balance) >= 0 && Number(balance) <= 1e12)) formMissingHint = "Enter a nonnegative balance up to one trillion."
+    else if (isAcp && commandError) formMissingHint = "Enter a valid command to continue."
+    else if (isAcp && envCheck.error) formMissingHint = "Fix the environment variables."
+    else if (!isAcp && urlCheck.error) formMissingHint = "Enter a valid base URL to continue."
     else if (faviconError) formMissingHint = "Fix the favicon URL under Advanced."
   }
 
@@ -2343,12 +2422,18 @@ function DialogModal({
       })
       return
     }
-    setTouched({ label: true, url: true, favicon: true })
+    setTouched({ label: true, url: true, env: true, favicon: true })
     if (formMissingHint) return
     onSubmit({
       ...dialog,
       label: label.trim(),
-      ...(!isOfficial ? {
+      ...(isAcp ? {
+        url: url.trim(),
+        acp_args: argsStr.split(/\r?\n/).map(s => s.trim()).filter(Boolean),
+        acp_env: envCheck.env,
+        favicon: favicon.trim(),
+        proxy: proxy === "custom" ? undefined : proxy,
+      } : !isOfficial ? {
         ...(balanceEdited ? { balance: balance === "" ? null : Number(balance), reset_balance: true } : {}),
         url: urlCheck.normalized,
         favicon: favicon.trim(),
@@ -2366,9 +2451,9 @@ function DialogModal({
       : dialog.action === "rename"
         ? "Rename profile"
         : dialog.action === "update"
-          ? "Edit endpoint"
+          ? (isAcp ? "Edit ACP agent" : "Edit endpoint")
           : page === "APIs"
-            ? "Add endpoint"
+            ? (isAcp ? "Add ACP agent" : "Add endpoint")
             : "Add profile"
 
   return (
@@ -2505,7 +2590,7 @@ function DialogModal({
                       .filter((p) => official(p) === (page !== "APIs"))
                       .map((p) => (
                         <option key={p} value={p}>
-                          {names[p]} {official(p) ? "CLI" : "compatible API"}
+                          {names[p]} {official(p) ? "CLI" : p === "acp" ? "agent (local command)" : "compatible API"}
                         </option>
                       ))}
                   </select>
@@ -2523,7 +2608,7 @@ function DialogModal({
                   autoFocus
                   value={label}
                   maxLength={80}
-                  placeholder={isOfficial ? "Work" : "My endpoint"}
+                  placeholder={isOfficial ? "Work" : isAcp ? "Mirasim" : "My endpoint"}
                   className="field-input"
                   aria-invalid={touched.label && !!nameError || undefined}
                   aria-describedby={touched.label && nameError ? "dialog-name-err" : undefined}
@@ -2537,6 +2622,85 @@ function DialogModal({
                 dialog.action === "add" && (
                   <p>Saving makes this profile preferred. Sign in on the {names[dialog.provider]} accounts page.</p>
                 )
+              ) : isAcp ? (
+                <>
+                  <div className="field-group">
+                    <label className="field-header" htmlFor="dialog-url">Command</label>
+                    <input
+                      id="dialog-url"
+                      className="field-input"
+                      type="text"
+                      name="url"
+                      value={url}
+                      placeholder="/home/admin/.local/bin/mirasim-acp"
+                      aria-invalid={touched.url && !!commandError || undefined}
+                      aria-describedby={touched.url && commandError ? "dialog-url-err" : "dialog-url-hint"}
+                      onChange={e => setUrl(e.target.value)}
+                      onBlur={() => markTouched("url")}
+                    />
+                    {touched.url && commandError
+                      ? <span className="field-error" id="dialog-url-err">{commandError}</span>
+                      : <span className="field-hint" id="dialog-url-hint">Absolute path or command on PATH to the ACP executable.</span>}
+                  </div>
+
+                  <div className="field-group">
+                    <label className="field-header" htmlFor="dialog-acp-args">Arguments (optional)</label>
+                    <textarea
+                      id="dialog-acp-args"
+                      className="field-input field-textarea"
+                      rows={2}
+                      value={argsStr}
+                      placeholder="One argument per line"
+                      onChange={e => setArgsStr(e.target.value)}
+                    />
+                    <span className="field-hint">One argument per line.</span>
+                  </div>
+
+                  <div className="field-group">
+                    <label className="field-header" htmlFor="dialog-acp-env">Environment variables (optional)</label>
+                    <textarea
+                      id="dialog-acp-env"
+                      className="field-input field-textarea"
+                      rows={2}
+                      value={envStr}
+                      placeholder="KEY=VALUE"
+                      aria-invalid={touched.env && !!envCheck.error || undefined}
+                      aria-describedby={touched.env && envCheck.error ? "dialog-acp-env-err" : "dialog-acp-env-hint"}
+                      onChange={e => setEnvStr(e.target.value)}
+                      onBlur={() => markTouched("env")}
+                    />
+                    {touched.env && envCheck.error
+                      ? <span className="field-error" id="dialog-acp-env-err">{envCheck.error}</span>
+                      : <span className="field-hint" id="dialog-acp-env-hint">KEY=VALUE, one per line.</span>}
+                  </div>
+
+                  <div className="field-group">
+                    <label className="field-header" htmlFor="dialog-proxy">Proxy</label>
+                    <select id="dialog-proxy" className="field-select" value={proxy} disabled={isBusy} onChange={e => setProxy(e.target.value)}>
+                      <ProxyOptions proxies={proxies} inherit custom={proxyMode(currentProxy, true) === "custom"} />
+                    </select>
+                  </div>
+
+                  <details className="advanced-details" open={!!current?.favicon || !!faviconError}>
+                    <summary>Advanced</summary>
+                    <div className="field-group">
+                      <label className="field-header" htmlFor="dialog-favicon">Favicon URL (optional)</label>
+                      <input
+                        id="dialog-favicon"
+                        className="field-input"
+                        type="text"
+                        name="favicon"
+                        value={favicon}
+                        placeholder="https://example.com/favicon.ico"
+                        aria-invalid={!!faviconError || undefined}
+                        aria-describedby={faviconError ? "dialog-favicon-err" : undefined}
+                        onChange={e => setFavicon(e.target.value)}
+                        onBlur={() => markTouched("favicon")}
+                      />
+                      {faviconError && <span className="field-error" id="dialog-favicon-err">{faviconError}</span>}
+                    </div>
+                  </details>
+                </>
               ) : (
                 <>
                   <div className="field-group">
@@ -2690,7 +2854,8 @@ function RoutingSettings({
   const [statusByClient, setStatusByClient] = useState<Partial<Record<keyof Priorities, { text: string; kind: "ok" | "error" | "saving" }>>>({})
   const timers = useRef<Partial<Record<keyof Priorities | "ranking", number>>>({})
   const clients = ["codex", "claude"] as const
-  const eligibleEndpoints = endpoints.filter(c => (c.provider === "openai" || c.provider === "anthropic") && c.hasKey)
+  const endpointReady = (c: Connection) => c.provider === "acp" || ((c.provider === "openai" || c.provider === "anthropic") && c.hasKey)
+  const eligibleEndpoints = endpoints.filter(endpointReady)
   const metricsRecorded = hasAnyMetrics(endpoints, apiMetrics)
 
   useEffect(() => () => {
@@ -2773,7 +2938,7 @@ function RoutingSettings({
       <p>Choose the source VibeRouter uses for each request.</p>
       <div className="directory-list">
         {clients.map(client => {
-          const eligible = endpoints.filter(c => (c.provider === "openai" || c.provider === "anthropic") && c.hasKey)
+          const eligible = endpoints.filter(endpointReady)
           const catalogs = rules.filter(r => r.catalog && eligible.some(c => c.id === r.endpoint))
           const models = new Set(catalogs.flatMap(rule =>
             (rule.catalog ?? []).map(modelKey).filter(id => !disabledModels?.[rule.endpoint]?.includes(id)),
@@ -2816,8 +2981,8 @@ function RoutingSettings({
               </p>
               <span className="connection-note">
                 {eligible.length
-                  ? `${eligible.length} compatible ${eligible.length === 1 ? "endpoint" : "endpoints"} with saved keys · ${models.size} model IDs indexed`
-                  : "Save a key for an OpenAI-compatible or Anthropic-compatible endpoint in APIs."}
+                  ? `${eligible.length} compatible ${eligible.length === 1 ? "endpoint" : "endpoints"} ready · ${models.size} model IDs indexed`
+                  : "Save a key for an OpenAI- or Anthropic-compatible endpoint, or add an ACP agent, in APIs."}
               </span>
               {state?.kind === "error" && (
                 <div className="alert-error inline-feedback" role="alert">{state.text}</div>
@@ -2896,7 +3061,7 @@ function RoutingSettings({
               })}
             </div>
           ) : (
-            <span className="connection-note">Save a key for an OpenAI-compatible or Anthropic-compatible endpoint in APIs.</span>
+            <span className="connection-note">Save a key for an OpenAI- or Anthropic-compatible endpoint, or add an ACP agent, in APIs.</span>
           )}
           {rankStatus?.kind === "error" && (
             <div className="alert-error inline-feedback" role="alert">{rankStatus.text}</div>
@@ -3319,11 +3484,12 @@ function LogSettingsPanel({
       desc: "Direct Claude Code and ChatGPT subscription traffic.",
     },
   ]
-  const providerRows: { id: "claude" | "codex" | "openai" | "anthropic"; title: string; desc: string }[] = [
+  const providerRows: { id: "claude" | "codex" | "openai" | "anthropic" | "acp"; title: string; desc: string }[] = [
     { id: "claude", title: "Claude Code", desc: "Direct Claude subscription requests" },
     { id: "codex", title: "Codex", desc: "Direct ChatGPT subscription requests" },
     { id: "openai", title: "OpenAI APIs", desc: "All OpenAI-compatible API endpoints and catalog" },
     { id: "anthropic", title: "Anthropic APIs", desc: "All Anthropic-compatible API endpoints and catalog" },
+    { id: "acp", title: "ACP agents", desc: "Local ACP agent endpoints and catalog" },
   ]
   const dimClass = !settings.enabled ? " log-settings-dim" : ""
 
@@ -3719,16 +3885,20 @@ function LogSettingsPanel({
 function T3UsageSettings({ data, updated }: { data: Snapshot; updated: number }) {
   const baseUrl = location.origin
   const now = updated || Date.now()
-  const cli = data.connections.filter(c => official(c.provider))
-  const hasAgyQuota = (c: Connection) =>
-    c.provider === "agy" &&
+  const hasGroupQuota = (c: Connection, provider: "agy" | "acp") =>
+    c.provider === provider &&
     (data.accountGroups?.[c.id] ?? []).some(group =>
       group.buckets.some(bucket => !bucket.disabled && bucket.remaining_fraction != null),
     )
-  const activeHttp = cli.filter(c => hasAgyQuota(c) || hasQuota(c.provider, c.readings, data.codex[c.id], now))
+  const activeHttp = data.connections.filter(c =>
+    hasGroupQuota(c, "agy") ||
+    hasGroupQuota(c, "acp") ||
+    (official(c.provider) && hasQuota(c.provider, c.readings, data.codex[c.id], now)),
+  )
   const codexCount = activeHttp.filter(c => c.provider === "codex").length
   const claudeCount = activeHttp.filter(c => c.provider === "claude").length
   const agyCount = activeHttp.filter(c => c.provider === "agy").length
+  const acpCount = activeHttp.filter(c => c.provider === "acp").length
   const balanceCount = data.connections.filter(c => !official(c.provider) && c.billing.balance != null).length
   const hubCount = codexCount + claudeCount
   const profileWord = (n: number) => (n === 1 ? "profile" : "profiles")
@@ -3737,10 +3907,11 @@ function T3UsageSettings({ data, updated }: { data: Snapshot; updated: number })
         codexCount ? `${codexCount} Codex` : "",
         claudeCount ? `${claudeCount} Claude Code` : "",
         agyCount ? `${agyCount} Antigravity` : "",
+        acpCount ? `${acpCount} ACP` : "",
       ].filter(Boolean).join(", ")})`
     : ""
   const httpUrl = `${baseUrl}/quota.json`
-  const agyFilterUrl = `${httpUrl}?provider=agy,openai,anthropic`
+  const agyFilterUrl = `${httpUrl}?provider=agy,acp,openai,anthropic`
   const sshSnippet = `ssh -N -L 127.0.0.1:${data.port}:127.0.0.1:${data.port} user@server`
 
   return (
@@ -3762,7 +3933,7 @@ function T3UsageSettings({ data, updated }: { data: Snapshot; updated: number })
           </div>
           <div style={{ display: "grid", gap: 10 }}>
             <p>
-              Shows every tracked quota in VibeRouter: <strong>Codex</strong> (5-hour &amp; weekly), <strong>Claude Code</strong> (5-hour &amp; weekly), <strong>Antigravity</strong> (all native quota groups plus manual readings), and custom APIs with a balance.
+              Shows every tracked quota in VibeRouter: <strong>Codex</strong> (5-hour &amp; weekly), <strong>Claude Code</strong> (5-hour &amp; weekly), <strong>Antigravity</strong> (all native quota groups plus manual readings), <strong>ACP</strong> agents (usage limits), and custom APIs with a balance.
             </p>
             <CodeBlock code={httpUrl} />
             <span className="connection-note" style={{ whiteSpace: "normal" }}>
@@ -3796,7 +3967,7 @@ function T3UsageSettings({ data, updated }: { data: Snapshot; updated: number })
                 : <>Enter any non-empty value (e.g. <code>viberouter</code>) as the <strong>Management key</strong> — T3 Code requires a non-empty key for hubs.</>}
             </p>
             <p>
-              To include Antigravity and API balances alongside the hub without duplicating Codex and Claude Code, also add <code>{agyFilterUrl}</code> via <strong>+ Add HTTP source</strong>{agyCount ? ` (${agyCount} active)` : ""}.
+              To include Antigravity, ACP agents, and API balances alongside the hub without duplicating Codex and Claude Code, also add <code>{agyFilterUrl}</code> via <strong>+ Add HTTP source</strong>{agyCount + acpCount ? ` (${agyCount + acpCount} active)` : ""}.
             </p>
           </div>
         </section>
@@ -4082,7 +4253,7 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
   const [apiOnly, setApiOnly] = useState(false)
   const port = data.port
   const baseUrl = location.origin
-  const ready = data.connections.some(c => c.hasKey && (c.provider === "openai" || c.provider === "anthropic"))
+  const ready = data.connections.some(c => c.provider === "acp" || (c.hasKey && (c.provider === "openai" || c.provider === "anthropic")))
   const sshSnippet = `ssh -N -L 127.0.0.1:${port}:127.0.0.1:${port} user@server`
   const codexSnippet = [
     'model_provider = "viberouter"',

@@ -528,6 +528,8 @@ mod tests {
             active: true,
             favorite: false,
             billing: Default::default(),
+            acp_args: vec![],
+            acp_env: Default::default(),
             readings,
         }
     }
@@ -883,6 +885,8 @@ mod tests {
             description: None,
             buckets: vec![
                 accounts::Bucket {
+                    id: None,
+                    kind: None,
                     window: "5h".into(),
                     remaining_fraction: Some(0.5),
                     reset_time: Some(expired_iso.clone()),
@@ -890,6 +894,8 @@ mod tests {
                     history: VecDeque::new(),
                 },
                 accounts::Bucket {
+                    id: None,
+                    kind: None,
                     window: "weekly".into(),
                     remaining_fraction: Some(0.4),
                     reset_time: Some(future_iso.clone()),
@@ -917,6 +923,8 @@ mod tests {
             description: None,
             buckets: vec![
                 accounts::Bucket {
+                    id: None,
+                    kind: None,
                     window: "5h".into(),
                     remaining_fraction: Some(0.0),
                     reset_time: Some(expired_iso),
@@ -924,6 +932,8 @@ mod tests {
                     history: VecDeque::new(),
                 },
                 accounts::Bucket {
+                    id: None,
+                    kind: None,
                     window: "7d".into(),
                     remaining_fraction: Some(0.0),
                     reset_time: Some(future_iso),
@@ -950,6 +960,8 @@ mod tests {
             name: "Claude".into(),
             description: None,
             buckets: vec![accounts::Bucket {
+                id: None,
+                kind: None,
                 window: "Session".into(),
                 remaining_fraction: Some(1.0),
                 reset_time: None,

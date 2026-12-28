@@ -133,7 +133,7 @@ pub fn ranked_endpoints<'a>(
         .connections
         .iter()
         .enumerate()
-        .filter(|(_, c)| matches!(c.provider.as_str(), "openai" | "anthropic"))
+        .filter(|(_, c)| is_endpoint(&c.provider))
         .collect();
     ranked.sort_by_key(|(index, c)| rank_key(c, *index, metrics.get(&c.id), cfg.auto_rank, now_ms));
     ranked.into_iter().map(|(_, c)| c).collect()
@@ -194,7 +194,7 @@ pub fn load(connections: &[Connection]) -> HashMap<String, EndpointMetrics> {
     saved.retain(|id, _| {
         connections
             .iter()
-            .any(|c| c.id == *id && matches!(c.provider.as_str(), "openai" | "anthropic"))
+            .any(|c| c.id == *id && is_endpoint(&c.provider))
     });
     saved
 }
@@ -225,6 +225,8 @@ mod tests {
             active: false,
             favorite,
             billing: Default::default(),
+            acp_args: vec![],
+            acp_env: Default::default(),
             readings: vec![],
         }
     }

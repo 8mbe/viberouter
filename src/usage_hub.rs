@@ -72,6 +72,7 @@ fn provider_title(provider: &str) -> &'static str {
         "codex" => "Codex",
         "claude" => "Claude Code",
         "agy" => "Antigravity",
+        "acp" => "ACP",
         _ => "",
     }
 }
@@ -245,6 +246,82 @@ pub fn build_http_quota(
         let id = connection.id.trim();
         if id.is_empty() {
             continue;
+        }
+        if provider == "acp" {
+            let mut windows = Vec::new();
+            let mut used_ids = HashSet::new();
+            if let Some(groups) = account_groups.get(&connection.id) {
+                for group in groups {
+                    let group_name = group.name.trim();
+                    for bucket in &group.buckets {
+                        if bucket.disabled {
+                            continue;
+                        }
+                        let Some(used_percent) = bucket
+                            .remaining_fraction
+                            .and_then(used_percent_from_fraction)
+                        else {
+                            continue;
+                        };
+                        let win_name = bucket.window.trim();
+                        let label = if !win_name.is_empty() {
+                            if !group_name.is_empty() && group_name != connection.label.trim() {
+                                format!("{group_name} · {win_name}")
+                            } else {
+                                win_name.to_owned()
+                            }
+                        } else if !group_name.is_empty() {
+                            group_name.to_owned()
+                        } else {
+                            "Quota".to_owned()
+                        };
+                        let win_id = if let Some(raw_id) = bucket
+                            .id
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            let base = raw_id.to_owned();
+                            if used_ids.insert(base.clone()) {
+                                base
+                            } else {
+                                let mut n = 2usize;
+                                loop {
+                                    let candidate = format!("{base}-{n}");
+                                    if used_ids.insert(candidate.clone()) {
+                                        break candidate;
+                                    }
+                                    n += 1;
+                                }
+                            }
+                        } else {
+                            unique_window_id(group_name, win_name, &mut used_ids)
+                        };
+                        let kind = match bucket.kind.as_deref() {
+                            Some("session") => "session",
+                            Some("weekly") => "weekly",
+                            Some("monthly") => "monthly",
+                            Some("other") => "other",
+                            _ => bucket_window_kind(win_name),
+                        };
+                        windows.push(HttpQuotaWindow {
+                            id: win_id,
+                            kind,
+                            label,
+                            used_percent,
+                            resets_at: bucket.reset_time.as_deref().and_then(normalize_rfc3339),
+                        });
+                    }
+                }
+            }
+            if !windows.is_empty() {
+                accounts_out.push(HttpQuotaAccount {
+                    id: id.to_owned(),
+                    label: format!("ACP · {}", connection.label.trim()),
+                    windows,
+                });
+                continue;
+            }
         }
         if !CLIS.contains(&provider) {
             if let Some(start) = connection.billing.balance {
@@ -557,6 +634,8 @@ mod tests {
             active: false,
             favorite: false,
             billing: Default::default(),
+            acp_args: vec![],
+            acp_env: Default::default(),
             readings,
         }
     }
@@ -681,6 +760,8 @@ mod tests {
                 description: None,
                 buckets: vec![
                     accounts::Bucket {
+                        id: None,
+                        kind: None,
                         window: "5h".to_owned(),
                         remaining_fraction: Some(0.25),
                         reset_time: Some("2026-12-26T22:00:00+02:00".to_owned()),
@@ -688,6 +769,8 @@ mod tests {
                         history: VecDeque::new(),
                     },
                     accounts::Bucket {
+                        id: None,
+                        kind: None,
                         window: "5h".to_owned(),
                         remaining_fraction: Some(0.75),
                         reset_time: None,
@@ -695,6 +778,8 @@ mod tests {
                         history: VecDeque::new(),
                     },
                     accounts::Bucket {
+                        id: None,
+                        kind: None,
                         window: "weekly".to_owned(),
                         remaining_fraction: Some(0.5),
                         reset_time: None,
@@ -737,6 +822,88 @@ mod tests {
         let only_agy = build_http_quota(&config, &codex, &groups, Some(" AGY "), now_ms);
         assert_eq!(only_agy.accounts.len(), 1);
         assert_eq!(only_agy.accounts[0].id, "agy-1");
+    }
+
+    #[test]
+    fn build_http_quota_exports_acp_windows_and_filters() {
+        let now_ms = 1_700_000_000_000;
+        let config = empty_config(vec![
+            conn("codex-1", "codex", "Work", vec![]),
+            conn("acp-1", "acp", "Mirasim", vec![]),
+        ]);
+        let codex = HashMap::new();
+        let mut groups = HashMap::new();
+        groups.insert(
+            "acp-1".to_owned(),
+            vec![accounts::Group {
+                name: "Mirasim".to_owned(),
+                description: None,
+                buckets: vec![
+                    accounts::Bucket {
+                        id: Some("personal-credit".to_owned()),
+                        kind: Some("monthly".to_owned()),
+                        window: "Personal credit · 535.21 left · expires 23 Apr 2027, 18:59 GMT+3"
+                            .to_owned(),
+                        remaining_fraction: Some(0.6),
+                        reset_time: Some("2027-04-23T18:59:00+03:00".to_owned()),
+                        disabled: false,
+                        history: VecDeque::new(),
+                    },
+                    accounts::Bucket {
+                        id: Some("personal-credit".to_owned()),
+                        kind: Some("other".to_owned()),
+                        window: "Bonus credit".to_owned(),
+                        remaining_fraction: Some(0.25),
+                        reset_time: None,
+                        disabled: false,
+                        history: VecDeque::new(),
+                    },
+                    accounts::Bucket {
+                        id: Some("ignored".to_owned()),
+                        kind: Some("session".to_owned()),
+                        window: "Disabled".to_owned(),
+                        remaining_fraction: Some(0.1),
+                        reset_time: None,
+                        disabled: true,
+                        history: VecDeque::new(),
+                    },
+                ],
+            }],
+        );
+
+        let only_acp = build_http_quota(&config, &codex, &groups, Some("acp"), now_ms);
+        assert_eq!(only_acp.accounts.len(), 1);
+        assert_eq!(only_acp.accounts[0].id, "acp-1");
+        assert_eq!(only_acp.accounts[0].label, "ACP · Mirasim");
+        assert_eq!(only_acp.accounts[0].windows.len(), 2);
+        assert_eq!(only_acp.accounts[0].windows[0].id, "personal-credit");
+        assert_eq!(only_acp.accounts[0].windows[0].kind, "monthly");
+        assert_eq!(
+            only_acp.accounts[0].windows[0].label,
+            "Personal credit · 535.21 left · expires 23 Apr 2027, 18:59 GMT+3"
+        );
+        assert!((only_acp.accounts[0].windows[0].used_percent - 40.0).abs() < 1e-9);
+        assert_eq!(
+            only_acp.accounts[0].windows[0].resets_at.as_deref(),
+            Some("2027-04-23T15:59:00Z")
+        );
+        assert_eq!(only_acp.accounts[0].windows[1].id, "personal-credit-2");
+        assert_eq!(only_acp.accounts[0].windows[1].kind, "other");
+        assert_eq!(only_acp.accounts[0].windows[1].label, "Bonus credit");
+        assert!((only_acp.accounts[0].windows[1].used_percent - 75.0).abs() < 1e-9);
+        assert_eq!(only_acp.accounts[0].windows[1].resets_at, None);
+
+        let json_val = serde_json::to_value(&only_acp).unwrap();
+        assert_eq!(
+            json_val["accounts"][0]["windows"][0]["id"],
+            "personal-credit"
+        );
+        assert_eq!(json_val["accounts"][0]["windows"][0]["kind"], "monthly");
+        assert!(json_val["accounts"][0]["windows"][0]["usedPercent"].is_f64());
+        assert_eq!(
+            json_val["accounts"][0]["windows"][0]["resetsAt"],
+            "2027-04-23T15:59:00Z"
+        );
     }
 
     #[test]
