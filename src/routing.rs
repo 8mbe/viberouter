@@ -73,12 +73,50 @@ fn catalog_match<'a>(
     best.map(|(_, id)| id)
 }
 
+fn slugify(raw: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if dash && !out.is_empty() {
+                out.push('-');
+            }
+            out.push(ch.to_ascii_lowercase());
+            dash = false;
+        } else if !out.is_empty() {
+            dash = true;
+        }
+    }
+    out
+}
+
+pub fn endpoint_slug(endpoint: &Connection) -> String {
+    let slug = slugify(&endpoint.label);
+    if slug.is_empty() {
+        slugify(&endpoint.id)
+    } else {
+        slug
+    }
+}
+
+fn matches_endpoint_prefix(endpoint: &Connection, prefix: &str) -> bool {
+    let p = slugify(prefix);
+    (!p.is_empty() && endpoint_slug(endpoint) == p)
+        || endpoint.id.eq_ignore_ascii_case(prefix.trim())
+}
+
 pub fn apis_for_model<'a>(
     cfg: &'a Config,
     metrics: &HashMap<String, ranking::EndpointMetrics>,
     requested: &str,
     now_ms: u64,
 ) -> Vec<(&'a Connection, &'a str)> {
+    let prefixed = requested.split_once('/');
+    let prefix_targets_endpoint = prefixed.is_some_and(|(prefix, _)| {
+        cfg.connections
+            .iter()
+            .any(|c| is_endpoint(&c.provider) && matches_endpoint_prefix(c, prefix))
+    });
     let mut candidates = Vec::new();
     for endpoint in ranking::ranked_endpoints(cfg, metrics, now_ms) {
         let family = match endpoint.provider.as_str() {
@@ -87,49 +125,80 @@ pub fn apis_for_model<'a>(
             "acp" => "acp",
             _ => continue,
         };
-        if !endpoint_ready(cfg, endpoint) || model_disabled(cfg, &endpoint.id, requested) {
+        if !endpoint_ready(cfg, endpoint) {
             continue;
         }
-        let ids = cfg
+        let (match_model, strict) = if prefix_targets_endpoint {
+            let (prefix, rest) = prefixed.unwrap();
+            if !matches_endpoint_prefix(endpoint, prefix) {
+                continue;
+            }
+            (rest, true)
+        } else {
+            (requested, false)
+        };
+        if model_disabled(cfg, &endpoint.id, match_model)
+            || (strict && model_disabled(cfg, &endpoint.id, requested))
+        {
+            continue;
+        }
+        let enabled: Vec<&String> = cfg
             .rules
             .iter()
             .filter(|rule| rule.endpoint == endpoint.id)
             .filter_map(|rule| rule.catalog.as_ref())
             .flatten()
-            .filter(|id| !model_disabled(cfg, &endpoint.id, id));
-        if let Some(id) = catalog_match(ids, requested, family) {
+            .filter(|id| !model_disabled(cfg, &endpoint.id, id))
+            .collect();
+        let matched = catalog_match(enabled.iter().copied(), match_model, family).or_else(|| {
+            strict
+                .then(|| catalog_match(enabled.iter().copied(), requested, family))
+                .flatten()
+        });
+        if let Some(id) = matched {
             candidates.push((endpoint, id));
         }
     }
     candidates
 }
 
-pub fn advertised_models(cfg: &Config) -> impl Iterator<Item = &str> {
-    let mut names = std::collections::BTreeMap::new();
+pub fn advertised_models(cfg: &Config) -> Vec<String> {
+    let mut names: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     for rule in &cfg.rules {
-        if !cfg
+        let Some(endpoint) = cfg
             .connections
             .iter()
-            .any(|c| c.id == rule.endpoint && endpoint_ready(cfg, c))
-        {
+            .find(|c| c.id == rule.endpoint && endpoint_ready(cfg, c))
+        else {
             continue;
-        }
+        };
+        let slug = endpoint_slug(endpoint);
         for id in rule.catalog.iter().flatten() {
             if model_disabled(cfg, &rule.endpoint, id) {
                 continue;
             }
             let key = normalized(id);
-            let name = names.entry(key).or_insert(id.as_str());
+            let name = names.entry(key).or_insert_with(|| id.clone());
             if (id.contains('.'), std::cmp::Reverse(id.as_str()))
-                > (name.contains('.'), std::cmp::Reverse(*name))
+                > (name.contains('.'), std::cmp::Reverse(name.as_str()))
             {
-                *name = id;
+                *name = id.clone();
+            }
+            if !slug.is_empty() {
+                let prefixed = format!("{slug}/{id}");
+                let prefixed_key = normalized(&prefixed);
+                let entry = names.entry(prefixed_key).or_insert_with(|| prefixed.clone());
+                if (prefixed.contains('.'), std::cmp::Reverse(prefixed.as_str()))
+                    > (entry.contains('.'), std::cmp::Reverse(entry.as_str()))
+                {
+                    *entry = prefixed;
+                }
             }
         }
     }
     let mut names: Vec<_> = names.into_values().collect();
     names.sort_unstable();
-    names.into_iter()
+    names
 }
 
 impl Rule {
@@ -338,6 +407,12 @@ pub fn apply(
         })
         .map(|r| (r, r.api.as_str()))
         .or_else(|| {
+            let prefixed = subscription_id.split_once('/');
+            let prefix_targets_endpoint = prefixed.is_some_and(|(prefix, _)| {
+                cfg.connections
+                    .iter()
+                    .any(|c| Some(c.provider.as_str()) == family(client) && matches_endpoint_prefix(c, prefix))
+            });
             ranking::ranked_endpoints(cfg, metrics, now())
                 .into_iter()
                 .filter(|endpoint| Some(endpoint.provider.as_str()) == family(client))
@@ -348,12 +423,34 @@ pub fn apply(
                     if !endpoint_ready(cfg, endpoint) {
                         return None;
                     }
+                    let (match_model, strict) = if prefix_targets_endpoint {
+                        let (prefix, rest) = prefixed.unwrap();
+                        if !matches_endpoint_prefix(endpoint, prefix) {
+                            return None;
+                        }
+                        (rest, true)
+                    } else {
+                        (subscription_id.as_str(), false)
+                    };
                     let enabled = rule
                         .catalog
                         .as_ref()?
                         .iter()
                         .filter(|id| !model_disabled(cfg, &rule.endpoint, id));
-                    catalog_match(enabled, &subscription_id, client).map(|id| (rule, id))
+                    catalog_match(enabled, match_model, client)
+                        .or_else(|| {
+                            strict
+                                .then(|| {
+                                    let enabled = rule
+                                        .catalog
+                                        .as_ref()?
+                                        .iter()
+                                        .filter(|id| !model_disabled(cfg, &rule.endpoint, id));
+                                    catalog_match(enabled, &subscription_id, client)
+                                })
+                                .flatten()
+                        })
+                        .map(|id| (rule, id))
                 })
         });
     let Some((rule, api_id)) = candidate else {
@@ -436,5 +533,58 @@ mod tests {
             Some("anthropic/claude-sonnet-4-6")
         );
         assert_eq!(catalog_match(&ids, "claude-sonnet-4.6", "codex"), None);
+    }
+
+    #[test]
+    fn advertises_and_routes_provider_prefixed_models() {
+        let mk_conn = |id: &str, label: &str| Connection {
+            id: id.into(),
+            provider: "openai".into(),
+            label: label.into(),
+            url: "https://example.com".into(),
+            favicon: String::new(),
+            acp_args: vec![],
+            acp_env: Default::default(),
+            active: false,
+            favorite: false,
+            billing: Default::default(),
+            readings: vec![],
+        };
+        let cfg = Config {
+            login: Default::default(),
+            proxies: Default::default(),
+            saved_proxies: vec![],
+            priorities: Default::default(),
+            auto_start_limits: Default::default(),
+            auto_rank: false,
+            rules: vec![
+                catalog("codex", "ep-1".into(), vec!["gpt-6.3-astra".into()]),
+                catalog("codex", "ep-2".into(), vec!["gpt-6.3-astra".into(), "gpt-6.2-sol".into()]),
+            ],
+            log_settings: Default::default(),
+            connections: vec![mk_conn("ep-1", "First API"), mk_conn("ep-2", "Pirten")],
+            disabled_models: Default::default(),
+            encrypted_keys: String::new(),
+            api_keys: [("ep-1".into(), "k1".into()), ("ep-2".into(), "k2".into())]
+                .into_iter()
+                .collect(),
+        };
+        let advertised = advertised_models(&cfg);
+        assert!(advertised.contains(&"gpt-6.3-astra".to_string()));
+        assert!(advertised.contains(&"first-api/gpt-6.3-astra".to_string()));
+        assert!(advertised.contains(&"pirten/gpt-6.3-astra".to_string()));
+        assert!(advertised.contains(&"pirten/gpt-6.2-sol".to_string()));
+
+        let metrics = HashMap::new();
+        let all = apis_for_model(&cfg, &metrics, "gpt-6.3-astra", 0);
+        assert_eq!(all.len(), 2);
+
+        let only_pirten = apis_for_model(&cfg, &metrics, "pirten/gpt-6.3-astra", 0);
+        assert_eq!(only_pirten.len(), 1);
+        assert_eq!(only_pirten[0].0.id, "ep-2");
+        assert_eq!(only_pirten[0].1, "gpt-6.3-astra");
+
+        let missing_on_first = apis_for_model(&cfg, &metrics, "first-api/gpt-6.2-sol", 0);
+        assert!(missing_on_first.is_empty());
     }
 }

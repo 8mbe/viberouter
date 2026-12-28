@@ -1450,8 +1450,7 @@ async fn relay_models(State(s): State<App>, req: Request) -> Result<Response, Fa
         }
     }
     for id in routing::advertised_models(&cfg) {
-        ids.entry(routing::normalized(id))
-            .or_insert_with(|| id.to_owned());
+        ids.entry(routing::normalized(&id)).or_insert(id);
     }
     let mut ids: Vec<_> = ids.into_values().collect();
     ids.sort_unstable();
