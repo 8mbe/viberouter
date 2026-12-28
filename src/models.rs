@@ -379,22 +379,107 @@ pub struct Probe {
     model: String,
 }
 
+const MAX_ERROR_BODY: usize = 8 * 1024;
+
+fn redact_secret(text: &str, secret: Option<&str>) -> String {
+    match secret.filter(|s| !s.is_empty()) {
+        Some(s) => text.replace(s, "[redacted]"),
+        None => text.to_owned(),
+    }
+}
+
+fn extract_provider_error(body: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(body).ok()?;
+    let candidate = value
+        .pointer("/error/message")
+        .or_else(|| value.pointer("/error/error/message"))
+        .or_else(|| value.get("message"))
+        .or_else(|| value.get("detail"))
+        .or_else(|| value.get("error"))
+        .and_then(Value::as_str)?;
+    let trimmed = candidate.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn truncate_utf8(text: &str, max_bytes: usize) -> (&str, bool) {
+    if text.len() <= max_bytes {
+        return (text, false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&text[..end], true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn probe_fail(
+    code: Code,
+    error: String,
+    url: &str,
+    status: Option<u16>,
+    ms: Option<u128>,
+    content_type: Option<&str>,
+    detail: Option<String>,
+    body: Option<String>,
+    truncated: bool,
+) -> axum::response::Response {
+    let mut payload = json!({
+        "error": error,
+        "url": url,
+    });
+    if let Some(status) = status {
+        payload["status"] = json!(status);
+    }
+    if let Some(ms) = ms {
+        payload["ms"] = json!(ms);
+    }
+    if let Some(content_type) = content_type.filter(|s| !s.is_empty()) {
+        payload["content_type"] = json!(content_type);
+    }
+    if let Some(detail) = detail.filter(|s| !s.is_empty()) {
+        payload["detail"] = json!(detail);
+    }
+    if let Some(body) = body.filter(|s| !s.is_empty()) {
+        payload["body"] = json!(body);
+    }
+    if truncated {
+        payload["truncated"] = json!(true);
+    }
+    (code, Json(payload)).into_response()
+}
+
 pub async fn probe(
     State(s): State<App>,
     h: HeaderMap,
     Path(id): Path<String>,
     Json(input): Json<Probe>,
-) -> Result<Json<Value>, Failure> {
-    management(&h)?;
-    let (endpoint, key, client) = connection(&s, &id)?;
+) -> axum::response::Response {
+    if let Err(e) = management(&h) {
+        return e.into_response();
+    }
+    let (endpoint, key, client) = match connection(&s, &id) {
+        Ok(conn) => conn,
+        Err(e) => return e.into_response(),
+    };
     if endpoint.provider == "acp" {
-        return acp_client::probe(&s, &endpoint, &input.model).await;
+        return acp_client::probe(&s, &endpoint, &input.model)
+            .await
+            .into_response();
     }
     let anthropic = endpoint.provider == "anthropic";
     let path = if anthropic {
         "messages"
     } else {
         "chat/completions"
+    };
+    let url = match api_url(&endpoint, path) {
+        Ok(url) => url,
+        Err(e) => return e.into_response(),
     };
     let mut payload = json!({
         "model": input.model,
@@ -406,48 +491,137 @@ pub async fn probe(
         "max_completion_tokens"
     }] = json!(128);
     let mut request = client
-        .post(api_url(&endpoint, path)?)
+        .post(&url)
         .timeout(Duration::from_secs(30))
         .header("content-type", "application/json")
         .body(payload.to_string());
     if anthropic {
         request = request.header("anthropic-version", "2023-06-01");
     }
-    if let Some(key) = key {
+    if let Some(key) = key.as_deref() {
         request = if anthropic {
             request.header("x-api-key", key)
         } else {
             request.bearer_auth(key)
         };
     }
+    let secret = key.as_deref();
     let start = std::time::Instant::now();
     let mut response = match request.send().await {
         Ok(response) => response,
         Err(e) => {
             s.record_api_failure(&id).await;
-            return Err(classify_reqwest_error(&e, "testing model"));
+            let (code, msg) = classify_reqwest_error(&e, "testing model");
+            return probe_fail(
+                code,
+                redact_secret(&msg, secret),
+                &url,
+                None,
+                Some(start.elapsed().as_millis()),
+                None,
+                None,
+                None,
+                false,
+            );
         }
     };
-    if !response.status().is_success() {
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    if !status.is_success() {
         s.record_api_failure(&id).await;
-        return Err(fail(
+        let mut raw = Vec::new();
+        let mut truncated = false;
+        while let Ok(Some(chunk)) = response.chunk().await {
+            let remaining = MAX_ERROR_BODY.saturating_sub(raw.len());
+            if remaining == 0 {
+                truncated = true;
+                break;
+            }
+            if chunk.len() > remaining {
+                raw.extend_from_slice(&chunk[..remaining]);
+                truncated = true;
+                break;
+            }
+            raw.extend_from_slice(&chunk);
+        }
+        let body_text = redact_secret(String::from_utf8_lossy(&raw).trim(), secret);
+        let detail = extract_provider_error(&body_text).map(|msg| redact_secret(&msg, secret));
+        return probe_fail(
             Code::BAD_GATEWAY,
-            format!("Provider returned HTTP {}", response.status().as_u16()),
-        ));
+            format!("Provider returned HTTP {}", status.as_u16()),
+            &url,
+            Some(status.as_u16()),
+            Some(start.elapsed().as_millis()),
+            content_type.as_deref(),
+            detail,
+            if body_text.is_empty() {
+                None
+            } else {
+                Some(body_text)
+            },
+            truncated,
+        );
     }
     let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|e| classify_reqwest_error(&e, "testing model"))?
-    {
+    while let Some(chunk) = match response.chunk().await {
+        Ok(chunk) => chunk,
+        Err(e) => {
+            let (code, msg) = classify_reqwest_error(&e, "testing model");
+            return probe_fail(
+                code,
+                redact_secret(&msg, secret),
+                &url,
+                Some(status.as_u16()),
+                Some(start.elapsed().as_millis()),
+                content_type.as_deref(),
+                None,
+                None,
+                false,
+            );
+        }
+    } {
         if body.len() + chunk.len() > 1024 * 1024 {
-            return Err(fail(Code::BAD_GATEWAY, "Model reply too large"));
+            return probe_fail(
+                Code::BAD_GATEWAY,
+                "Model reply too large".to_owned(),
+                &url,
+                Some(status.as_u16()),
+                Some(start.elapsed().as_millis()),
+                content_type.as_deref(),
+                None,
+                None,
+                true,
+            );
         }
         body.extend_from_slice(&chunk);
     }
-    let reply: Value = serde_json::from_slice(&body)
-        .map_err(|_| fail(Code::BAD_GATEWAY, "Invalid model response"))?;
+    let reply: Value = match serde_json::from_slice(&body) {
+        Ok(reply) => reply,
+        Err(_) => {
+            let text = String::from_utf8_lossy(&body);
+            let (snippet, truncated) = truncate_utf8(text.trim(), MAX_ERROR_BODY);
+            let redacted = redact_secret(snippet, secret);
+            return probe_fail(
+                Code::BAD_GATEWAY,
+                "Invalid model response".to_owned(),
+                &url,
+                Some(status.as_u16()),
+                Some(start.elapsed().as_millis()),
+                content_type.as_deref(),
+                Some("Response body was not valid JSON.".to_owned()),
+                if redacted.is_empty() {
+                    None
+                } else {
+                    Some(redacted)
+                },
+                truncated,
+            );
+        }
+    };
     let text = if anthropic {
         reply["content"]
             .as_array()
@@ -462,10 +636,29 @@ pub async fn probe(
             .trim_end_matches(['.', '!'])
             .eq_ignore_ascii_case("pong")
     }) {
-        return Err(fail(Code::BAD_GATEWAY, "Expected a pong reply"));
+        let raw_text = String::from_utf8_lossy(&body);
+        let (snippet, truncated) = truncate_utf8(raw_text.trim(), MAX_ERROR_BODY);
+        let detail = match text.map(str::trim).filter(|t| !t.is_empty()) {
+            Some(actual) => {
+                let (actual_snippet, _) = truncate_utf8(actual, 240);
+                format!("Model replied: {}", redact_secret(actual_snippet, secret))
+            }
+            None => "Response did not include text content.".to_owned(),
+        };
+        return probe_fail(
+            Code::BAD_GATEWAY,
+            "Expected a pong reply".to_owned(),
+            &url,
+            Some(status.as_u16()),
+            Some(start.elapsed().as_millis()),
+            content_type.as_deref(),
+            Some(detail),
+            Some(redact_secret(snippet, secret)),
+            truncated,
+        );
     }
     let elapsed = start.elapsed();
     s.record_api_success(&id, elapsed.as_secs_f64() * 1000.0)
         .await;
-    Ok(Json(json!({"ms":elapsed.as_millis()})))
+    Json(json!({"ms":elapsed.as_millis()})).into_response()
 }

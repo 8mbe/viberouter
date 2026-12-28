@@ -4055,6 +4055,44 @@ function T3UsageSettings({ data, updated }: { data: Snapshot; updated: number })
   )
 }
 
+type ProbeFailure = {
+  error: string
+  status?: number
+  url?: string
+  ms?: number
+  contentType?: string
+  detail?: string
+  body?: string
+  truncated?: boolean
+}
+type ProbeResult = number | ProbeFailure
+
+function formatProbeBody(body: string): string {
+  const trimmed = body.trim()
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      return JSON.stringify(JSON.parse(trimmed), null, 2)
+    } catch {
+      return body
+    }
+  }
+  return body
+}
+
+function formatProbeDiagnostics(modelId: string, failure: ProbeFailure): string {
+  const lines: string[] = [`Model: ${modelId}`, `Error: ${failure.error}`]
+  if (failure.detail) lines.push(`Detail: ${failure.detail}`)
+  if (failure.status !== undefined) lines.push(`HTTP Status: ${failure.status}`)
+  if (failure.ms !== undefined) lines.push(`Duration: ${failure.ms} ms`)
+  if (failure.url) lines.push(`URL: POST ${failure.url}`)
+  if (failure.contentType) lines.push(`Content-Type: ${failure.contentType}`)
+  if (failure.body) {
+    lines.push("", "Response body:", formatProbeBody(failure.body))
+    if (failure.truncated) lines.push("(truncated)")
+  }
+  return lines.join("\n")
+}
+
 function EndpointModels({ id, disabledModels, saveAvailability }: {
   id: string
   disabledModels: string[]
@@ -4073,7 +4111,8 @@ function EndpointModels({ id, disabledModels, saveAvailability }: {
   const [stopped, setStopped] = useState(false)
   const [savingModel, setSavingModel] = useState<string>()
   const [availabilityError, setAvailabilityError] = useState("")
-  const [checks, setChecks] = useState(new Map<string, number | string>())
+  const [checks, setChecks] = useState(new Map<string, ProbeResult>())
+  const [expandedErrors, setExpandedErrors] = useState<Set<string>>(() => new Set())
   const allRun = useRef<AbortController | null>(null)
   const modelRuns = useRef(new Map<string, AbortController>())
   useEffect(() => () => {
@@ -4126,7 +4165,7 @@ function EndpointModels({ id, disabledModels, saveAvailability }: {
     if (aborted) setStopped(true)
   }
 
-  async function probeModel(modelId: string, signal: AbortSignal): Promise<number | string> {
+  async function probeModel(modelId: string, signal: AbortSignal): Promise<ProbeResult> {
     try {
       const response = await fetch("/api/models/" + encodeURIComponent(id) + "/test", {
         method: "POST",
@@ -4134,13 +4173,45 @@ function EndpointModels({ id, disabledModels, saveAvailability }: {
         body: JSON.stringify({ model: modelId }),
         signal,
       })
-      if (!response.ok) throw Error(await readErrorBody(response))
+      if (!response.ok) {
+        const text = await response.text().catch(() => "")
+        const trimmed = text.trim()
+        if (trimmed.startsWith("{")) {
+          try {
+            const json = JSON.parse(trimmed)
+            if (typeof json?.error === "string" && json.error.trim()) {
+              return {
+                error: json.error.trim(),
+                status: typeof json.status === "number" ? json.status : undefined,
+                url: typeof json.url === "string" ? json.url : undefined,
+                ms: typeof json.ms === "number" ? json.ms : undefined,
+                contentType: typeof json.content_type === "string" ? json.content_type : undefined,
+                detail: typeof json.detail === "string" ? json.detail : undefined,
+                body: typeof json.body === "string" ? json.body : undefined,
+                truncated: json.truncated === true,
+              }
+            }
+          } catch {
+            // Fall through to plain text handling.
+          }
+        }
+        return { error: trimmed || `Request failed (HTTP ${response.status}).` }
+      }
       const data = await parseJson(response)
       if (typeof data?.ms !== "number") throw Error("Invalid test response")
       return data.ms
     } catch (error) {
-      return error instanceof Error ? error.message : "Request failed"
+      return { error: error instanceof Error ? error.message : "Request failed" }
     }
+  }
+
+  function toggleError(modelId: string) {
+    setExpandedErrors(previous => {
+      const next = new Set(previous)
+      if (next.has(modelId)) next.delete(modelId)
+      else next.add(modelId)
+      return next
+    })
   }
 
   async function testModel(model: Model) {
@@ -4151,6 +4222,12 @@ function EndpointModels({ id, disabledModels, saveAvailability }: {
     setStopped(false)
     setChecks(previous => {
       const next = new Map(previous)
+      next.delete(model.id)
+      return next
+    })
+    setExpandedErrors(previous => {
+      if (!previous.has(model.id)) return previous
+      const next = new Set(previous)
       next.delete(model.id)
       return next
     })
@@ -4177,6 +4254,7 @@ function EndpointModels({ id, disabledModels, saveAvailability }: {
     setTestingAll(true)
     setStopped(false)
     setChecks(new Map())
+    setExpandedErrors(new Set())
     const queue = [...result.models]
     async function worker() {
       while (!controller.signal.aborted) {
@@ -4270,7 +4348,7 @@ function EndpointModels({ id, disabledModels, saveAvailability }: {
           disabled={loading || anyTesting}
           aria-busy={loading || undefined}
           title={loading ? "Fetching models from endpoint" : "Refresh model list"}
-          onClick={() => { setChecks(new Map()); setStopped(false); retry(attempt + 1) }}
+          onClick={() => { setChecks(new Map()); setExpandedErrors(new Set()); setStopped(false); retry(attempt + 1) }}
         >
           {loading ? <><Spinner />Refreshing…</> : <><RefreshCw size={12} />Refresh</>}
         </button>
@@ -4322,13 +4400,26 @@ function EndpointModels({ id, disabledModels, saveAvailability }: {
                 const check = checks.get(model.id)
                 const testingThis = testingModels.has(model.id)
                 const pending = testingThis || (testingAll && check === undefined)
+                const failureInfo = check !== undefined && typeof check !== "number" ? check : undefined
+                const isExpanded = failureInfo !== undefined && expandedErrors.has(model.id)
                 return (
                   <li key={model.id}>
                     <code>{model.id}</code>
                     {typeof check === "number"
                       ? <span className="probe-ok">Pong · {check} ms</span>
-                      : check !== undefined
-                        ? <span className="probe-error">Failed · {check}</span>
+                      : failureInfo !== undefined
+                        ? (
+                          <button
+                            type="button"
+                            className="probe-error probe-error-toggle"
+                            aria-expanded={isExpanded}
+                            onClick={() => toggleError(model.id)}
+                            title={isExpanded ? "Hide error details" : "Click to view request error details"}
+                          >
+                            <ChevronRight size={13} className={isExpanded ? "probe-chevron open" : "probe-chevron"} />
+                            <span>Failed · {failureInfo.error}</span>
+                          </button>
+                        )
                         : null}
                     <span>{model.display_name || model.owned_by}</span>
                     <button
@@ -4353,6 +4444,29 @@ function EndpointModels({ id, disabledModels, saveAvailability }: {
                         aria-label={`Stop testing ${model.id}`} onClick={() => stopModel(model.id)}>
                         Stop
                       </button>
+                    )}
+                    {isExpanded && failureInfo && (
+                      <div className="probe-details" role="region" aria-label={`Error details for ${model.id}`}>
+                        <div className="probe-details-head">
+                          <div className="probe-details-meta">
+                            {failureInfo.status !== undefined && <span>HTTP {failureInfo.status}</span>}
+                            {failureInfo.ms !== undefined && <span>{failureInfo.ms} ms</span>}
+                            {failureInfo.contentType && <span>{failureInfo.contentType}</span>}
+                            {failureInfo.url && <code>POST {failureInfo.url}</code>}
+                            {failureInfo.status === undefined && !failureInfo.url && <span>{failureInfo.error}</span>}
+                          </div>
+                          <CopyButton text={formatProbeDiagnostics(model.id, failureInfo)} label="Copy" />
+                        </div>
+                        {failureInfo.detail && (
+                          <div className="probe-details-message">{failureInfo.detail}</div>
+                        )}
+                        {failureInfo.body && (
+                          <pre className="probe-details-body">{formatProbeBody(failureInfo.body)}</pre>
+                        )}
+                        {failureInfo.truncated && (
+                          <div className="probe-details-note">Response body truncated at 8 KB.</div>
+                        )}
+                      </div>
                     )}
                   </li>
                 )

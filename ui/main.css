@@ -2750,6 +2750,87 @@ code {
 
 .probe-ok { color: var(--status-ok); }
 .probe-error { color: var(--status-danger); }
+.probe-error-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  margin: -2px -6px;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  border: 1px solid transparent;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.probe-error-toggle:hover {
+  background: var(--bg-subtle);
+  border-color: var(--border);
+}
+.probe-chevron {
+  flex: 0 0 auto;
+  transition: transform 0.15s ease;
+}
+.probe-chevron.open {
+  transform: rotate(90deg);
+}
+.probe-details {
+  flex: 0 0 100%;
+  width: 100%;
+  margin-top: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  display: grid;
+  gap: 8px;
+  font-size: 12px;
+}
+.probe-details-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.probe-details-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  color: var(--text-muted);
+  min-width: 0;
+}
+.endpoint-models li .probe-details-meta code {
+  margin-right: 0;
+  color: var(--text-secondary);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.probe-details-message {
+  color: var(--status-danger);
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.probe-details-body {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.45;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.probe-details-note {
+  color: var(--text-muted);
+  font-size: 11px;
+}
 
 .api-usage { padding: 0 20px 14px; font-size: 13px; color: var(--text-secondary); }
 .api-usage summary { cursor: pointer; }

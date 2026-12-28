@@ -39,6 +39,7 @@ const origin=Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req){
   if(!messages?.[0]?.content?.includes("pong")) return new Response(null,{status:400})
   if(url.pathname==="/v1/chat/completions" && req.headers.get("authorization")==="Bearer mock-openai-key") {
    if(model==="busy") return new Response(null,{status:429})
+   if(model==="forbidden") return Response.json({error:{message:"Model denied for key mock-openai-key"}},{status:403})
    return Response.json({choices:[{message:{content:model==="mock-chat"?"Pong!":"hello"}}]})
   }
   if(model==="mock-haiku" && req.headers.get("x-api-key")==="mock-anthropic-key" && req.headers.get("anthropic-version")==="2023-06-01") {
@@ -102,14 +103,20 @@ try{
  const probe = (id:string,model:string,h:HeadersInit=headers) =>
   fetch(host+"/api/models/"+id+"/test",{method:"POST",headers:h,body:JSON.stringify({model})})
  check((await probe(localOpenAI.id,"mock-chat",{"content-type":"application/json"})).status===403,"Tests require dashboard access")
- const [chat,haiku,wrong,busy]=await Promise.all([
+ const [chat,haiku,wrong,busy,forbidden]=await Promise.all([
   probe(localOpenAI.id,"mock-chat"),probe(localAnthropic.id,"mock-haiku"),
-  probe(localOpenAI.id,"wrong"),probe(localOpenAI.id,"busy")
+  probe(localOpenAI.id,"wrong"),probe(localOpenAI.id,"busy"),
+  probe(localOpenAI.id,"forbidden")
  ])
  check(chat.ok && typeof (await chat.json()).ms==="number","Chat probe returns latency")
  check(haiku.ok && typeof (await haiku.json()).ms==="number","Messages probe returns latency")
- check(!wrong.ok && (await wrong.text()).includes("pong"),"An unrelated reply fails the test")
- check(!busy.ok && (await busy.text()).includes("429"),"Rate limits include the provider status")
+ const wrongBody = await wrong.json()
+ check(!wrong.ok && wrongBody.error.includes("pong") && wrongBody.detail.includes("hello"),"An unrelated reply fails the test with the actual reply")
+ const busyBody = await busy.json()
+ check(!busy.ok && busyBody.status===429 && busyBody.error.includes("429"),"Rate limits include the provider status")
+ const forbiddenBody = await forbidden.json()
+ check(!forbidden.ok && forbiddenBody.status===403 && forbiddenBody.url.endsWith("/v1/chat/completions"),"HTTP errors return structured request details")
+ check(forbiddenBody.detail.includes("Model denied for key [redacted]") && !JSON.stringify(forbiddenBody).includes("mock-openai-key"),"Provider error details redact saved API keys")
  const getModels = (id:string) => fetch(host+"/api/models/"+id,{headers})
  check((await fetch(host+"/api/models/"+localOpenAI.id)).status===403, "Model listing requires dashboard header")
  const openai = await (await getModels(localOpenAI.id)).json()
