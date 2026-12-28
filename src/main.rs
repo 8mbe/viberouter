@@ -1619,12 +1619,25 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
     } else {
         None
     };
-    let has_saved_api = cfg
+    let mut saved_apis = cfg
         .connections
         .iter()
-        .any(|c| is_endpoint(&c.provider) && endpoint_ready(&cfg, c));
-    if !session && (has_saved_api || api_first == Some(true)) {
+        .filter(|c| is_endpoint(&c.provider) && endpoint_ready(&cfg, c));
+    let first_api = saved_apis.next();
+    if !session && (first_api.is_some() || api_first == Some(true)) {
         if req.method() == axum::http::Method::GET {
+            // The handshake arrives before response.create identifies the model.
+            if let Some(endpoint) = first_api.filter(|endpoint| {
+                subscription.is_none()
+                    && endpoint.provider == "openai"
+                    && saved_apis.next().is_none()
+                    && !cfg.disabled_models.contains_key(&endpoint.id)
+            }) {
+                return forward(&s, &cfg, req, RelayTarget::api(&cfg, endpoint), None)
+                    .await?
+                    .respond()
+                    .await;
+            }
             return Err(fail(
                 Code::UPGRADE_REQUIRED,
                 "Use HTTP POST for per-request model routing",
@@ -1710,7 +1723,7 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
                         "This model is disabled on the selected API endpoint",
                     ));
                 }
-                input = Some((value, model));
+                input = Some((value, model, body.clone()));
             }
             Err(err) if restricted => return Err(err),
             Err(_) => {}
@@ -1719,7 +1732,9 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
     } else {
         req
     };
-    let routed = input.as_ref().map(|(value, model)| (value, model.as_str()));
+    let routed = input
+        .as_ref()
+        .map(|(value, model, body)| (value, model.as_str(), body));
     forward(&s, &cfg, req, RelayTarget::api(&cfg, endpoint), routed)
         .await?
         .respond()
@@ -1856,7 +1871,7 @@ async fn relay_for_model(
                     &cfg,
                     req,
                     RelayTarget::api(&cfg, endpoint),
-                    Some((&input, upstream_model)),
+                    Some((&input, upstream_model, &body)),
                 )
                 .await
                 .map(Attempt::Forwarded)
@@ -1883,7 +1898,7 @@ async fn forward(
     cfg: &Config,
     mut req: Request,
     target: RelayTarget<'_>,
-    routed: Option<(&Value, &str)>,
+    routed: Option<(&Value, &str, &axum::body::Bytes)>,
 ) -> Result<Forwarded, Failure> {
     let start = Instant::now();
     let RelayTarget {
@@ -1904,7 +1919,13 @@ async fn forward(
     let mut payload = None;
     let mut requested_model = None;
     let mut reverse_bridge = None;
-    if let Some((input, upstream_model)) = routed {
+    let native_codex = response_path && provider == "openai";
+    let native_claude = messages && provider == "anthropic";
+    let mut original_body = None;
+    if let Some((input, upstream_model, bytes)) = routed {
+        if (native_codex || native_claude) && input["model"] == upstream_model {
+            original_body = Some(bytes.clone());
+        }
         let mut input = input.clone();
         let model = input["model"].as_str().unwrap_or_default().to_owned();
         input["model"] = json!(upstream_model);
@@ -1974,44 +1995,74 @@ async fn forward(
             || (subscription && name == "x-api-key")
             || (bridge && name.starts_with("anthropic-"))
             || (payload.is_some() && name == "content-encoding")
+            || (payload.is_some() && original_body.is_none() && name == "content-type")
         {
             continue;
         }
         for value in req.headers().get_all(name) {
             if routed.is_some() && name == "anthropic-beta" {
-                if let Ok(value) = value.to_str() {
-                    let beta = value
+                let Ok(flags) = value.to_str() else { continue };
+                if flags
+                    .split(',')
+                    .any(|flag| flag.trim().starts_with("oauth-"))
+                {
+                    let beta = flags
                         .split(',')
                         .map(str::trim)
-                        .filter(|item| !item.is_empty() && !item.starts_with("oauth-"))
+                        .filter(|flag| !flag.is_empty() && !flag.starts_with("oauth-"))
                         .collect::<Vec<_>>()
                         .join(",");
                     if !beta.is_empty() {
                         out = out.header(name, beta);
                     }
+                    continue;
                 }
-            } else {
-                out = out.header(name, value);
             }
+            out = out.header(name, value);
         }
     }
     if reverse_bridge.is_some() {
         out = out.header("anthropic-version", "2023-06-01");
     }
-    if subscription {
-        for name in [
-            "user-agent",
-            "originator",
-            "chatgpt-account-id",
-            "openai-beta",
-            "x-codex-turn-state",
-            "x-codex-turn-metadata",
-            "session_id",
-            "thread_id",
-        ] {
-            if let Some(value) = req.headers().get(name) {
+    if native_codex || native_claude {
+        for (name, value) in req.headers() {
+            let field = name.as_str();
+            let shared = matches!(
+                field,
+                "user-agent"
+                    | "accept-encoding"
+                    | "x-client-request-id"
+                    | "traceparent"
+                    | "tracestate"
+            );
+            let client_header = if native_codex {
+                field.starts_with("x-codex-")
+                    || matches!(
+                        field,
+                        "originator"
+                            | "openai-beta"
+                            | "session-id"
+                            | "thread-id"
+                            | "session_id"
+                            | "thread_id"
+                    )
+            } else {
+                field.starts_with("x-stainless-")
+                    || matches!(
+                        field,
+                        "x-app"
+                            | "x-claude-code-session-id"
+                            | "anthropic-dangerous-direct-browser-access"
+                    )
+            };
+            if shared || client_header {
                 out = out.header(name, value);
             }
+        }
+    }
+    if subscription {
+        if let Some(account) = req.headers().get("chatgpt-account-id") {
+            out = out.header("chatgpt-account-id", account);
         }
     }
     if let Some(key) = saved_key {
@@ -2034,7 +2085,12 @@ async fn forward(
         .as_ref()
         .and_then(|body| body["stream"].as_bool())
         .unwrap_or(false);
-    if let Some(payload) = &payload {
+    if let Some(bytes) = original_body {
+        if !req.headers().contains_key(header::CONTENT_TYPE) {
+            out = out.header(header::CONTENT_TYPE, "application/json");
+        }
+        out = out.body(bytes);
+    } else if let Some(payload) = &payload {
         out = out
             .header(header::CONTENT_TYPE, "application/json")
             .body(payload.to_string());
@@ -2127,10 +2183,10 @@ async fn forward(
     );
     if let Some(id) = endpoint_id {
         if !path_for_log(route).ends_with("count_tokens") {
-            if code.is_success() {
+            if code == Code::SWITCHING_PROTOCOLS || code.is_success() {
                 s.record_api_success(id, start.elapsed().as_secs_f64() * 1000.0)
                     .await;
-            } else if code != Code::BAD_REQUEST {
+            } else if !upgrade && code != Code::BAD_REQUEST {
                 s.record_api_failure(id).await;
             }
         }
@@ -2223,6 +2279,9 @@ impl Forwarded {
             "retry-after",
             "x-request-id",
             "request-id",
+            "x-codex-turn-state",
+            "openai-model",
+            "x-models-etag",
         ] {
             if let Some(value) = response.headers().get(name) {
                 result = result.header(name, value)

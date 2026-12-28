@@ -193,7 +193,7 @@ fn codex_config(
     } else {
         provider["requires_openai_auth"] = value(true);
     }
-    provider["supports_websockets"] = value(false);
+    provider["supports_websockets"] = value(true);
     if token_required {
         let mut headers = Table::new();
         headers["X-VibeRouter-Token"] = value("VIBEROUTER_TOKEN");

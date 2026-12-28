@@ -15,13 +15,15 @@ const subscriptionProxy = Bun.listen({
 })
 const seen: Array<{path:string; model:string; authorization:string|null; apiKey:string|null; body:any}> = []
 const sse=(data:unknown[])=>new Response(data.map(e=>`data: ${JSON.stringify(e)}\n\n`).join("")+"data: [DONE]\n\n",{headers:{"content-type":"text/event-stream"}})
+let receivedBody = ""
 const mock=Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req){
  const path=new URL(req.url).pathname
  if(path.endsWith("/models")) {
   const ids=path.startsWith("/anthropic/") ? ["gamma","shared-1-0"] : path.startsWith("/secondary/") ? ["beta","shared-1-0"] : ["alpha","shared-1.0"]
   return Response.json({data:ids.map(id=>({id}))})
  }
- const body=await req.json()
+ receivedBody = await req.text()
+ const body=JSON.parse(receivedBody)
  seen.push({path,model:body.model,authorization:req.headers.get("authorization"),apiKey:req.headers.get("x-api-key"),body})
  if(body.model.startsWith("shared-") && !path.startsWith("/anthropic/")){
   return new Response(null,{status:path.startsWith("/primary/")?429:503})
@@ -79,7 +81,7 @@ try {
   await Bun.sleep(50)
  }
  const unsetModels=await (await fetch(host+"/v1/models",{headers:{...relay,"anthropic-version":"2023-06-01"}})).json()
- check(unsetModels.has_more===false && unsetModels.data.map((m:any)=>m.id).join(",")==="alpha,beta,shared-1.0","Anthropic /v1/models did not discover saved APIs with unset priorities")
+ check(unsetModels.has_more===false && unsetModels.data.map((m:any)=>m.id).join(",")==="alpha,beta,primary/alpha,primary/shared-1.0,secondary/beta,secondary/shared-1-0,shared-1.0","Anthropic /v1/models did not discover saved APIs with unset priorities")
  const unsetMsg=await post("/claude/v1/messages",anthropic("alpha"))
  check(unsetMsg.status===200 && (await unsetMsg.text()).includes("API text"),"Claude request failed with unset priorities")
  await edit({action:"add",provider:"anthropic",label:"Native",url:mock.url.origin+"/anthropic/v1",api_key:"anthropic"})
@@ -89,7 +91,14 @@ try {
   await Bun.sleep(50)
  }
  const models=await (await fetch(host+"/claude/v1/models",{headers:relay})).json()
- check(models.data.map((m:any)=>m.id).join(",")==="alpha,beta,gamma,shared-1.0","Missing models in gateway discovery")
+ check(models.data.map((m:any)=>m.id).join(",")==="alpha,beta,gamma,native/gamma,native/shared-1-0,primary/alpha,primary/shared-1.0,secondary/beta,secondary/shared-1-0,shared-1.0","Missing models in gateway discovery")
+ for(const [path,model] of [["/v1/responses","beta"],["/claude/v1/messages","gamma"]]){
+  const body = JSON.stringify({model,stream:true,input:[],messages:[]}, null, 2)+"\n"
+  const result = await fetch(host+path,{method:"POST",headers:relay,body})
+  await result.text()
+  check(result.ok && receivedBody===body, "Native request bytes changed on "+path)
+ }
+ seen.length=0
  const fromChat=await (await post("/claude/v1/messages",anthropic("alpha"))).text()
  check(fromChat.includes("API text") && fromChat.includes("input_json_delta") && fromChat.includes("tool_use"),"Chat stream did not convert to Anthropic text and tools")
  check(seen.at(-1)?.authorization==="Bearer primary" && seen.at(-1)?.apiKey===null && seen.at(-1)?.body.tools[0].function.name==="inspect","Wrong key or tools sent to primary provider")
@@ -107,7 +116,7 @@ try {
  if(Bun.which("codex")){
   const codex=Bun.spawn(["timeout","18","codex","exec","--skip-git-repo-check","--ephemeral","-m","gamma",
     "-c",'model_provider="fixture"',
-    "-c",`model_providers.fixture={name="Fixture",base_url="${host}/v1",wire_api="responses",env_key="OPENAI_API_KEY",supports_websockets=false}`,
+    "-c",`model_providers.fixture={name="Fixture",base_url="${host}/v1",wire_api="responses",env_key="OPENAI_API_KEY",supports_websockets=true}`,
     "Reply briefly."],{cwd:root,env:{PATH:process.env.PATH,HOME:root,CODEX_HOME:root,OPENAI_API_KEY:"client-token"},stdout:"pipe",stderr:"pipe"})
   const [code,out,err]=await Promise.all([codex.exited,new Response(codex.stdout).text(),new Response(codex.stderr).text()])
   check(!code && out.includes("Anthropic text"),"Codex could not read the converted Anthropic stream: "+err.slice(-700))

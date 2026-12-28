@@ -4518,7 +4518,7 @@ function ClientSetup({ client, data, busy, status, onApply, onClose }: {
     `base_url = "${baseUrl}/v1"`,
     'wire_api = "responses"',
     apiOnly ? 'env_key = "OPENAI_API_KEY"' : 'requires_openai_auth = true',
-    "supports_websockets = false",
+    "supports_websockets = true",
     ...(data.relayTokenRequired ? ['env_http_headers = { "X-VibeRouter-Token" = "VIBEROUTER_TOKEN" }'] : []),
   ].join("\n")
   const claudeSnippet = JSON.stringify({ env: {

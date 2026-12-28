@@ -34,14 +34,6 @@ pub fn handshake(
         "sec-websocket-key",
         "sec-websocket-extensions",
         "sec-websocket-protocol",
-        "openai-beta",
-        "session_id",
-        "thread_id",
-        "x-codex-turn-state",
-        "x-codex-turn-metadata",
-        "x-client-request-id",
-        "originator",
-        "user-agent",
     ] {
         if let Some(value) = headers.get(name) {
             out = out.header(name, value);

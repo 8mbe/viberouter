@@ -5,6 +5,12 @@ let seen=false
 let claudeSeen=false
 let allowSockets = true
 let socketRequests = 0
+let codexHandshake = false
+let codexPost = false
+let claudePost = false
+const codexHeaders = (headers: Headers) =>
+ ["originator", "user-agent", "session-id", "thread-id", "x-client-request-id", "x-codex-turn-metadata"]
+  .every(name => headers.has(name))
 const reply = (id: string) => {
  const item={type:"message",id:"msg_1",role:"assistant",content:[{type:"output_text",text:"relay-ok"}]}
  return [{type:"response.created",response:{id}},{type:"response.output_item.done",item},{type:"response.completed",response:{id,status:"completed",output:[item]}}]
@@ -20,6 +26,7 @@ const server=Bun.serve({hostname:"127.0.0.1",port:0,websocket: {
  if(req.headers.get("upgrade")==="websocket"){
   if(new URL(req.url).pathname!=="/v1/responses"||req.headers.get("authorization")!=="Bearer test-upstream"||
      ["x-viberouter-token","x-viberouter-session","x-viberouter-endpoint"].some(key=>req.headers.has(key))) return new Response(null,{status:403})
+  codexHandshake = codexHeaders(req.headers)
   if(!allowSockets)return new Response(null,{status:405})
   if(server.upgrade(req)) return
   return new Response(null,{status:400})
@@ -33,6 +40,8 @@ const server=Bun.serve({hostname:"127.0.0.1",port:0,websocket: {
  if(req.headers.has("x-viberouter-session")||req.headers.has("x-viberouter-endpoint"))return new Response(null,{status:400})
  if(body.model==="gpt-5-4") return new Response(null,{status:400})
  if(new URL(req.url).pathname==="/v1/messages") {
+  claudePost = ["user-agent", "x-app", "x-claude-code-session-id", "x-stainless-lang", "x-stainless-runtime"]
+   .every(name => req.headers.has(name))
   claudeSeen=req.headers.get("x-api-key")==="test-claude" && !req.headers.has("x-viberouter-token") && !req.headers.has("authorization")
   const events=[
    {type:"message_start",message:{id:"msg_2",type:"message",role:"assistant",model:"claude-sonnet-4-6",content:[],stop_reason:null,stop_sequence:null,usage:{input_tokens:5,output_tokens:0}}},
@@ -44,6 +53,7 @@ const server=Bun.serve({hostname:"127.0.0.1",port:0,websocket: {
   ]
   return new Response(events.map(e=>"event: "+e.type+"\ndata: "+JSON.stringify(e)+"\n\n").join(""),{headers:{"content-type":"text/event-stream"}})
  }
+ codexPost = codexHeaders(req.headers)
  seen=new URL(req.url).pathname==="/v1/responses"&&req.headers.get("authorization")==="Bearer test-upstream"&&!req.headers.has("x-viberouter-token")
  return new Response(reply("r1").map(e=>"data: "+JSON.stringify(e)+"\n\n").join(""),{headers:{"content-type":"text/event-stream"}})
 }})
@@ -81,6 +91,14 @@ try{
  const [exit,out,err]=await Promise.all([run.exited,new Response(run.stdout).text(),new Response(run.stderr).text()])
  if(exit||!socketRequests||seen||!out.includes("relay-ok"))throw Error("Codex WebSocket: "+err.slice(-900)+out.slice(-100))
  console.log("Codex WebSocket relay passed")
+ const custom = (await state()).connections.find((c:any)=>c.provider==="openai")
+ const savedKey = await fetch(host+"edit",{headers,method:"POST",body:JSON.stringify({
+  action:"update",id:custom.id,label:custom.label,url:custom.url,api_key:"test-upstream",
+ })})
+ if(!savedKey.ok)throw Error(await savedKey.text())
+ for(let i=0;i<80 && !(await state()).rules.some((r:any)=>r.catalog?.includes("gpt-5.4"));i++)await Bun.sleep(50)
+ env.OPENAI_API_KEY="client-only"
+ codexHandshake = false
  allowSockets = false
  await Bun.write(root+"/config.toml",'approval_policy = "never"\n')
  const setup=await fetch(host+"client-setup",{headers,method:"POST",body:JSON.stringify({client:"codex",codex_api_only:true})})
@@ -92,14 +110,15 @@ try{
  const direct=Bun.spawn(["timeout","18","codex","exec","--skip-git-repo-check","--ephemeral","-m","gpt-5.4","Say hello"],{env,cwd:root,stdout:"pipe",stderr:"pipe"})
  const [directCode,directOut,directErr]=await Promise.all([direct.exited,new Response(direct.stdout).text(),new Response(direct.stderr).text()])
  if(directCode || !seen || !directOut.includes("relay-ok"))throw Error(directErr.slice(-900)+directOut.slice(-100))
- console.log("Configured Codex uses HTTP for per-request routing")
+ if(!codexHandshake || !codexPost)throw Error("Codex metadata missing on upgrade or HTTP fallback")
+ console.log("Configured Codex preserves CLI headers across WebSocket and HTTP fallback")
  allowSockets = true
  const wsUrl = "ws://127.0.0.1:18732/v1/responses"
  const denied = await fetch(host.replace("/api/", "/v1/responses"))
  if (denied.status !== 401) throw Error("GET needs the local token")
  await new Promise<void>((resolve, reject) => {
   const socket = new WebSocket(wsUrl, { headers: {
-   ...(tokenRequired ? {"X-VibeRouter-Token": "test-local"} : {}), Authorization: "Bearer test-upstream",
+   ...(tokenRequired ? {"X-VibeRouter-Token": "test-local"} : {}), Authorization: "Bearer client-only",
   }})
   let completed = 0
   const timer = setTimeout(() => { socket.close(); reject(Error("Socket timeout")) }, 5000)
@@ -148,7 +167,7 @@ try{
    env:{...env,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:"1"},cwd:root,stdout:"pipe",stderr:"pipe",
   })
   const [apiCode,apiOut,apiErr]=await Promise.all([withoutAccount.exited,new Response(withoutAccount.stdout).text(),new Response(withoutAccount.stderr).text()])
-  if(apiCode || !claudeSeen || !apiOut.includes("claude-relay-ok"))throw Error(apiErr.slice(-900)+apiOut.slice(-500))
+  if(apiCode || !claudeSeen || !claudePost || !apiOut.includes("claude-relay-ok"))throw Error(apiErr.slice(-900)+apiOut.slice(-500))
   const restore=await fetch(host+"client-setup",{headers,method:"POST",body:JSON.stringify({client:"claude",base_url:baseUrl})})
   if(!restore.ok || (await Bun.file(path).json()).env.ANTHROPIC_AUTH_TOKEN)throw Error("Restore Claude subscription setup")
   console.log("Claude Code API-only setup passed without account credentials")
@@ -168,7 +187,7 @@ try{
  }
  if (!tokenRequired) {
   seen=false
-  const saved=await fetch(host.replace("/api/","/v1/responses"),{method:"POST",headers:{authorization:"Bearer arbitrary"},body:"{}"})
+  const saved=await fetch(host.replace("/api/","/v1/responses"),{method:"POST",headers:{authorization:"Bearer arbitrary"},body:JSON.stringify({model:"gpt-5.4",input:[]})})
   if(!saved.ok || !seen)throw Error("Saved key should replace arbitrary client key")
  }
  const autoRules=rules.map(rule => ({...rule, catalog:[rule.api], api:"", subscription:""}))
