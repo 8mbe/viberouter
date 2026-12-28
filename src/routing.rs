@@ -38,29 +38,51 @@ pub fn model_disabled(cfg: &Config, endpoint: &str, id: &str) -> bool {
         .is_some_and(|ids| ids.contains(&normalized(id)))
 }
 
+fn strip_context_suffix(id: &str) -> &str {
+    if let Some(rest) = id.strip_suffix(']') {
+        if let Some((base, tag)) = rest.rsplit_once('[') {
+            if !base.is_empty()
+                && !tag.is_empty()
+                && tag.bytes().all(|b| b.is_ascii_alphanumeric())
+            {
+                return base;
+            }
+        }
+    }
+    id
+}
+
 fn catalog_match<'a>(
     ids: impl IntoIterator<Item = &'a String>,
     requested: &str,
     client: &str,
 ) -> Option<&'a str> {
     let wanted = normalized(requested);
-    let mut best = None;
-    for id in ids {
-        let candidate = normalized(id);
-        let vendor_match = if client == "acp" {
-            candidate.strip_prefix("anthropic/") == Some(wanted.as_str())
-                || candidate.strip_prefix("openai/") == Some(wanted.as_str())
+    let wanted_base = strip_context_suffix(&wanted);
+    let vendor_matches = |cand: &str, target: &str| {
+        if client == "acp" {
+            cand.strip_prefix("anthropic/") == Some(target)
+                || cand.strip_prefix("openai/") == Some(target)
         } else {
             let vendor = if client == "codex" {
                 "openai/"
             } else {
                 "anthropic/"
             };
-            candidate.strip_prefix(vendor) == Some(wanted.as_str())
-        };
+            cand.strip_prefix(vendor) == Some(target)
+        }
+    };
+    let mut best = None;
+    for id in ids {
+        let candidate = normalized(id);
+        let candidate_base = strip_context_suffix(&candidate);
         let score = if candidate == wanted {
+            4
+        } else if vendor_matches(&candidate, &wanted) {
+            3
+        } else if candidate_base == wanted_base {
             2
-        } else if vendor_match {
+        } else if vendor_matches(candidate_base, wanted_base) {
             1
         } else {
             continue;
@@ -533,6 +555,26 @@ mod tests {
             Some("anthropic/claude-sonnet-4-6")
         );
         assert_eq!(catalog_match(&ids, "claude-sonnet-4.6", "codex"), None);
+
+        let ids = vec!["claude-opus-5-6[1m]".into()];
+        assert_eq!(
+            catalog_match(&ids, "claude-opus-5-6", "acp"),
+            Some("claude-opus-5-6[1m]")
+        );
+        let ids = vec!["claude-opus-5-6".into(), "claude-opus-5-6[1m]".into()];
+        assert_eq!(
+            catalog_match(&ids, "claude-opus-5-6", "acp"),
+            Some("claude-opus-5-6")
+        );
+        assert_eq!(
+            catalog_match(&ids, "claude-opus-5-6[1m]", "acp"),
+            Some("claude-opus-5-6[1m]")
+        );
+        let ids = vec!["anthropic/claude-opus-5-6[1m]".into()];
+        assert_eq!(
+            catalog_match(&ids, "claude-opus-5-6", "acp"),
+            Some("anthropic/claude-opus-5-6[1m]")
+        );
     }
 
     #[test]
