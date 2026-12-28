@@ -2221,6 +2221,7 @@ function App() {
                             <EndpointModels
                               key={c.id}
                               id={c.id}
+                              label={c.label}
                               disabledModels={data.disabledModels?.[c.id] ?? []}
                               saveAvailability={async (model, disabled) => {
                                 await request("/api/edit", {
@@ -4093,11 +4094,19 @@ function formatProbeDiagnostics(modelId: string, failure: ProbeFailure): string 
   return lines.join("\n")
 }
 
-function EndpointModels({ id, disabledModels, saveAvailability }: {
+function endpointSlug(label: string, id: string): string {
+  const slugify = (raw: string) =>
+    raw.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")
+  return slugify(label) || slugify(id)
+}
+
+function EndpointModels({ id, label, disabledModels, saveAvailability }: {
   id: string
+  label: string
   disabledModels: string[]
   saveAvailability: (model: string, disabled: boolean) => Promise<void>
 }) {
+  const slug = endpointSlug(label, id)
   const cached = modelCache.get(id)
   const [result, setResult] = useState<{ models: Model[]; truncated: boolean } | undefined>(cached)
   const [loading, setLoading] = useState(!cached)
@@ -4422,6 +4431,7 @@ function EndpointModels({ id, disabledModels, saveAvailability }: {
                         )
                         : null}
                     <span>{model.display_name || model.owned_by}</span>
+                    <CopyButton text={slug ? `${slug}/${model.id}` : model.id} label="Copy ID" />
                     <button
                       type="button"
                       className="btn btn-sm"
