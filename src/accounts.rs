@@ -153,8 +153,6 @@ pub async fn receive(
     CleanJson(v): CleanJson<Limits>,
 ) -> Result<Code, Failure> {
     management(&h)?;
-    let _guard = s.edit.lock().await;
-    let time = now();
     if !(0.0..=100.).contains(&v.short) {
         return Err(fail(
             Code::BAD_REQUEST,
@@ -167,35 +165,14 @@ pub async fn receive(
             "Weekly remaining quota must be between 0% and 100%.",
         ));
     }
+    let time = now();
     if v.short_reset.min(v.week_reset) <= time {
         return Err(fail(
             Code::BAD_REQUEST,
             "Quota reset timestamps must be in the future.",
         ));
     }
-    {
-        let cfg = s.config.lock().unwrap();
-        let c = cfg
-            .connections
-            .iter()
-            .find(|c| c.id == v.id && c.provider == "claude")
-            .ok_or_else(|| {
-                fail(
-                    Code::BAD_REQUEST,
-                    "Claude profile not found. Refresh the dashboard and try again.",
-                )
-            })?;
-        if c.readings.last().is_some_and(|r| {
-            r.short == v.short
-                && r.week == v.week
-                && r.short_reset == v.short_reset
-                && r.week_reset == v.week_reset
-                && time.saturating_sub(r.time) < 60000
-        }) {
-            return Ok(Code::NO_CONTENT);
-        }
-    }
-    history::record(
+    record_claude(
         &s,
         &v.id,
         Reading {
@@ -208,9 +185,71 @@ pub async fn receive(
         },
     )
     .await?;
-    s.set_codex(v.id, "Monitoring");
-    s.auto_start_wake.notify_one();
     Ok(Code::NO_CONTENT)
+}
+
+pub fn claude_limits(headers: &HeaderMap, time: u64) -> Option<Reading> {
+    fn window(headers: &HeaderMap, name: &str, time: u64) -> Option<(f64, u64)> {
+        let used: f64 = headers
+            .get(format!("anthropic-ratelimit-unified-{name}-utilization"))
+            .or_else(|| {
+                headers.get(format!("anthropic-ratelimit-unified-grace-{name}-utilization"))
+            })?
+            .to_str()
+            .ok()?
+            .parse()
+            .ok()?;
+        let reset = headers
+            .get(format!("anthropic-ratelimit-unified-{name}-reset"))?
+            .to_str()
+            .ok()?
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(1000)?;
+        (used.is_finite() && used >= 0. && reset > time)
+            .then(|| ((1. - used.min(1.)) * 100., reset))
+    }
+    let (short, short_reset) = window(headers, "5h", time)?;
+    let (week, week_reset) = window(headers, "7d", time)?;
+    Some(Reading {
+        tokens: None,
+        time,
+        short,
+        week,
+        short_reset,
+        week_reset,
+    })
+}
+
+pub async fn record_claude(s: &App, id: &str, reading: Reading) -> Result<(), Failure> {
+    let _guard = s.edit.lock().await;
+    {
+        let cfg = s.config.lock().unwrap();
+        let c = cfg
+            .connections
+            .iter()
+            .find(|c| c.id == id && c.provider == "claude")
+            .ok_or_else(|| {
+                fail(
+                    Code::BAD_REQUEST,
+                    "Claude profile not found. Refresh the dashboard and try again.",
+                )
+            })?;
+        if c.readings.last().is_some_and(|r| {
+            r.time > reading.time
+                || (r.short == reading.short
+                    && r.week == reading.week
+                    && r.short_reset == reading.short_reset
+                    && r.week_reset == reading.week_reset
+                    && reading.time - r.time < 60000)
+        }) {
+            return Ok(());
+        }
+    }
+    history::record(s, id, reading).await?;
+    s.set_codex(id.into(), "Monitoring");
+    s.auto_start_wake.notify_one();
+    Ok(())
 }
 
 const AGY_HISTORY_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;

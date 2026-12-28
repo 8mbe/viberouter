@@ -1,8 +1,9 @@
 use crate::{accounts, credentials, history, home, load, proxy, routing};
 use serde_json::{json, Value};
-use std::{env, io, process::Command};
+use std::{env, fs, io, process::Command};
 
 const USAGE: &str = "Usage: viberouter acp <claude|codex> [--account NAME] [--model MODEL]";
+pub const CLAUDE_PROFILE_HEADER: &str = "x-viberouter-claude-profile";
 
 pub fn launch(args: &[String]) {
     if matches!(args, [help] if matches!(help.as_str(), "--help" | "-h")) {
@@ -73,7 +74,7 @@ fn start(args: &[String]) -> Result<(), String> {
         .map_err(|error| format!("Could not create the profile directory. {error}"))?;
 
     if client == "claude" {
-        configure_claude(&mut cmd, &base, &token, api_only, model);
+        configure_claude(&mut cmd, &base, &token, api_only, model, &profile);
     } else {
         configure_codex(&mut cmd, &base, !token.is_empty(), api_only, model)?;
     }
@@ -100,6 +101,7 @@ fn configure_claude(
     token: &str,
     api_only: bool,
     model: Option<&str>,
+    profile: &str,
 ) {
     cmd.env("ANTHROPIC_BASE_URL", format!("{base}/claude"))
         .env("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "1")
@@ -113,11 +115,20 @@ fn configure_claude(
             .env_remove("ANTHROPIC_API_KEY")
             .env("ANTHROPIC_AUTH_TOKEN", "viberouter-local");
     }
+    let mut headers = Vec::new();
     if !token.is_empty() {
-        cmd.env(
-            "ANTHROPIC_CUSTOM_HEADERS",
-            format!("X-VibeRouter-Token: {token}"),
-        );
+        headers.push(format!("X-VibeRouter-Token: {token}"));
+    }
+    if !api_only {
+        if let Ok(launcher_token) = fs::read_to_string(home().join("launcher.token")) {
+            headers.push(format!(
+                "{CLAUDE_PROFILE_HEADER}: {} {profile}",
+                launcher_token.trim()
+            ));
+        }
+    }
+    if !headers.is_empty() {
+        cmd.env("ANTHROPIC_CUSTOM_HEADERS", headers.join("\n"));
     }
 }
 
