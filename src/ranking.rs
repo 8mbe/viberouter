@@ -238,6 +238,7 @@ mod tests {
             auto_start_limits: Default::default(),
             auto_rank,
             rules: vec![],
+            log_settings: Default::default(),
             connections,
             disabled_models: Default::default(),
             encrypted_keys: String::new(),

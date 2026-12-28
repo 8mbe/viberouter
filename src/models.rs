@@ -54,6 +54,7 @@ async fn fetch(
     } else {
         "anthropic"
     };
+    let endpoint_id = endpoint.id.clone();
     let log_label = endpoint.label.clone();
     let result = fetch_inner(endpoint, key, client).await;
     let status = result
@@ -62,10 +63,16 @@ async fn fetch(
         .unwrap_or_else(|(code, _)| *code);
     record_log(
         s,
-        log_provider,
+        logs::LogMeta {
+            provider: log_provider,
+            source_provider: log_provider,
+            endpoint_id: Some(endpoint_id.as_str()),
+            subscription: false,
+            kind: logs::Kind::Models,
+            path: "/v1/models",
+            status: status.as_u16(),
+        },
         log_label,
-        "/v1/models".into(),
-        status.as_u16(),
         start,
     );
     result

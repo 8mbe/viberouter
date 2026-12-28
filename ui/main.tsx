@@ -86,6 +86,81 @@ type AutoStartStatus = {
 }
 type Bucket = { window: string; remaining_fraction?: number; reset_time?: string; disabled: boolean; history: [number, number][] }
 type SavedProxy = { id: string; label: string; address: string }
+type LogStatusFilter = "all" | "errors" | "success"
+type LogSettings = {
+  enabled: boolean
+  maxEntries: number
+  logRequests: boolean
+  logCountTokens: boolean
+  logModels: boolean
+  logSubscriptions: boolean
+  statusFilter: LogStatusFilter
+  ignoredProviders: string[]
+  ignoredApis: string[]
+  ignoredPaths: string[]
+}
+const DEFAULT_LOG_SETTINGS: LogSettings = {
+  enabled: true,
+  maxEntries: 200,
+  logRequests: true,
+  logCountTokens: true,
+  logModels: true,
+  logSubscriptions: true,
+  statusFilter: "all",
+  ignoredProviders: [],
+  ignoredApis: [],
+  ignoredPaths: [],
+}
+function mergeLogSettings(raw?: Partial<LogSettings>): LogSettings {
+  return {
+    enabled: raw?.enabled ?? DEFAULT_LOG_SETTINGS.enabled,
+    maxEntries: raw?.maxEntries ?? DEFAULT_LOG_SETTINGS.maxEntries,
+    logRequests: raw?.logRequests ?? DEFAULT_LOG_SETTINGS.logRequests,
+    logCountTokens: raw?.logCountTokens ?? DEFAULT_LOG_SETTINGS.logCountTokens,
+    logModels: raw?.logModels ?? DEFAULT_LOG_SETTINGS.logModels,
+    logSubscriptions: raw?.logSubscriptions ?? DEFAULT_LOG_SETTINGS.logSubscriptions,
+    statusFilter: raw?.statusFilter ?? DEFAULT_LOG_SETTINGS.statusFilter,
+    ignoredProviders: raw?.ignoredProviders ? [...raw.ignoredProviders] : [],
+    ignoredApis: raw?.ignoredApis ? [...raw.ignoredApis] : [],
+    ignoredPaths: raw?.ignoredPaths ? [...raw.ignoredPaths] : [],
+  }
+}
+function isDefaultLogSettings(s: LogSettings): boolean {
+  return (
+    s.enabled === DEFAULT_LOG_SETTINGS.enabled &&
+    s.maxEntries === DEFAULT_LOG_SETTINGS.maxEntries &&
+    s.logRequests === DEFAULT_LOG_SETTINGS.logRequests &&
+    s.logCountTokens === DEFAULT_LOG_SETTINGS.logCountTokens &&
+    s.logModels === DEFAULT_LOG_SETTINGS.logModels &&
+    s.logSubscriptions === DEFAULT_LOG_SETTINGS.logSubscriptions &&
+    s.statusFilter === DEFAULT_LOG_SETTINGS.statusFilter &&
+    s.ignoredProviders.length === 0 &&
+    s.ignoredApis.length === 0 &&
+    s.ignoredPaths.length === 0
+  )
+}
+function hasActiveLogFilters(s: LogSettings): boolean {
+  return (
+    !s.logRequests ||
+    !s.logCountTokens ||
+    !s.logModels ||
+    !s.logSubscriptions ||
+    s.statusFilter !== "all" ||
+    s.ignoredProviders.length > 0 ||
+    s.ignoredApis.length > 0 ||
+    s.ignoredPaths.length > 0
+  )
+}
+function validateIgnoredPath(raw: string, existing: string[]): string {
+  const path = raw.trim()
+  if (!path) return "Enter a path starting with /."
+  if (!path.startsWith("/")) return "Path must start with /."
+  if (/\s/.test(path)) return "Path cannot contain whitespace."
+  if (path.length > 200) return "Path must be 200 characters or fewer."
+  if (existing.length >= 50) return "You can ignore up to 50 paths."
+  if (existing.includes(path)) return "This path is already ignored."
+  return ""
+}
 type Snapshot = {
   savedProxies: SavedProxy[]
   proxies: Record<string, string>
@@ -103,6 +178,7 @@ type Snapshot = {
   autoRank?: boolean
   apiOrder?: string[]
   apiMetrics?: Record<string, ApiMetric>
+  logSettings?: LogSettings
   relayTokenRequired: boolean
   localSetup: boolean
   port: number
@@ -642,7 +718,7 @@ function App() {
   const [pending, setPending] = useState<Record<string, string>>({})
   const [viewed, view] = useState<Record<string, string>>({})
   const [locked, setLocked] = useState<boolean>()
-  const categories = ["Routing", "Limits", "T3 Code", "Login", "Proxy"] as const
+  const categories = ["Routing", "Limits", "Logs", "T3 Code", "Login", "Proxy"] as const
   const [category, setCategory] = useState<(typeof categories)[number]>(() => categories.find(x => x === readStorage("session", "viberouter.category")) ?? "Routing")
   const stateTag = useRef("")
   const noticeTimers = useRef<Record<string, number>>({})
@@ -896,6 +972,46 @@ function App() {
     }
   }
 
+  async function saveLogSettings(next: LogSettings) {
+    if (!data) return
+    const prev = data.logSettings
+    setData(cur => cur && { ...cur, logSettings: next })
+    try {
+      await request("/api/edit", { action: "log-settings", log_settings: next }, undefined, "save log settings")
+      await refresh()
+    } catch (e) {
+      setData(cur => cur && { ...cur, logSettings: prev })
+      throw e
+    }
+  }
+
+  async function clearLogs(rethrow = false) {
+    if (!data) return
+    const key = "clear-logs"
+    if (pending[key]) return
+    const prevLogs = data.logs
+    clearRowError("page:Logs")
+    setScopedPending(key, "Clearing…")
+    setData(cur => cur && { ...cur, logs: [] })
+    try {
+      await request("/api/edit", { action: "clear-logs" }, undefined, "clear request logs")
+      await refresh()
+      if (!rethrow) showRowNotice("page:Logs", "Logs cleared", 2500)
+    } catch (e) {
+      setData(cur => cur && { ...cur, logs: prevLogs })
+      if (rethrow) throw e
+      setRowErrors(prev => ({ ...prev, "page:Logs": formatError(e, "clear request logs") }))
+    } finally {
+      setScopedPending(key)
+    }
+  }
+
+  function openLogSettings() {
+    setCategory("Logs")
+    writeStorage("session", "viberouter.category", "Logs")
+    go("Settings")
+  }
+
   async function submitModal(body: ModalPayload) {
     const verb = body.action === "delete" ? "Removing…" : "Saving…"
     setDialogError("")
@@ -989,6 +1105,7 @@ function App() {
   const endpoints = list.filter((c) => !official(c.provider))
   const orderedEndpoints = orderEndpoints(endpoints, data?.apiOrder)
   const autoRankEnabled = data?.autoRank !== false
+  const logSettings = mergeLogSettings(data?.logSettings)
   const metricsRecorded = hasAnyMetrics(endpoints, data?.apiMetrics)
   const cliConnections = list.filter((c) => official(c.provider))
   const detail = cliProviders.find(p => p === page)
@@ -1280,6 +1397,15 @@ function App() {
                     setData(cur => cur && { ...cur, autoStartLimits })
                     await refresh()
                   }}
+                />
+              ) : category === "Logs" ? (
+                <LogSettingsPanel
+                  settings={logSettings}
+                  endpoints={orderedEndpoints}
+                  logCount={data.logs.length}
+                  save={saveLogSettings}
+                  clearLogs={() => clearLogs(true)}
+                  openAPIs={() => go("APIs")}
                 />
               ) : category === "T3 Code" ? (
                 <T3UsageSettings data={data} updated={updated} />
@@ -1988,43 +2114,96 @@ function App() {
               </p>
             </section>
           ) : (
-            <div className="table-card table-scroll">
-              {!data.logs.length ? (
-                <div className="empty">
-                  <div className="empty-copy">
-                    <strong>No API requests yet</strong>
-                    <span>Requests relayed through VibeRouter appear here with status codes and header latency once a client sends traffic.</span>
-                  </div>
-                  <div className="empty-actions">
-                    <button type="button" className="btn btn-primary" onClick={() => go("Providers")}>Set up a provider</button>
-                    <button type="button" className="btn" onClick={() => go("APIs")}>Manage APIs</button>
-                  </div>
+            <>
+              <div className="log-toolbar">
+                <div className="log-toolbar-summary">
+                  <span>{data.logs.length} / {logSettings.maxEntries} {data.logs.length === 1 ? "entry" : "entries"}</span>
+                  {!logSettings.enabled ? (
+                    <span className="status-warn-pill">Logging paused</span>
+                  ) : hasActiveLogFilters(logSettings) ? (
+                    <span className="status-warn-pill">Filters active</span>
+                  ) : null}
                 </div>
-              ) : (
-                <table className="log-table">
-                  <thead>
-                    <tr>
-                      <th>Time</th>
-                      <th>Provider</th>
-                      <th>Path</th>
-                      <th className="num">Status</th>
-                      <th className="num">Latency</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.logs.map((log, i) => (
-                      <tr key={i}>
-                        <td>{when(log.time)}</td>
-                        <td>{log.label || names[log.provider]}</td>
-                        <td className="path-cell">{log.path}</td>
-                        <td className="num">{log.status}</td>
-                        <td className="num">{log.ms.toFixed(1)} ms</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <div className="setting-actions">
+                  <button type="button" className="btn btn-sm" onClick={openLogSettings}>
+                    <Settings size={13} />
+                    Log settings
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={data.logs.length === 0 || !!pending["clear-logs"]}
+                    aria-busy={!!pending["clear-logs"] || undefined}
+                    onClick={() => void clearLogs(false)}
+                  >
+                    {pending["clear-logs"] ? <><Spinner />Clearing…</> : <><Trash2 size={13} />Clear logs</>}
+                  </button>
+                </div>
+              </div>
+              {rowErrors["page:Logs"] && (
+                <div className="alert-error log-toolbar-error" role="alert">{rowErrors["page:Logs"]}</div>
               )}
-            </div>
+              <div className="table-card table-scroll">
+                {!data.logs.length ? (
+                  <div className="empty">
+                    <div className="empty-copy">
+                      {!logSettings.enabled ? (
+                        <>
+                          <strong>Request logging is paused</strong>
+                          <span>Turn request logging back on in Log settings to record incoming traffic with status codes and latency.</span>
+                        </>
+                      ) : hasActiveLogFilters(logSettings) ? (
+                        <>
+                          <strong>No matching requests logged</strong>
+                          <span>Requests relayed through VibeRouter appear here unless excluded by your active log filters.</span>
+                        </>
+                      ) : (
+                        <>
+                          <strong>No API requests yet</strong>
+                          <span>Requests relayed through VibeRouter appear here with status codes and header latency once a client sends traffic.</span>
+                        </>
+                      )}
+                    </div>
+                    <div className="empty-actions">
+                      {!logSettings.enabled || hasActiveLogFilters(logSettings) ? (
+                        <>
+                          <button type="button" className="btn btn-primary" onClick={openLogSettings}>Open log settings</button>
+                          <button type="button" className="btn" onClick={() => go("APIs")}>Manage APIs</button>
+                        </>
+                      ) : (
+                        <>
+                          <button type="button" className="btn btn-primary" onClick={() => go("Providers")}>Set up a provider</button>
+                          <button type="button" className="btn" onClick={() => go("APIs")}>Manage APIs</button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <table className="log-table">
+                    <thead>
+                      <tr>
+                        <th>Time</th>
+                        <th>Provider</th>
+                        <th>Path</th>
+                        <th className="num">Status</th>
+                        <th className="num">Latency</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.logs.map((log, i) => (
+                        <tr key={i}>
+                          <td>{when(log.time)}</td>
+                          <td>{log.label || names[log.provider]}</td>
+                          <td className="path-cell">{log.path}</td>
+                          <td className="num">{log.status}</td>
+                          <td className="num">{log.ms.toFixed(1)} ms</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </>
           )}
         </main>
       </div>
@@ -2950,6 +3129,589 @@ function LimitsSettings({ data, accounts, updated, save }: {
         })}
       </div>
       <p>Pings use each account’s subscription directly (bypassing API routing) and skip signed-out or weekly-limited accounts.</p>
+    </section>
+  )
+}
+
+function LogSettingsPanel({
+  settings,
+  endpoints,
+  logCount,
+  save,
+  clearLogs,
+  openAPIs,
+}: {
+  settings: LogSettings
+  endpoints: Connection[]
+  logCount: number
+  save: (next: LogSettings) => Promise<void>
+  clearLogs: () => Promise<void>
+  openAPIs: () => void
+}) {
+  type SectionKey = "general" | "types" | "providers" | "apis" | "paths"
+  const [pendingKey, setPendingKey] = useState<string>()
+  const [statusBySection, setStatusBySection] = useState<Partial<Record<SectionKey, { text: string; kind: "ok" | "error" | "saving" }>>>({})
+  const [draftMax, setDraftMax] = useState(String(settings.maxEntries))
+  const [maxError, setMaxError] = useState("")
+  const [pathInput, setPathInput] = useState("")
+  const [pathError, setPathError] = useState("")
+  const timers = useRef<Partial<Record<SectionKey, number>>>({})
+
+  useEffect(() => {
+    setDraftMax(String(settings.maxEntries))
+    setMaxError("")
+  }, [settings.maxEntries])
+
+  useEffect(() => () => {
+    Object.values(timers.current).forEach(t => window.clearTimeout(t))
+  }, [])
+
+  function setSectionStatus(section: SectionKey, text: string, kind: "ok" | "error" | "saving") {
+    setStatusBySection(prev => ({ ...prev, [section]: { text, kind } }))
+    window.clearTimeout(timers.current[section])
+    if (kind === "ok") {
+      timers.current[section] = window.setTimeout(() => {
+        setStatusBySection(prev => {
+          if (prev[section]?.kind !== "ok") return prev
+          const copy = { ...prev }
+          delete copy[section]
+          return copy
+        })
+      }, 2500)
+    }
+  }
+
+  async function apply(key: string, section: SectionKey, next: LogSettings, okText = "Saved") {
+    if (pendingKey) return
+    setPendingKey(key)
+    setSectionStatus(section, "Saving…", "saving")
+    try {
+      await save(next)
+      setSectionStatus(section, okText, "ok")
+    } catch (e) {
+      setSectionStatus(section, formatError(e, "save log settings"), "error")
+    } finally {
+      setPendingKey(undefined)
+    }
+  }
+
+  async function handleClearLogs() {
+    if (pendingKey || logCount === 0) return
+    setPendingKey("clear-logs")
+    setSectionStatus("general", "Clearing…", "saving")
+    try {
+      await clearLogs()
+      setSectionStatus("general", "Logs cleared", "ok")
+    } catch (e) {
+      setSectionStatus("general", formatError(e, "clear request logs"), "error")
+    } finally {
+      setPendingKey(undefined)
+    }
+  }
+
+  function handleResetDefaults() {
+    if (pendingKey || isDefaultLogSettings(settings)) return
+    void apply("reset", "general", mergeLogSettings(DEFAULT_LOG_SETTINGS), "Defaults restored")
+  }
+
+  function handleApplyCustomMax(e: React.FormEvent) {
+    e.preventDefault()
+    if (pendingKey) return
+    const trimmed = draftMax.trim()
+    if (!/^\d+$/.test(trimmed)) {
+      setMaxError("Enter a whole number between 10 and 2000.")
+      return
+    }
+    const parsed = Number(trimmed)
+    if (!Number.isInteger(parsed) || parsed < 10 || parsed > 2000) {
+      setMaxError("History limit must be between 10 and 2000.")
+      return
+    }
+    setMaxError("")
+    if (parsed === settings.maxEntries) return
+    void apply("max-custom", "general", { ...settings, maxEntries: parsed })
+  }
+
+  function toggleProvider(provider: string, ignore: boolean) {
+    const has = settings.ignoredProviders.includes(provider)
+    if (has === ignore) return
+    const ignoredProviders = ignore
+      ? [...settings.ignoredProviders, provider]
+      : settings.ignoredProviders.filter(p => p !== provider)
+    void apply(`provider:${provider}:${ignore}`, "providers", { ...settings, ignoredProviders })
+  }
+
+  function toggleApi(id: string, ignore: boolean) {
+    const has = settings.ignoredApis.includes(id)
+    if (has === ignore) return
+    const ignoredApis = ignore
+      ? [...settings.ignoredApis, id]
+      : settings.ignoredApis.filter(item => item !== id)
+    void apply(`api:${id}:${ignore}`, "apis", { ...settings, ignoredApis })
+  }
+
+  function handleAddPath(e: React.FormEvent) {
+    e.preventDefault()
+    if (pendingKey) return
+    const err = validateIgnoredPath(pathInput, settings.ignoredPaths)
+    if (err) {
+      setPathError(err)
+      return
+    }
+    const cleaned = pathInput.trim()
+    setPathError("")
+    setPathInput("")
+    void apply("path-add", "paths", { ...settings, ignoredPaths: [...settings.ignoredPaths, cleaned] })
+  }
+
+  function handleRemovePath(path: string) {
+    if (pendingKey) return
+    setPathError("")
+    void apply("path-rm:" + path, "paths", {
+      ...settings,
+      ignoredPaths: settings.ignoredPaths.filter(item => item !== path),
+    })
+  }
+
+  function renderSectionStatus(section: SectionKey) {
+    const status = statusBySection[section]
+    if (!status) return null
+    if (status.kind === "ok") return <span className="status-ok-pill" role="status">{status.text}</span>
+    if (status.kind === "saving") return <span className="page-meta loading-status-text" role="status"><Spinner />{status.text}</span>
+    return null
+  }
+
+  function renderSectionError(section: SectionKey) {
+    const status = statusBySection[section]
+    if (status?.kind !== "error") return null
+    return <div className="alert-error inline-feedback" role="alert">{status.text}</div>
+  }
+
+  const maxPresets = [50, 200, 500, 1000] as const
+  const statusOptions: { value: LogStatusFilter; label: string }[] = [
+    { value: "all", label: "All" },
+    { value: "errors", label: "Errors only" },
+    { value: "success", label: "Success only" },
+  ]
+  const requestTypes: {
+    key: "logRequests" | "logCountTokens" | "logModels" | "logSubscriptions"
+    title: string
+    desc: string
+  }[] = [
+    {
+      key: "logRequests",
+      title: "Model requests",
+      desc: "Relayed /v1/chat/completions, /v1/responses, and /v1/messages calls.",
+    },
+    {
+      key: "logCountTokens",
+      title: "Token counts",
+      desc: "/v1/messages/count_tokens requests.",
+    },
+    {
+      key: "logModels",
+      title: "Model catalog",
+      desc: "/v1/models listings and background model refreshes.",
+    },
+    {
+      key: "logSubscriptions",
+      title: "Subscriptions",
+      desc: "Direct Claude Code and ChatGPT subscription traffic.",
+    },
+  ]
+  const providerRows: { id: "claude" | "codex" | "openai" | "anthropic"; title: string; desc: string }[] = [
+    { id: "claude", title: "Claude Code", desc: "Direct Claude subscription requests" },
+    { id: "codex", title: "Codex", desc: "Direct ChatGPT subscription requests" },
+    { id: "openai", title: "OpenAI APIs", desc: "All OpenAI-compatible API endpoints and catalog" },
+    { id: "anthropic", title: "Anthropic APIs", desc: "All Anthropic-compatible API endpoints and catalog" },
+  ]
+  const dimClass = !settings.enabled ? " log-settings-dim" : ""
+
+  return (
+    <section className="routing log-settings">
+      <div className="log-settings-section">
+        <div className="routing-heading">
+          <div className="card-id">
+            <h2>Request logs</h2>
+            {renderSectionStatus("general")}
+          </div>
+          <div className="setting-actions">
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={logCount === 0 || !!pendingKey}
+              aria-busy={pendingKey === "clear-logs" || undefined}
+              onClick={() => void handleClearLogs()}
+            >
+              {pendingKey === "clear-logs" ? <><Spinner />Clearing…</> : <><Trash2 size={13} />Clear logs</>}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={isDefaultLogSettings(settings) || !!pendingKey}
+              aria-busy={pendingKey === "reset" || undefined}
+              onClick={handleResetDefaults}
+            >
+              {pendingKey === "reset" ? <Spinner /> : <RotateCcw size={13} />}
+              Reset defaults
+            </button>
+          </div>
+        </div>
+        <p>Control which incoming requests are kept in memory for the Logs view.</p>
+        {renderSectionError("general")}
+        <div className="directory-list">
+          <section className="connection source-priority log-option-row">
+            <div className="routing-heading">
+              <div className="log-row-copy">
+                <b>Request logging</b>
+                <span className="connection-note">
+                  {settings.enabled
+                    ? "New requests matching your filters are recorded in memory."
+                    : "Paused — existing entries remain visible until cleared."}
+                </span>
+              </div>
+              <div className="source-options" role="group" aria-label="Request logging">
+                {[true, false].map(value => {
+                  const isSavingThis = pendingKey === "enabled:" + String(value)
+                  return (
+                    <button
+                      key={String(value)}
+                      type="button"
+                      disabled={!!pendingKey}
+                      aria-pressed={settings.enabled === value}
+                      aria-busy={isSavingThis || undefined}
+                      onClick={() => {
+                        if (settings.enabled === value) return
+                        void apply("enabled:" + String(value), "general", { ...settings, enabled: value })
+                      }}
+                    >
+                      {isSavingThis && <Spinner />}
+                      {value ? "On" : "Off"}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          </section>
+
+          <section className="connection source-priority log-option-row">
+            <div className="routing-heading">
+              <div className="log-row-copy">
+                <b>Status codes</b>
+                <span className="connection-note">
+                  {settings.statusFilter === "errors"
+                    ? "Only record error responses (HTTP 400 and above)."
+                    : settings.statusFilter === "success"
+                      ? "Only record successful responses (HTTP below 400)."
+                      : "Record all HTTP status codes."}
+                </span>
+              </div>
+              <div className="source-options" role="group" aria-label="Logged status codes">
+                {statusOptions.map(opt => {
+                  const isSavingThis = pendingKey === "status:" + opt.value
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      disabled={!!pendingKey}
+                      aria-pressed={settings.statusFilter === opt.value}
+                      aria-busy={isSavingThis || undefined}
+                      onClick={() => {
+                        if (settings.statusFilter === opt.value) return
+                        void apply("status:" + opt.value, "general", { ...settings, statusFilter: opt.value })
+                      }}
+                    >
+                      {isSavingThis && <Spinner />}
+                      {opt.label}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          </section>
+
+          <section className="connection source-priority log-option-row">
+            <div className="routing-heading">
+              <div className="log-row-copy">
+                <b>History limit</b>
+                <span className="connection-note">Keep 10 to 2,000 most recent entries in memory.</span>
+              </div>
+              <div className="log-limit-controls">
+                <div className="source-options" role="group" aria-label="History limit presets">
+                  {maxPresets.map(preset => {
+                    const isSavingThis = pendingKey === "max:" + preset
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        disabled={!!pendingKey}
+                        aria-pressed={settings.maxEntries === preset}
+                        aria-busy={isSavingThis || undefined}
+                        onClick={() => {
+                          setMaxError("")
+                          if (settings.maxEntries === preset) return
+                          void apply("max:" + preset, "general", { ...settings, maxEntries: preset })
+                        }}
+                      >
+                        {isSavingThis && <Spinner />}
+                        {preset}
+                      </button>
+                    )
+                  })}
+                </div>
+                <form className="log-limit-custom" noValidate onSubmit={handleApplyCustomMax}>
+                  <input
+                    type="number"
+                    min={10}
+                    max={2000}
+                    step={1}
+                    aria-label="Custom history limit"
+                    className="field-input log-limit-input"
+                    disabled={!!pendingKey}
+                    value={draftMax}
+                    aria-invalid={!!maxError || undefined}
+                    onChange={e => {
+                      setDraftMax(e.target.value)
+                      if (maxError) setMaxError("")
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    className="btn btn-sm"
+                    disabled={!!pendingKey || draftMax.trim() === String(settings.maxEntries)}
+                    aria-busy={pendingKey === "max-custom" || undefined}
+                  >
+                    {pendingKey === "max-custom" ? <Spinner /> : "Apply"}
+                  </button>
+                </form>
+              </div>
+            </div>
+            {maxError && <span className="field-error">{maxError}</span>}
+          </section>
+        </div>
+      </div>
+
+      <div className="log-settings-section">
+        <div className="routing-heading">
+          <div className="card-id">
+            <h2>What to log</h2>
+            {renderSectionStatus("types")}
+          </div>
+          {!settings.enabled && <span className="page-meta">Applied when logging resumes</span>}
+        </div>
+        {renderSectionError("types")}
+        <div className={"directory-list" + dimClass}>
+          {requestTypes.map(item => {
+            const enabled = settings[item.key]
+            return (
+              <section className="connection source-priority log-option-row" key={item.key}>
+                <div className="routing-heading">
+                  <div className="log-row-copy">
+                    <b>{item.title}</b>
+                    <span className="connection-note">{item.desc}</span>
+                  </div>
+                  <div className="source-options" role="group" aria-label={item.title}>
+                    {[true, false].map(val => {
+                      const key = `type:${item.key}:${val}`
+                      const isSavingThis = pendingKey === key
+                      return (
+                        <button
+                          key={String(val)}
+                          type="button"
+                          disabled={!!pendingKey}
+                          aria-pressed={enabled === val}
+                          aria-busy={isSavingThis || undefined}
+                          onClick={() => {
+                            if (enabled === val) return
+                            void apply(key, "types", { ...settings, [item.key]: val })
+                          }}
+                        >
+                          {isSavingThis && <Spinner />}
+                          {val ? "Log" : "Ignore"}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              </section>
+            )
+          })}
+        </div>
+      </div>
+
+      <div className="log-settings-section">
+        <div className="routing-heading">
+          <div className="card-id">
+            <h2>Providers to ignore</h2>
+            {renderSectionStatus("providers")}
+          </div>
+        </div>
+        <p>Exclude all requests from specific provider sources.</p>
+        {renderSectionError("providers")}
+        <div className={"directory-list" + dimClass}>
+          {providerRows.map(row => {
+            const ignored = settings.ignoredProviders.includes(row.id)
+            return (
+              <section className="connection source-priority log-option-row" key={row.id}>
+                <div className="routing-heading">
+                  <div className="card-id">
+                    <Icon p={row.id} />
+                    <div className="log-row-copy">
+                      <b>{row.title}</b>
+                      <span className="connection-note">{row.desc}</span>
+                    </div>
+                  </div>
+                  <div className="source-options" role="group" aria-label={`${row.title} logging`}>
+                    {[false, true].map(ignore => {
+                      const key = `provider:${row.id}:${ignore}`
+                      const isSavingThis = pendingKey === key
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          disabled={!!pendingKey}
+                          aria-pressed={ignored === ignore}
+                          aria-busy={isSavingThis || undefined}
+                          onClick={() => toggleProvider(row.id, ignore)}
+                        >
+                          {isSavingThis && <Spinner />}
+                          {ignore ? "Ignore" : "Log"}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              </section>
+            )
+          })}
+        </div>
+      </div>
+
+      <div className="log-settings-section">
+        <div className="routing-heading">
+          <div className="card-id">
+            <h2>API endpoints to ignore</h2>
+            {renderSectionStatus("apis")}
+          </div>
+          {endpoints.length > 0 && (
+            <button type="button" className="btn btn-sm" onClick={openAPIs}>Manage APIs</button>
+          )}
+        </div>
+        <p>Exclude requests sent to individual API endpoints.</p>
+        {renderSectionError("apis")}
+        <div className={"directory-list" + dimClass}>
+          {endpoints.length === 0 ? (
+            <section className="connection source-priority log-option-row">
+              <div className="log-empty-row">
+                <span className="connection-note">No API endpoints configured yet.</span>
+                <button type="button" className="btn btn-sm" onClick={openAPIs}>Open APIs</button>
+              </div>
+            </section>
+          ) : endpoints.map(endpoint => {
+            const ignored = settings.ignoredApis.includes(endpoint.id)
+            const ignoredByProvider = settings.ignoredProviders.includes(endpoint.provider)
+            return (
+              <section className="connection source-priority log-option-row" key={endpoint.id}>
+                <div className="routing-heading">
+                  <div className="card-id">
+                    <EndpointIcon endpoint={endpoint} />
+                    <div className="log-row-copy">
+                      <div className="log-row-title">
+                        <b>{endpoint.label}</b>
+                        {ignoredByProvider && (
+                          <span className="log-muted-pill">Ignored by provider rule</span>
+                        )}
+                      </div>
+                      <span className="connection-note">{endpoint.url || `${names[endpoint.provider]} compatible API`}</span>
+                    </div>
+                  </div>
+                  <div className="source-options" role="group" aria-label={`${endpoint.label} logging`}>
+                    {[false, true].map(ignore => {
+                      const key = `api:${endpoint.id}:${ignore}`
+                      const isSavingThis = pendingKey === key
+                      return (
+                        <button
+                          key={String(ignore)}
+                          type="button"
+                          disabled={!!pendingKey}
+                          aria-pressed={ignored === ignore}
+                          aria-busy={isSavingThis || undefined}
+                          onClick={() => toggleApi(endpoint.id, ignore)}
+                        >
+                          {isSavingThis && <Spinner />}
+                          {ignore ? "Ignore" : "Log"}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+              </section>
+            )
+          })}
+        </div>
+      </div>
+
+      <div className="log-settings-section">
+        <div className="routing-heading">
+          <div className="card-id">
+            <h2>Ignored paths</h2>
+            {renderSectionStatus("paths")}
+          </div>
+          <span className="page-meta">{settings.ignoredPaths.length} / 50</span>
+        </div>
+        <p>Skip requests matching exact paths or prefix wildcards ending with <code>*</code>.</p>
+        {renderSectionError("paths")}
+        <div className={"directory-list" + dimClass}>
+          <section className="connection source-priority log-option-row">
+            <form className="log-path-form" noValidate onSubmit={handleAddPath}>
+              <input
+                type="text"
+                className="field-input"
+                placeholder="/v1/messages/count_tokens or /v1/chat/*"
+                aria-label="Path to ignore"
+                maxLength={200}
+                disabled={!!pendingKey}
+                value={pathInput}
+                aria-invalid={!!pathError || undefined}
+                aria-describedby={pathError ? "ignored-path-error" : undefined}
+                onChange={e => {
+                  setPathInput(e.target.value)
+                  if (pathError) setPathError("")
+                }}
+              />
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={!!pendingKey || !pathInput.trim()}
+                aria-busy={pendingKey === "path-add" || undefined}
+              >
+                {pendingKey === "path-add" ? <><Spinner />Adding…</> : <><Plus size={15} />Add</>}
+              </button>
+            </form>
+            {pathError && <span className="field-error inline-feedback" id="ignored-path-error">{pathError}</span>}
+            {settings.ignoredPaths.length > 0 ? (
+              <div className="log-path-chips" aria-label="Currently ignored paths">
+                {settings.ignoredPaths.map(path => (
+                  <span className="log-path-chip" key={path}>
+                    <code>{path}</code>
+                    <button
+                      type="button"
+                      className="log-path-chip-remove"
+                      disabled={!!pendingKey}
+                      aria-label={`Remove ignored path ${path}`}
+                      onClick={() => handleRemovePath(path)}
+                    >
+                      <X size={13} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <span className="connection-note log-path-empty">No ignored paths configured.</span>
+            )}
+          </section>
+        </div>
+      </div>
     </section>
   )
 }

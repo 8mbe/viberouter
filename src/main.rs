@@ -8,6 +8,7 @@ mod client_setup;
 mod codex;
 mod credentials;
 mod history;
+mod logs;
 mod models;
 mod openai_messages;
 mod proxy;
@@ -92,6 +93,8 @@ struct Config {
     auto_rank: bool,
     #[serde(default)]
     rules: Vec<routing::Rule>,
+    #[serde(default)]
+    log_settings: logs::Settings,
     connections: Vec<Connection>,
     #[serde(default)]
     disabled_models: HashMap<String, std::collections::BTreeSet<String>>,
@@ -117,6 +120,7 @@ fn load() -> Config {
         auto_start_limits: Default::default(),
         auto_rank: true,
         rules: vec![],
+        log_settings: Default::default(),
         disabled_models: Default::default(),
         encrypted_keys: Default::default(),
         api_keys: Default::default(),
@@ -370,6 +374,7 @@ struct Snapshot<'a> {
     auto_start_limits: &'a HashMap<String, bool>,
     auto_start_status: HashMap<String, auto_start::Status>,
     rules: &'a [routing::Rule],
+    log_settings: &'a logs::Settings,
     disabled_models: &'a HashMap<String, std::collections::BTreeSet<String>>,
     groups: Vec<accounts::Group>,
     account_groups: HashMap<String, Vec<accounts::Group>>,
@@ -493,6 +498,7 @@ async fn status(State(s): State<App>, h: HeaderMap) -> Result<Response, Failure>
         auto_start_limits: &config.auto_start_limits,
         auto_start_status: s.auto_start_status.lock().unwrap().clone(),
         rules: &config.rules,
+        log_settings: &config.log_settings,
         disabled_models: &config.disabled_models,
         groups: account_groups.get("agy").cloned().unwrap_or_default(),
         account_groups,
@@ -526,6 +532,7 @@ struct Edit {
     ids: Option<Vec<String>>,
     auto_start_limits: Option<HashMap<String, bool>>,
     rules: Option<Vec<routing::Rule>>,
+    log_settings: Option<logs::Settings>,
     action: String,
     id: String,
     provider: String,
@@ -647,6 +654,11 @@ async fn edit(
             Code::BAD_REQUEST,
             "API key must be at most 8192 printable ASCII characters without spaces.",
         ));
+    }
+    if e.action == "clear-logs" {
+        s.logs.lock().unwrap().clear();
+        s.touch();
+        return Ok(Code::NO_CONTENT);
     }
     if e.action == "auto-price" {
         let only_id = (!e.id.is_empty()).then_some(e.id.as_str());
@@ -867,6 +879,15 @@ async fn edit(
         })?;
         routing::validate(&mut rules, list)?;
         cfg.rules = rules;
+    } else if e.action == "log-settings" {
+        let mut settings = e.log_settings.ok_or_else(|| {
+            fail(
+                Code::BAD_REQUEST,
+                "Missing log settings. Refresh the page and try again.",
+            )
+        })?;
+        logs::validate(&mut settings, &cfg)?;
+        cfg.log_settings = settings;
     } else if e.action == "add" {
         let p = e.provider.as_str();
         if !PROVIDERS.contains(&p) {
@@ -1054,6 +1075,7 @@ async fn edit(
                 cfg.rules.retain(|rule| rule.endpoint != e.id);
                 cfg.disabled_models.remove(&e.id);
                 cfg.auto_start_limits.remove(&e.id);
+                cfg.log_settings.ignored_apis.remove(&e.id);
                 cfg.api_keys.remove(&e.id);
                 cfg.proxies.remove(&e.id);
                 cfg.api_keys.remove(&format!("proxy:{}", e.id));
@@ -1158,6 +1180,11 @@ async fn edit(
     }
     if refresh_catalogs {
         s.catalog_wake.notify_one();
+    }
+    if e.action == "log-settings" {
+        let max_entries = s.config.lock().unwrap().log_settings.max_entries;
+        s.logs.lock().unwrap().truncate(max_entries);
+        s.touch();
     }
     if e.action == "auto-start-limits" {
         let enabled = s.config.lock().unwrap().auto_start_limits.clone();
@@ -1354,10 +1381,16 @@ async fn relay_models(State(s): State<App>, req: Request) -> Result<Response, Fa
     };
     record_log(
         &s,
-        log_provider,
+        logs::LogMeta {
+            provider: log_provider,
+            source_provider: log_provider,
+            endpoint_id: None,
+            subscription: false,
+            kind: logs::Kind::Models,
+            path: &log_path,
+            status: Code::OK.as_u16(),
+        },
         "API catalog".into(),
-        log_path,
-        Code::OK.as_u16(),
         start,
     );
     if anthropic_client {
@@ -1401,13 +1434,19 @@ async fn codex_catalog(
     let response = upstream.send().await;
     record_log(
         s,
-        "openai",
+        logs::LogMeta {
+            provider: "openai",
+            source_provider: "codex",
+            endpoint_id: None,
+            subscription: true,
+            kind: logs::Kind::Models,
+            path: log_path,
+            status: response
+                .as_ref()
+                .map_or(Code::BAD_GATEWAY, reqwest::Response::status)
+                .as_u16(),
+        },
         "ChatGPT subscription".into(),
-        log_path.to_owned(),
-        response
-            .as_ref()
-            .map_or(Code::BAD_GATEWAY, reqwest::Response::status)
-            .as_u16(),
         start,
     );
     response.map_err(|err| classify_reqwest_error(&err, "loading the Codex subscription catalog"))
@@ -1918,16 +1957,38 @@ async fn forward(
     let code = response
         .as_ref()
         .map_or_else(|(status, _)| *status, reqwest::Response::status);
+    let log_provider = if provider == "openai" {
+        "openai"
+    } else {
+        "anthropic"
+    };
+    let source_provider = if subscription {
+        if provider == "openai" {
+            "codex"
+        } else {
+            "claude"
+        }
+    } else {
+        provider
+    };
+    let log_path = path_for_log(route);
+    let kind = if log_path.ends_with("count_tokens") {
+        logs::Kind::CountTokens
+    } else {
+        logs::Kind::Request
+    };
     record_log(
         s,
-        if provider == "openai" {
-            "openai"
-        } else {
-            "anthropic"
+        logs::LogMeta {
+            provider: log_provider,
+            source_provider,
+            endpoint_id,
+            subscription,
+            kind,
+            path: log_path,
+            status: code.as_u16(),
         },
         label.to_owned(),
-        path_for_log(route).into(),
-        code.as_u16(),
         start,
     );
     if let Some(id) = endpoint_id {
@@ -2069,23 +2130,23 @@ async fn send_upstream(
 fn path_for_log(route: &str) -> &str {
     route.split('?').next().unwrap()
 }
-fn record_log(
-    s: &App,
-    provider: &'static str,
-    label: String,
-    path: String,
-    status: u16,
-    start: std::time::Instant,
-) {
+fn record_log(s: &App, meta: logs::LogMeta<'_>, label: String, start: std::time::Instant) {
+    let max_entries = {
+        let cfg = s.config.lock().unwrap();
+        if !cfg.log_settings.should_log(&meta) {
+            return;
+        }
+        cfg.log_settings.max_entries
+    };
     {
         let mut logs = s.logs.lock().unwrap();
-        logs.truncate(199);
+        logs.truncate(max_entries.saturating_sub(1));
         logs.push_front(Log {
             time: now(),
-            provider,
+            provider: meta.provider,
             label,
-            path,
-            status,
+            path: meta.path.to_owned(),
+            status: meta.status,
             ms: start.elapsed().as_micros() as f64 / 1000.,
         });
     }

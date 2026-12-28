@@ -540,6 +540,7 @@ mod tests {
             priorities: Default::default(),
             auto_rank: true,
             rules: vec![],
+            log_settings: Default::default(),
             disabled_models: Default::default(),
             auto_start_limits: enabled.iter().map(|id| ((*id).to_owned(), true)).collect(),
             connections,
