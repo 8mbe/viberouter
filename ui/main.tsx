@@ -708,6 +708,37 @@ const modelCache = new Map<string, { models: Model[]; truncated: boolean }>()
 
 const pages = { Quotas: Gauge, Providers: Server, APIs: Cable, Logs, Settings }
 type Page = keyof typeof pages | Provider
+const categories = ["Routing", "Limits", "Logs", "T3 Code", "Login", "Proxy"] as const
+type Category = (typeof categories)[number]
+type Route = { page: Page; category?: Category }
+
+const validPages: Page[] = [...Object.keys(pages) as Page[], ...cliProviders]
+
+function routeHash(page: Page, category?: Category): string {
+  if (page === "Settings") {
+    return category ? "#/settings/" + encodeURIComponent(category) : "#/settings"
+  }
+  return "#/" + encodeURIComponent(page.toLowerCase())
+}
+
+function parseRoute(hash: string): Route | null {
+  if (!hash.startsWith("#/")) return null
+  try {
+    const raw = hash.slice(2)
+    const slash = raw.indexOf("/")
+    const pagePart = decodeURIComponent(slash >= 0 ? raw.slice(0, slash) : raw)
+    const match = validPages.find(p => p.toLowerCase() === pagePart.toLowerCase())
+    if (!match) return null
+    if (match === "Settings") {
+      const catPart = decodeURIComponent(slash >= 0 ? raw.slice(slash + 1) : "").toLowerCase()
+      const category = categories.find(c => c.toLowerCase() === catPart)
+      return category ? { page: match, category } : { page: match }
+    }
+    return { page: match }
+  } catch {
+    return null
+  }
+}
 type Dialog = { action: "reading" | "add" | "delete" | "update" | "rename"; provider: Provider; id?: string }
 type ModalPayload = Dialog & {
   balance?: number | null
@@ -728,8 +759,9 @@ type ModalPayload = Dialog & {
 
 function App() {
   const [page, setPage] = useState<Page>(() => {
+    const routed = parseRoute(location.hash)?.page
     const saved = readStorage("session", "viberouter.page")
-    return [...Object.keys(pages) as Page[], ...cliProviders].find(p => p === saved) ?? "Quotas"
+    return routed ?? validPages.find(p => p === saved) ?? "Quotas"
   })
   const [theme, setTheme] = useState(() => {
     const saved = readStorage("local", "theme")
@@ -754,8 +786,11 @@ function App() {
   const [pending, setPending] = useState<Record<string, string>>({})
   const [viewed, view] = useState<Record<string, string>>({})
   const [locked, setLocked] = useState<boolean>()
-  const categories = ["Routing", "Limits", "Logs", "T3 Code", "Login", "Proxy"] as const
-  const [category, setCategory] = useState<(typeof categories)[number]>(() => categories.find(x => x === readStorage("session", "viberouter.category")) ?? "Routing")
+  const [category, setCategory] = useState<Category>(() => {
+    const routed = parseRoute(location.hash)?.category
+    const saved = readStorage("session", "viberouter.category")
+    return routed ?? categories.find(x => x === saved) ?? "Routing"
+  })
   const stateTag = useRef("")
   const noticeTimers = useRef<Record<string, number>>({})
   const hasDataRef = useRef(false)
@@ -1043,9 +1078,7 @@ function App() {
   }
 
   function openLogSettings() {
-    setCategory("Logs")
-    writeStorage("session", "viberouter.category", "Logs")
-    go("Settings")
+    go("Settings", "Logs")
   }
 
   async function submitModal(body: ModalPayload) {
@@ -1127,14 +1160,57 @@ function App() {
     Object.values(noticeTimers.current).forEach(window.clearTimeout)
   }, [])
 
-  function go(next: Page) {
+  useEffect(() => {
+    const sync = () => {
+      const route = parseRoute(location.hash)
+      if (!route) return
+      writeStorage("session", "viberouter.page", route.page)
+      setPage(route.page)
+      if (route.category) {
+        writeStorage("session", "viberouter.category", route.category)
+        setCategory(route.category)
+      }
+      filterBy("all")
+      drawer(false)
+      setRowErrors({})
+      setRowNotices({})
+      document.documentElement.scrollTop = 0
+    }
+    if (!parseRoute(location.hash)) {
+      history.replaceState(null, "", routeHash(page, category))
+    }
+    window.addEventListener("popstate", sync)
+    window.addEventListener("hashchange", sync)
+    return () => {
+      window.removeEventListener("popstate", sync)
+      window.removeEventListener("hashchange", sync)
+    }
+  }, [])
+
+  function go(next: Page, nextCategory?: Category) {
+    const routeCategory = next === "Settings" ? (nextCategory ?? category) : undefined
+    const hash = routeHash(next, routeCategory)
+    if (location.hash !== hash) history.pushState(null, "", hash)
     writeStorage("session", "viberouter.page", next)
     setPage(next)
+    if (next === "Settings") {
+      if (routeCategory) {
+        writeStorage("session", "viberouter.category", routeCategory)
+        setCategory(routeCategory)
+      }
+    }
     filterBy("all")
     drawer(false)
     setRowErrors({})
     setRowNotices({})
     document.documentElement.scrollTop = 0
+  }
+
+  function selectCategory(tab: Category) {
+    const hash = routeHash("Settings", tab)
+    if (location.hash !== hash) history.pushState(null, "", hash)
+    setCategory(tab)
+    writeStorage("session", "viberouter.category", tab)
   }
 
   const list = data?.connections || []
@@ -1414,10 +1490,7 @@ function App() {
                     type="button"
                     className={"pill " + (category === tab ? "active" : "")}
                     aria-pressed={category === tab}
-                    onClick={() => {
-                      setCategory(tab)
-                      writeStorage("session", "viberouter.category", tab)
-                    }}
+                    onClick={() => selectCategory(tab)}
                   >
                     {tab}
                   </button>
