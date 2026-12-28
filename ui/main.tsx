@@ -3995,13 +3995,20 @@ function EndpointModels({ id, disabledModels, saveAvailability }: {
   const [attempt, retry] = useState(0)
   const [query, setQuery] = useState("")
 
-  const [testing, setTesting] = useState<Model | "all" | null>(null)
+  const [testingAll, setTestingAll] = useState(false)
+  const [testingModels, setTestingModels] = useState<Set<string>>(() => new Set())
   const [stopped, setStopped] = useState(false)
   const [savingModel, setSavingModel] = useState<string>()
   const [availabilityError, setAvailabilityError] = useState("")
   const [checks, setChecks] = useState(new Map<string, number | string>())
-  const run = useRef<AbortController | null>(null)
-  useEffect(() => () => run.current?.abort(), [id])
+  const allRun = useRef<AbortController | null>(null)
+  const modelRuns = useRef(new Map<string, AbortController>())
+  useEffect(() => () => {
+    allRun.current?.abort()
+    allRun.current = null
+    for (const controller of modelRuns.current.values()) controller.abort()
+    modelRuns.current.clear()
+  }, [id])
 
   async function changeAvailability(model: string, disabled: boolean) {
     setSavingModel(modelKey(model))
@@ -4015,55 +4022,105 @@ function EndpointModels({ id, disabledModels, saveAvailability }: {
     }
   }
 
-  function stopTesting() {
-    if (!run.current) return
-    run.current.abort()
-    run.current = null
-    setTesting(null)
+  function stopModel(modelId: string) {
+    const controller = modelRuns.current.get(modelId)
+    if (!controller) return
+    controller.abort()
+    modelRuns.current.delete(modelId)
+    setTestingModels(previous => {
+      if (!previous.has(modelId)) return previous
+      const next = new Set(previous)
+      next.delete(modelId)
+      return next
+    })
     setStopped(true)
   }
 
-  async function testModels(target: Model | "all") {
-    if (!result || run.current) return
+  function stopTesting() {
+    let aborted = false
+    if (allRun.current) {
+      allRun.current.abort()
+      allRun.current = null
+      setTestingAll(false)
+      aborted = true
+    }
+    if (modelRuns.current.size > 0) {
+      for (const controller of modelRuns.current.values()) controller.abort()
+      modelRuns.current.clear()
+      setTestingModels(new Set())
+      aborted = true
+    }
+    if (aborted) setStopped(true)
+  }
+
+  async function probeModel(modelId: string, signal: AbortSignal): Promise<number | string> {
+    try {
+      const response = await fetch("/api/models/" + encodeURIComponent(id) + "/test", {
+        method: "POST",
+        headers: { "X-VibeRouter": "dashboard", "Content-Type": "application/json" },
+        body: JSON.stringify({ model: modelId }),
+        signal,
+      })
+      if (!response.ok) throw Error(await readErrorBody(response))
+      const data = await parseJson(response)
+      if (typeof data?.ms !== "number") throw Error("Invalid test response")
+      return data.ms
+    } catch (error) {
+      return error instanceof Error ? error.message : "Request failed"
+    }
+  }
+
+  async function testModel(model: Model) {
+    if (!result || testingAll || modelRuns.current.has(model.id)) return
     const controller = new AbortController()
-    run.current = controller
-    setTesting(target)
+    modelRuns.current.set(model.id, controller)
+    setTestingModels(previous => new Set(previous).add(model.id))
     setStopped(false)
     setChecks(previous => {
-      if (target === "all") return new Map()
       const next = new Map(previous)
-      next.delete(target.id)
+      next.delete(model.id)
       return next
     })
-    const queue = target === "all" ? [...result.models] : [target]
+    try {
+      const outcome = await probeModel(model.id, controller.signal)
+      if (!controller.signal.aborted) setChecks(previous => new Map(previous).set(model.id, outcome))
+    } finally {
+      if (modelRuns.current.get(model.id) === controller) {
+        modelRuns.current.delete(model.id)
+        setTestingModels(previous => {
+          if (!previous.has(model.id)) return previous
+          const next = new Set(previous)
+          next.delete(model.id)
+          return next
+        })
+      }
+    }
+  }
+
+  async function testAllModels() {
+    if (!result || allRun.current || modelRuns.current.size > 0) return
+    const controller = new AbortController()
+    allRun.current = controller
+    setTestingAll(true)
+    setStopped(false)
+    setChecks(new Map())
+    const queue = [...result.models]
     async function worker() {
       while (!controller.signal.aborted) {
         const model = queue.shift()
         if (!model) return
-        let outcome: number | string
-        try {
-          const response = await fetch("/api/models/" + encodeURIComponent(id) + "/test", {
-            method: "POST",
-            headers: { "X-VibeRouter": "dashboard", "Content-Type": "application/json" },
-            body: JSON.stringify({ model: model.id }),
-            signal: controller.signal,
-          })
-          if (!response.ok) throw Error(await readErrorBody(response))
-          const data = await parseJson(response)
-          if (typeof data?.ms !== "number") throw Error("Invalid test response")
-          outcome = data.ms
-        } catch (error) {
-          outcome = error instanceof Error ? error.message : "Request failed"
-        }
+        const outcome = await probeModel(model.id, controller.signal)
         if (!controller.signal.aborted) setChecks(previous => new Map(previous).set(model.id, outcome))
       }
     }
     await Promise.all(Array.from({ length: Math.min(3, queue.length) }, worker))
-    if (run.current === controller) {
-      run.current = null
-      setTesting(null)
+    if (allRun.current === controller) {
+      allRun.current = null
+      setTestingAll(false)
     }
   }
+
+  const anyTesting = testingAll || testingModels.size > 0
 
   const passed = [...checks.values()].filter(value => typeof value === "number").length
   useEffect(() => {
@@ -4124,12 +4181,12 @@ function EndpointModels({ id, disabledModels, saveAvailability }: {
               {stopped && "Testing stopped. "}
               {checks.size > 0 && `${passed} passed, ${checks.size - passed} failed`}
             </span>
-            <button type="button" className="btn btn-sm" disabled={loading || testing !== null}
+            <button type="button" className="btn btn-sm" disabled={loading || anyTesting}
               title="Send a short request to every listed model. Provider charges may apply."
-              onClick={() => testModels("all")}>
-              {testing === "all" ? <><Spinner />Testing {checks.size}/{result.models.length}</> : "Test all"}
+              onClick={testAllModels}>
+              {testingAll ? <><Spinner />Testing {checks.size}/{result.models.length}</> : "Test all"}
             </button>
-            {(testing === "all" || (testing && !found.includes(testing))) && (
+            {(testingAll || [...testingModels].some(modelId => !found.some(model => model.id === modelId))) && (
               <button type="button" className="btn btn-sm" onClick={stopTesting}>Stop</button>
             )}
           </>
@@ -4137,7 +4194,7 @@ function EndpointModels({ id, disabledModels, saveAvailability }: {
         <button
           type="button"
           className="btn btn-sm"
-          disabled={loading || testing !== null}
+          disabled={loading || anyTesting}
           aria-busy={loading || undefined}
           title={loading ? "Fetching models from endpoint" : "Refresh model list"}
           onClick={() => { setChecks(new Map()); setStopped(false); retry(attempt + 1) }}
@@ -4190,7 +4247,8 @@ function EndpointModels({ id, disabledModels, saveAvailability }: {
                 const key = modelKey(model.id)
                 const disabled = disabledModels.includes(key)
                 const check = checks.get(model.id)
-                const pending = testing === model || (testing === "all" && check === undefined)
+                const testingThis = testingModels.has(model.id)
+                const pending = testingThis || (testingAll && check === undefined)
                 return (
                   <li key={model.id}>
                     <code>{model.id}</code>
@@ -4213,13 +4271,13 @@ function EndpointModels({ id, disabledModels, saveAvailability }: {
                     <button type="button" className="btn btn-sm"
                       aria-label={`Test ${model.id}`}
                       aria-busy={pending}
-                      disabled={loading || testing !== null}
-                      onClick={() => testModels(model)}>
+                      disabled={loading || pending || testingAll}
+                      onClick={() => testModel(model)}>
                       {pending ? <><Spinner />Testing</> : "Test"}
                     </button>
-                    {testing === model && (
+                    {testingThis && (
                       <button type="button" className="btn btn-sm"
-                        aria-label={`Stop testing ${model.id}`} onClick={stopTesting}>
+                        aria-label={`Stop testing ${model.id}`} onClick={() => stopModel(model.id)}>
                         Stop
                       </button>
                     )}
