@@ -217,9 +217,10 @@ export function combinedTimeline(history: Reading[], now: number) {
     time: r.time, left: available(r.short, r.week),
   }))
   const forecast: Point[] = []
+  let firstLimitKind: "5h" | "weekly" | undefined
   if ((!baselineShort.crossings && !baselineWeek.crossings && last.short > 0 && last.week > 0)
     || now >= Math.min(last.short_reset, last.week_reset)) {
-    return { observed, forecast, sparseWeekly, weeklyScale, cachePercent }
+    return { observed, forecast, firstLimitKind, sparseWeekly, weeklyScale, cachePercent }
   }
 
   const end = last.week_reset
@@ -227,14 +228,18 @@ export function combinedTimeline(history: Reading[], now: number) {
   let shortReset = last.short_reset
   let shortLeft = short.balance
   let weekLeft = week.balance
+  if (weekLeft <= 0) firstLimitKind = "weekly"
+  else if (shortLeft <= 0) firstLimitKind = "5h"
   forecast.push(observed.at(-1)!)
   // Advance from one limit or reset event to the next.
   while (time < end) {
     if (weekLeft <= 0) {
+      if (!firstLimitKind) firstLimitKind = "weekly"
       forecast.push({ time: end, left: 0 })
       break
     }
     if (shortLeft <= 0) {
+      if (!firstLimitKind) firstLimitKind = "5h"
       time = Math.min(shortReset, end)
       forecast.push({ time, left: 0 })
     } else {
@@ -244,6 +249,10 @@ export function combinedTimeline(history: Reading[], now: number) {
       time = untilEvent === end - time ? end : untilEvent === shortReset - time ? shortReset : time + untilEvent
       shortLeft = untilEvent === untilShortEmpty ? 0 : Math.max(0, shortLeft - untilEvent * short.rate)
       weekLeft = untilEvent === untilWeekEmpty ? 0 : Math.max(0, weekLeft - untilEvent * weeklyRate)
+      if (!firstLimitKind) {
+        if (weekLeft <= 0) firstLimitKind = "weekly"
+        else if (shortLeft <= 0) firstLimitKind = "5h"
+      }
       forecast.push({ time, left: available(shortLeft, weekLeft) })
     }
     if (time >= shortReset && time < end && weekLeft > 0) {
@@ -253,7 +262,7 @@ export function combinedTimeline(history: Reading[], now: number) {
       if (left !== forecast.at(-1)!.left) forecast.push({ time, left })
     }
   }
-  return { observed, forecast, sparseWeekly, weeklyScale, cachePercent }
+  return { observed, forecast, firstLimitKind, sparseWeekly, weeklyScale, cachePercent }
 }
 
 export function nearestQuotaLine(series: { label: string; points: Point[] }[], start: number, end: number,
