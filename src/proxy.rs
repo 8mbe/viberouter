@@ -283,6 +283,9 @@ pub fn configure(cmd: &mut std::process::Command, cfg: &Config, id: &str) {
             cmd.env_remove(key);
         }
     }
+    for key in ["AG_LS_PROXY", "ag_ls_proxy"] {
+        cmd.env_remove(key);
+    }
     for key in ["NO_PROXY", "no_proxy"] {
         cmd.env(key, "localhost,127.0.0.1,::1");
     }
