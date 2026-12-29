@@ -165,6 +165,23 @@ function validateIgnoredPath(raw: string, existing: string[]): string {
   if (existing.includes(path)) return "This path is already ignored."
   return ""
 }
+type ModelTestSettings = {
+  useCli: boolean
+  concurrency: number
+}
+const DEFAULT_MODEL_TEST_SETTINGS: ModelTestSettings = {
+  useCli: false,
+  concurrency: 6,
+}
+function mergeModelTestSettings(raw?: Partial<ModelTestSettings>): ModelTestSettings {
+  const concurrency = typeof raw?.concurrency === "number" && Number.isInteger(raw.concurrency)
+    ? Math.max(1, Math.min(16, raw.concurrency))
+    : DEFAULT_MODEL_TEST_SETTINGS.concurrency
+  return {
+    useCli: raw?.useCli === true,
+    concurrency,
+  }
+}
 type Snapshot = {
   savedProxies: SavedProxy[]
   proxies: Record<string, string>
@@ -183,6 +200,7 @@ type Snapshot = {
   apiOrder?: string[]
   apiMetrics?: Record<string, ApiMetric>
   logSettings?: LogSettings
+  modelTestSettings?: ModelTestSettings
   relayTokenRequired: boolean
   localSetup: boolean
   port: number
@@ -708,7 +726,7 @@ const modelCache = new Map<string, { models: Model[]; truncated: boolean }>()
 
 const pages = { Quotas: Gauge, Providers: Server, APIs: Cable, Logs, Settings }
 type Page = keyof typeof pages | Provider
-const categories = ["Routing", "Limits", "Logs", "T3 Code", "Login", "Proxy"] as const
+const categories = ["Routing", "Limits", "Logs", "Testing", "T3 Code", "Login", "Proxy"] as const
 type Category = (typeof categories)[number]
 type Route = { page: Page; category?: Category }
 
@@ -1056,6 +1074,19 @@ function App() {
     }
   }
 
+  async function saveModelTestSettings(next: ModelTestSettings) {
+    if (!data) return
+    const prev = data.modelTestSettings
+    setData(cur => cur && { ...cur, modelTestSettings: next })
+    try {
+      await request("/api/edit", { action: "model-test-settings", model_test_settings: next }, undefined, "save model testing settings")
+      await refresh()
+    } catch (e) {
+      setData(cur => cur && { ...cur, modelTestSettings: prev })
+      throw e
+    }
+  }
+
   async function clearLogs(rethrow = false) {
     if (!data) return
     const key = "clear-logs"
@@ -1218,6 +1249,7 @@ function App() {
   const orderedEndpoints = orderEndpoints(endpoints, data?.apiOrder)
   const autoRankEnabled = data?.autoRank !== false
   const logSettings = mergeLogSettings(data?.logSettings)
+  const modelTestSettings = mergeModelTestSettings(data?.modelTestSettings)
   const metricsRecorded = hasAnyMetrics(endpoints, data?.apiMetrics)
   const cliConnections = list.filter((c) => official(c.provider))
   const detail = cliProviders.find(p => p === page)
@@ -1517,6 +1549,11 @@ function App() {
                   save={saveLogSettings}
                   clearLogs={() => clearLogs(true)}
                   openAPIs={() => go("APIs")}
+                />
+              ) : category === "Testing" ? (
+                <ModelTestSettingsPanel
+                  settings={modelTestSettings}
+                  save={saveModelTestSettings}
                 />
               ) : category === "T3 Code" ? (
                 <T3UsageSettings data={data} updated={updated} />
@@ -2223,6 +2260,7 @@ function App() {
                               id={c.id}
                               label={c.label}
                               disabledModels={data.disabledModels?.[c.id] ?? []}
+                              modelTestSettings={modelTestSettings}
                               saveAvailability={async (model, disabled) => {
                                 await request("/api/edit", {
                                   action: "model-availability", id: c.id, model, disabled,
@@ -4100,10 +4138,183 @@ function endpointSlug(label: string, id: string): string {
   return slugify(label) || slugify(id)
 }
 
-function EndpointModels({ id, label, disabledModels, saveAvailability }: {
+function ModelTestSettingsPanel({
+  settings,
+  save,
+}: {
+  settings: ModelTestSettings
+  save: (next: ModelTestSettings) => Promise<void>
+}) {
+  const [pendingKey, setPendingKey] = useState<string>()
+  const [status, setStatus] = useState<{ text: string; kind: "ok" | "error" | "saving" }>()
+  const [draftConcurrency, setDraftConcurrency] = useState(String(settings.concurrency))
+  const [concurrencyError, setConcurrencyError] = useState("")
+  const timer = useRef<number | undefined>(undefined)
+
+  useEffect(() => {
+    setDraftConcurrency(String(settings.concurrency))
+    setConcurrencyError("")
+  }, [settings.concurrency])
+
+  useEffect(() => () => {
+    window.clearTimeout(timer.current)
+  }, [])
+
+  async function apply(key: string, next: ModelTestSettings, okText = "Saved") {
+    if (pendingKey) return
+    setPendingKey(key)
+    setStatus({ text: "Saving…", kind: "saving" })
+    window.clearTimeout(timer.current)
+    try {
+      await save(next)
+      setStatus({ text: okText, kind: "ok" })
+      timer.current = window.setTimeout(() => {
+        setStatus(prev => prev?.kind === "ok" ? undefined : prev)
+      }, 2500)
+    } catch (e) {
+      setStatus({ text: formatError(e, "save model testing settings"), kind: "error" })
+    } finally {
+      setPendingKey(undefined)
+    }
+  }
+
+  function handleApplyConcurrency(e: React.FormEvent) {
+    e.preventDefault()
+    if (pendingKey) return
+    const trimmed = draftConcurrency.trim()
+    if (!/^\d+$/.test(trimmed)) {
+      setConcurrencyError("Enter a whole number between 1 and 16.")
+      return
+    }
+    const parsed = Number(trimmed)
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 16) {
+      setConcurrencyError("Enter a whole number between 1 and 16.")
+      return
+    }
+    setConcurrencyError("")
+    if (parsed === settings.concurrency) return
+    void apply("concurrency-custom", { ...settings, concurrency: parsed })
+  }
+
+  const presets = [3, 5, 6, 8, 10] as const
+
+  return (
+    <section className="routing log-settings">
+      <div className="log-settings-section">
+        <div className="routing-heading">
+          <div className="card-id">
+            <h2>Model testing</h2>
+            <p className="subtitle">
+              Choose how Test and Test all probe models on OpenAI- and Anthropic-compatible APIs.
+            </p>
+          </div>
+          <div className="routing-heading-actions">
+            {status?.kind === "ok" && <span className="status-ok-pill" role="status">{status.text}</span>}
+            {status?.kind === "saving" && <span className="page-meta loading-status-text" role="status"><Spinner />{status.text}</span>}
+          </div>
+        </div>
+        {status?.kind === "error" && <div className="alert-error inline-feedback" role="alert">{status.text}</div>}
+
+        <div className="log-settings-card">
+          <div className="log-setting-row">
+            <div className="log-setting-copy">
+              <strong>Test backend</strong>
+              <p>
+                Real CLI mode spawns an ephemeral, no-plugin <code>codex exec</code> with a custom
+                endpoint config for OpenAI-compatible APIs, and <code>claude -p</code> for
+                Anthropic-compatible APIs. Use this for providers that reject direct HTTP probes.
+              </p>
+            </div>
+            <div className="segmented" role="group" aria-label="Model test backend">
+              <button
+                type="button"
+                className={!settings.useCli ? "active" : ""}
+                aria-pressed={!settings.useCli}
+                disabled={pendingKey !== undefined}
+                onClick={() => {
+                  if (!settings.useCli) return
+                  void apply("mode-direct", { ...settings, useCli: false })
+                }}
+              >
+                Direct HTTP
+              </button>
+              <button
+                type="button"
+                className={settings.useCli ? "active" : ""}
+                aria-pressed={settings.useCli}
+                disabled={pendingKey !== undefined}
+                onClick={() => {
+                  if (settings.useCli) return
+                  void apply("mode-cli", { ...settings, useCli: true })
+                }}
+              >
+                Real CLI
+              </button>
+            </div>
+          </div>
+
+          <div className="log-setting-row">
+            <div className="log-setting-copy">
+              <strong>Parallel tests</strong>
+              <p>
+                Maximum models tested simultaneously when clicking Test all. Ephemeral CLI probes
+                share per-endpoint config directories and disable retries, plugins, tools, and disk
+                persistence to run 5–10 models in parallel cleanly.
+              </p>
+              {concurrencyError && <div className="alert-error inline-feedback" role="alert">{concurrencyError}</div>}
+            </div>
+            <div className="log-setting-controls">
+              <div className="pill-row" role="group" aria-label="Parallel test presets">
+                {presets.map(count => (
+                  <button
+                    key={count}
+                    type="button"
+                    className={"pill " + (settings.concurrency === count ? "active" : "")}
+                    aria-pressed={settings.concurrency === count}
+                    disabled={pendingKey !== undefined}
+                    onClick={() => {
+                      if (settings.concurrency === count) return
+                      setConcurrencyError("")
+                      void apply(`concurrency-${count}`, { ...settings, concurrency: count })
+                    }}
+                  >
+                    {count}
+                  </button>
+                ))}
+              </div>
+              <form className="inline-number-form" onSubmit={handleApplyConcurrency}>
+                <input
+                  className="field-input"
+                  type="number"
+                  min={1}
+                  max={16}
+                  step={1}
+                  aria-label="Custom parallel test count"
+                  value={draftConcurrency}
+                  onChange={e => { setDraftConcurrency(e.target.value); setConcurrencyError("") }}
+                  style={{ width: "4.5rem" }}
+                />
+                <button
+                  type="submit"
+                  className="btn btn-sm"
+                  disabled={pendingKey !== undefined}
+                >
+                  Apply
+                </button>
+              </form>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+function EndpointModels({ id, label, disabledModels, modelTestSettings, saveAvailability }: {
   id: string
   label: string
   disabledModels: string[]
+  modelTestSettings: ModelTestSettings
   saveAvailability: (model: string, disabled: boolean) => Promise<void>
 }) {
   const slug = endpointSlug(label, id)
@@ -4273,7 +4484,8 @@ function EndpointModels({ id, label, disabledModels, saveAvailability }: {
         if (!controller.signal.aborted) setChecks(previous => new Map(previous).set(model.id, outcome))
       }
     }
-    await Promise.all(Array.from({ length: Math.min(3, queue.length) }, worker))
+    const concurrency = Math.max(1, Math.min(16, modelTestSettings.concurrency))
+    await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker))
     if (allRun.current === controller) {
       allRun.current = null
       setTestingAll(false)
@@ -4335,6 +4547,11 @@ function EndpointModels({ id, label, disabledModels, saveAvailability }: {
     <div className="endpoint-models" aria-label="Available models">
       <div className="endpoint-models-head">
         <h3>{result ? `Models (${result.models.length})` : "Models"}</h3>
+        {modelTestSettings.useCli && (
+          <span className="pill active" title="Testing uses real CLI processes (codex / claude) with custom endpoint config">
+            CLI mode · {modelTestSettings.concurrency}x
+          </span>
+        )}
         {result && result.models.length > 0 && (
           <>
             <span role="status">

@@ -61,6 +61,15 @@ test("agy helpers parse included models and distinguish starter vs paid plans", 
   expect(agyPlanBadge([
     { name: "Claude Models", description: "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5" },
   ])).toBe("Paid plan")
+  expect(agyPlanBadge([
+    { name: "Gemini Models", buckets: [{ id: "gemini-weekly", window: "weekly" }] },
+  ])).toBe("Starter")
+  expect(agyPlanBadge([
+    { name: "Gemini Models", buckets: [{ id: "gemini-weekly", window: "weekly" }, { id: "gemini-5h", window: "5h" }] },
+  ])).toBe("Paid plan")
+  expect(agyPlanBadge([
+    { name: "Models", buckets: [{ id: "3p-weekly", window: "weekly" }] },
+  ])).toBe("Paid plan")
   expect(agyPlanBadge([{ name: "Gemini Models" }])).toBeUndefined()
 })
 

@@ -604,6 +604,7 @@ mod tests {
                 catalog("codex", "ep-2".into(), vec!["gpt-6.3-astra".into(), "gpt-6.2-sol".into()]),
             ],
             log_settings: Default::default(),
+            model_test_settings: Default::default(),
             connections: vec![mk_conn("ep-1", "First API"), mk_conn("ep-2", "Pirten")],
             disabled_models: Default::default(),
             encrypted_keys: String::new(),

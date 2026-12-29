@@ -361,11 +361,16 @@ pub async fn discover_missing(s: &App, cfg: &mut Config) {
     }
 }
 
-fn api_url(endpoint: &Connection, path: &str) -> Result<String, Failure> {
+pub(crate) fn api_url(endpoint: &Connection, path: &str) -> Result<String, Failure> {
     let base = endpoint_url(&endpoint.url)?;
     let base_str = base.as_str().trim_end_matches('/');
+    let suffix = if path.is_empty() {
+        String::new()
+    } else {
+        format!("/{path}")
+    };
     Ok(format!(
-        "{}/{path}",
+        "{}{suffix}",
         if base.path().trim_end_matches('/').ends_with("/v1") {
             base_str.to_owned()
         } else {
@@ -377,11 +382,19 @@ fn api_url(endpoint: &Connection, path: &str) -> Result<String, Failure> {
 #[derive(Deserialize)]
 pub struct Probe {
     model: String,
+    #[serde(default)]
+    use_cli: Option<bool>,
 }
 
 const MAX_ERROR_BODY: usize = 8 * 1024;
 
-fn redact_secret(text: &str, secret: Option<&str>) -> String {
+pub(crate) fn is_pong(text: &str) -> bool {
+    text.trim()
+        .trim_end_matches(['.', '!'])
+        .eq_ignore_ascii_case("pong")
+}
+
+pub(crate) fn redact_secret(text: &str, secret: Option<&str>) -> String {
     match secret.filter(|s| !s.is_empty()) {
         Some(s) => text.replace(s, "[redacted]"),
         None => text.to_owned(),
@@ -405,7 +418,7 @@ fn extract_provider_error(body: &str) -> Option<String> {
     }
 }
 
-fn truncate_utf8(text: &str, max_bytes: usize) -> (&str, bool) {
+pub(crate) fn truncate_utf8(text: &str, max_bytes: usize) -> (&str, bool) {
     if text.len() <= max_bytes {
         return (text, false);
     }
@@ -417,7 +430,7 @@ fn truncate_utf8(text: &str, max_bytes: usize) -> (&str, bool) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn probe_fail(
+pub(crate) fn probe_fail(
     code: Code,
     error: String,
     url: &str,
@@ -470,6 +483,12 @@ pub async fn probe(
         return acp_client::probe(&s, &endpoint, &input.model)
             .await
             .into_response();
+    }
+    let use_cli = input
+        .use_cli
+        .unwrap_or_else(|| s.config.lock().unwrap().model_test_settings.use_cli);
+    if use_cli {
+        return model_test::probe_cli(&s, &endpoint, key.as_deref(), &input.model).await;
     }
     let anthropic = endpoint.provider == "anthropic";
     let path = if anthropic {
@@ -631,11 +650,7 @@ pub async fn probe(
             .pointer("/choices/0/message/content")
             .and_then(Value::as_str)
     };
-    if !text.is_some_and(|t| {
-        t.trim()
-            .trim_end_matches(['.', '!'])
-            .eq_ignore_ascii_case("pong")
-    }) {
+    if !text.is_some_and(is_pong) {
         let raw_text = String::from_utf8_lossy(&body);
         let (snippet, truncated) = truncate_utf8(raw_text.trim(), MAX_ERROR_BODY);
         let detail = match text.map(str::trim).filter(|t| !t.is_empty()) {

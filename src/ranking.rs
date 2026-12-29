@@ -241,6 +241,7 @@ mod tests {
             auto_rank,
             rules: vec![],
             log_settings: Default::default(),
+            model_test_settings: Default::default(),
             connections,
             disabled_models: Default::default(),
             encrypted_keys: String::new(),

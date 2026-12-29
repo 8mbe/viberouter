@@ -220,6 +220,7 @@ mod tests {
             auto_rank: true,
             rules: vec![],
             log_settings: Default::default(),
+            model_test_settings: Default::default(),
             disabled_models: Default::default(),
             encrypted_keys: String::new(),
             api_keys: Default::default(),

@@ -11,6 +11,7 @@ mod codex;
 mod credentials;
 mod history;
 mod logs;
+mod model_test;
 mod models;
 mod openai_messages;
 mod proxy;
@@ -107,6 +108,8 @@ struct Config {
     rules: Vec<routing::Rule>,
     #[serde(default)]
     log_settings: logs::Settings,
+    #[serde(default)]
+    model_test_settings: model_test::Settings,
     connections: Vec<Connection>,
     #[serde(default)]
     disabled_models: HashMap<String, std::collections::BTreeSet<String>>,
@@ -133,6 +136,7 @@ fn load() -> Config {
         auto_rank: true,
         rules: vec![],
         log_settings: Default::default(),
+        model_test_settings: Default::default(),
         disabled_models: Default::default(),
         encrypted_keys: Default::default(),
         api_keys: Default::default(),
@@ -390,6 +394,7 @@ struct Snapshot<'a> {
     auto_start_status: HashMap<String, auto_start::Status>,
     rules: &'a [routing::Rule],
     log_settings: &'a logs::Settings,
+    model_test_settings: &'a model_test::Settings,
     disabled_models: &'a HashMap<String, std::collections::BTreeSet<String>>,
     groups: Vec<accounts::Group>,
     account_groups: HashMap<String, Vec<accounts::Group>>,
@@ -514,6 +519,7 @@ async fn status(State(s): State<App>, h: HeaderMap) -> Result<Response, Failure>
         auto_start_status: s.auto_start_status.lock().unwrap().clone(),
         rules: &config.rules,
         log_settings: &config.log_settings,
+        model_test_settings: &config.model_test_settings,
         disabled_models: &config.disabled_models,
         groups: account_groups.get("agy").cloned().unwrap_or_default(),
         account_groups,
@@ -548,6 +554,7 @@ struct Edit {
     auto_start_limits: Option<HashMap<String, bool>>,
     rules: Option<Vec<routing::Rule>>,
     log_settings: Option<logs::Settings>,
+    model_test_settings: Option<model_test::Settings>,
     action: String,
     id: String,
     provider: String,
@@ -910,6 +917,15 @@ async fn edit(
         })?;
         logs::validate(&mut settings, &cfg)?;
         cfg.log_settings = settings;
+    } else if e.action == "model-test-settings" {
+        let mut settings = e.model_test_settings.ok_or_else(|| {
+            fail(
+                Code::BAD_REQUEST,
+                "Missing model test settings. Refresh the page and try again.",
+            )
+        })?;
+        model_test::validate(&mut settings)?;
+        cfg.model_test_settings = settings;
     } else if e.action == "add" {
         let p = e.provider.as_str();
         if !PROVIDERS.contains(&p) {

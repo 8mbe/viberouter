@@ -338,11 +338,15 @@ export function agyModels(description?: string | null): string[] {
   return raw.split(/,\s*/).map(s => s.trim()).filter(Boolean)
 }
 
-export function agyPlanBadge(groups: { name: string; description?: string | null }[]): string | undefined {
+export function agyPlanBadge(
+  groups: { name: string; description?: string | null; buckets?: { id?: string | null; window?: string | null }[] }[],
+): string | undefined {
   const models = groups.flatMap(g => agyModels(g.description))
+  const buckets = groups.flatMap(g => g.buckets ?? [])
   const hasClaude = groups.some(g => /claude/i.test(g.name)) || models.some(m => /claude/i.test(m))
   const hasProGemini = models.some(m => /\b(carbon|neon|pro|ultra)\b/i.test(m))
-  if (hasClaude || hasProGemini) return "Paid plan"
-  if (models.length > 0) return "Starter"
+  const hasPaidBucket = buckets.some(b => /^3p-/i.test(b.id ?? "") || b.window === "5h")
+  if (hasClaude || hasProGemini || hasPaidBucket) return "Paid plan"
+  if (models.length > 0 || buckets.some(b => b.window === "weekly")) return "Starter"
   return undefined
 }
