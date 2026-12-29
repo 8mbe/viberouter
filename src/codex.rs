@@ -1,10 +1,138 @@
 use super::*;
-use std::{process::Stdio, sync::atomic::AtomicBool, time::Duration};
+use std::{collections::HashSet, process::Stdio, sync::atomic::AtomicBool, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::Command,
     time::timeout,
 };
+
+#[derive(Clone)]
+pub struct SubscriptionAuth {
+    pub id: String,
+    pub label: String,
+    pub access_token: String,
+    pub account_id: String,
+}
+
+pub fn profile_dir(id: &str) -> Option<PathBuf> {
+    if id == "codex" {
+        env::var_os("CODEX_HOME")
+            .map(PathBuf::from)
+            .or_else(|| {
+                env::var_os("HOME")
+                    .or_else(|| env::var_os("USERPROFILE"))
+                    .map(|h| PathBuf::from(h).join(".codex"))
+            })
+    } else {
+        Some(home().join("profiles").join(id))
+    }
+}
+
+fn read_subscription_auth(c: &Connection) -> Option<SubscriptionAuth> {
+    let dir = profile_dir(&c.id)?;
+    let bytes = fs::read(dir.join("auth.json")).ok()?;
+    let auth: Value = serde_json::from_slice(&bytes).ok()?;
+    if let Some(mode) = auth.get("auth_mode").and_then(Value::as_str) {
+        if mode != "chatgpt" {
+            return None;
+        }
+    }
+    let access_token = auth
+        .pointer("/tokens/access_token")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    let account_id = auth
+        .pointer("/tokens/account_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    Some(SubscriptionAuth {
+        id: c.id.clone(),
+        label: c.label.clone(),
+        access_token,
+        account_id,
+    })
+}
+
+pub fn subscription_accounts(cfg: &Config) -> Vec<SubscriptionAuth> {
+    let mut conns: Vec<&Connection> = cfg
+        .connections
+        .iter()
+        .filter(|c| c.provider == "codex")
+        .collect();
+    conns.sort_by_key(|c| !c.active);
+    conns
+        .into_iter()
+        .filter_map(read_subscription_auth)
+        .collect()
+}
+
+pub fn filter_hidden_models(catalog: &mut Value) {
+    if let Some(models) = catalog.get_mut("models").and_then(Value::as_array_mut) {
+        models.retain(|entry| {
+            entry["slug"].as_str().is_some_and(|s| !s.is_empty())
+                && entry["visibility"].as_str() != Some("hide")
+        });
+    }
+}
+
+pub fn local_catalog(cfg: &Config) -> Option<Value> {
+    let mut base: Option<Value> = None;
+    let mut seen = HashSet::new();
+    for auth in subscription_accounts(cfg) {
+        let Some(dir) = profile_dir(&auth.id) else {
+            continue;
+        };
+        let Ok(bytes) = fs::read(dir.join("models_cache.json")) else {
+            continue;
+        };
+        let Ok(mut cache) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        if !cache.is_object() {
+            continue;
+        }
+        filter_hidden_models(&mut cache);
+        let Some(models) = cache.get("models").and_then(Value::as_array).cloned() else {
+            continue;
+        };
+        if models.is_empty() {
+            continue;
+        }
+        if let Some(existing) = base.as_mut() {
+            if let Some(list) = existing.get_mut("models").and_then(Value::as_array_mut) {
+                for entry in models {
+                    if let Some(slug) = entry["slug"].as_str() {
+                        if seen.insert(routing::normalized(slug)) {
+                            list.push(entry);
+                        }
+                    }
+                }
+            }
+        } else {
+            for entry in &models {
+                if let Some(slug) = entry["slug"].as_str() {
+                    seen.insert(routing::normalized(slug));
+                }
+            }
+            base = Some(cache);
+        }
+    }
+    base
+}
+
+pub fn matches_model(cfg: &Config, requested: &str) -> Option<String> {
+    let catalog = local_catalog(cfg)?;
+    let target = routing::normalized(requested);
+    catalog
+        .get("models")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(|entry| entry["slug"].as_str())
+        .find(|slug| routing::normalized(slug) == target)
+        .map(str::to_owned)
+}
 
 fn command(id: &str) -> std::io::Result<Command> {
     let mut cmd = Command::new("codex");
@@ -322,5 +450,80 @@ pub async fn monitor(s: App) {
             }
         }
         tokio::select! {_=tokio::time::sleep(Duration::from_secs(60))=>{},_=s.wake.notified()=>{}}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filter_hidden_models_removes_hidden_and_empty_slugs() {
+        let mut catalog = json!({
+            "models": [
+                {"slug": "gpt-6.3-astra", "visibility": "list"},
+                {"slug": "gpt-reserve", "visibility": "hide"},
+                {"slug": "gpt-6.2-sol"},
+                {"slug": "", "visibility": "list"},
+            ]
+        });
+        filter_hidden_models(&mut catalog);
+        let slugs: Vec<&str> = catalog["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["slug"].as_str().unwrap())
+            .collect();
+        assert_eq!(slugs, vec!["gpt-6.3-astra", "gpt-6.2-sol"]);
+    }
+
+    #[test]
+    fn read_subscription_auth_checks_mode_and_tokens() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth_path = dir.path().join("auth.json");
+        let conn = Connection {
+            id: "codex".into(),
+            provider: "codex".into(),
+            label: "Default".into(),
+            url: String::new(),
+            favicon: String::new(),
+            active: true,
+            favorite: false,
+            readings: vec![],
+            billing: Default::default(),
+            acp_args: vec![],
+            acp_env: Default::default(),
+        };
+
+        fs::write(
+            &auth_path,
+            json!({
+                "auth_mode": "chatgpt",
+                "tokens": {"access_token": "tok_123", "account_id": "acc_456"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let prev = env::var_os("CODEX_HOME");
+        env::set_var("CODEX_HOME", dir.path());
+        let parsed = read_subscription_auth(&conn).expect("expected chatgpt auth");
+        assert_eq!(parsed.access_token, "tok_123");
+        assert_eq!(parsed.account_id, "acc_456");
+
+        fs::write(
+            &auth_path,
+            json!({
+                "auth_mode": "api_key",
+                "OPENAI_API_KEY": "sk-test"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(read_subscription_auth(&conn).is_none());
+        if let Some(val) = prev {
+            env::set_var("CODEX_HOME", val);
+        } else {
+            env::remove_var("CODEX_HOME");
+        }
     }
 }
