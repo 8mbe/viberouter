@@ -167,6 +167,7 @@ export function LogsView({
                 <TableRow className="hover:bg-transparent">
                   <TableHead className="pl-5">Time</TableHead>
                   <TableHead>Provider</TableHead>
+                  <TableHead>Model</TableHead>
                   <TableHead>Path</TableHead>
                   <TableHead className="text-right">Status</TableHead>
                   <TableHead className="pr-5 text-right">Latency</TableHead>
@@ -180,6 +181,9 @@ export function LogsView({
                     </TableCell>
                     <TableCell className="font-medium text-foreground">
                       {log.label || names[log.provider]}
+                    </TableCell>
+                    <TableCell className="max-w-xs truncate font-mono text-xs text-muted-foreground">
+                      {log.model || "—"}
                     </TableCell>
                     <TableCell className="max-w-xs truncate font-mono text-xs text-muted-foreground">
                       {log.path}

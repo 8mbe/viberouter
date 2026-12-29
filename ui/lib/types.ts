@@ -194,6 +194,7 @@ export type LogEntry = {
   time: number
   provider: Provider
   label?: string
+  model?: string
   status: number
   path: string
   ms: number

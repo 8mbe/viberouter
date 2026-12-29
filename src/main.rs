@@ -368,6 +368,8 @@ struct Log {
     time: u64,
     provider: &'static str,
     label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
     path: String,
     status: u16,
     ms: f64,
@@ -1530,6 +1532,7 @@ async fn relay_models(State(s): State<App>, req: Request) -> Result<Response, Fa
             status: Code::OK.as_u16(),
         },
         "API catalog".into(),
+        None,
         start,
     );
     if anthropic_client {
@@ -1586,6 +1589,7 @@ async fn codex_catalog(
                 .as_u16(),
         },
         "ChatGPT subscription".into(),
+        None,
         start,
     );
     response.map_err(|err| classify_reqwest_error(&err, "loading the Codex subscription catalog"))
@@ -2300,6 +2304,10 @@ async fn forward(
     } else {
         logs::Kind::Request
     };
+    let log_model = routed
+        .map(|(_, upstream_model, _)| upstream_model)
+        .filter(|m| !m.is_empty())
+        .map(str::to_owned);
     record_log(
         s,
         logs::LogMeta {
@@ -2312,6 +2320,7 @@ async fn forward(
             status: code.as_u16(),
         },
         label.to_owned(),
+        log_model,
         start,
     );
     if let Some(id) = endpoint_id {
@@ -2456,7 +2465,13 @@ async fn send_upstream(
 fn path_for_log(route: &str) -> &str {
     route.split('?').next().unwrap()
 }
-fn record_log(s: &App, meta: logs::LogMeta<'_>, label: String, start: std::time::Instant) {
+fn record_log(
+    s: &App,
+    meta: logs::LogMeta<'_>,
+    label: String,
+    model: Option<String>,
+    start: std::time::Instant,
+) {
     let max_entries = {
         let cfg = s.config.lock().unwrap();
         if !cfg.log_settings.should_log(&meta) {
@@ -2471,6 +2486,7 @@ fn record_log(s: &App, meta: logs::LogMeta<'_>, label: String, start: std::time:
             time: now(),
             provider: meta.provider,
             label,
+            model,
             path: meta.path.to_owned(),
             status: meta.status,
             ms: start.elapsed().as_micros() as f64 / 1000.,

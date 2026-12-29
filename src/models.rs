@@ -76,6 +76,7 @@ async fn fetch(
             status: status.as_u16(),
         },
         log_label,
+        None,
         start,
     );
     result

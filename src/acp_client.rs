@@ -721,6 +721,7 @@ pub async fn list_models(s: &App, endpoint: &Connection) -> Result<Json<Value>, 
                 status,
             },
             endpoint.label.clone(),
+            None,
             start,
         );
     };
@@ -1175,6 +1176,7 @@ pub async fn relay(
     let dialect = Dialect::from_path(path);
     let stream = input["stream"].as_bool().unwrap_or(false);
     let requested_model = input["model"].as_str().unwrap_or(upstream_model).to_owned();
+    let log_model = (!upstream_model.is_empty()).then(|| upstream_model.to_owned());
     let log_path = path_for_log(path).to_owned();
     let prompt = extract_prompt(dialect, input)?;
 
@@ -1194,6 +1196,7 @@ pub async fn relay(
                     status: Code::BAD_GATEWAY.as_u16(),
                 },
                 endpoint.label.clone(),
+                log_model,
                 start,
             );
             return Err(fail(Code::BAD_GATEWAY, msg));
@@ -1217,6 +1220,7 @@ pub async fn relay(
                     status: Code::BAD_GATEWAY.as_u16(),
                 },
                 endpoint.label.clone(),
+                log_model,
                 start,
             );
             return Err(fail(Code::BAD_GATEWAY, msg));
@@ -1253,6 +1257,7 @@ pub async fn relay(
                     status: Code::BAD_GATEWAY.as_u16(),
                 },
                 endpoint.label.clone(),
+                log_model,
                 start,
             );
             return Err(fail(Code::BAD_GATEWAY, msg));
@@ -1275,6 +1280,7 @@ pub async fn relay(
                 status: Code::BAD_GATEWAY.as_u16(),
             },
             endpoint.label.clone(),
+            log_model,
             start,
         );
         return Err(fail(Code::BAD_GATEWAY, msg));
@@ -1321,6 +1327,7 @@ pub async fn relay(
                         status: Code::BAD_GATEWAY.as_u16(),
                     },
                     endpoint.label.clone(),
+                    log_model,
                     start,
                 );
                 return Err(fail(Code::BAD_GATEWAY, msg));
@@ -1342,6 +1349,7 @@ pub async fn relay(
                 status: Code::OK.as_u16(),
             },
             endpoint.label.clone(),
+            log_model,
             start,
         );
         return Ok(Json(non_stream_response(
@@ -1611,6 +1619,7 @@ pub async fn relay(
                         status: Code::OK.as_u16(),
                     },
                     endpoint_label,
+                    log_model,
                     start,
                 );
             }
@@ -1657,6 +1666,7 @@ pub async fn relay(
                         status: Code::BAD_GATEWAY.as_u16(),
                     },
                     endpoint_label,
+                    log_model,
                     start,
                 );
             }
