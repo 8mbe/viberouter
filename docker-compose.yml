@@ -1,0 +1,19 @@
+services:
+  viberouter:
+    build: .
+    container_name: viberouter
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${VIBEROUTER_PORT:-8317}:8317"
+    environment:
+      VIBEROUTER_HOME: /data
+      VIBEROUTER_HOST: 0.0.0.0
+      VIBEROUTER_PORT: "8317"
+      # Optional:
+      # VIBEROUTER_TOKEN: "change-me"
+      # VIBEROUTER_PRICES_URL: ""
+    volumes:
+      - viberouter-data:/data
+
+volumes:
+  viberouter-data:

@@ -1,0 +1,42 @@
+FROM oven/bun:1-alpine AS ui-builder
+WORKDIR /app
+
+COPY package.json bun.lock ./
+RUN bun install --frozen-lockfile
+
+COPY components.json tsconfig.json index.html ./
+COPY ui ./ui
+RUN bun run build
+
+FROM rust:1-alpine AS rust-builder
+WORKDIR /app
+
+RUN apk add --no-cache musl-dev build-base
+
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+COPY index.html ./
+COPY --from=ui-builder /app/dist ./dist
+
+RUN cargo build --release --locked
+
+FROM alpine:3.21 AS runtime
+
+RUN apk add --no-cache ca-certificates libgcc sqlite \
+    && adduser -D -h /home/viberouter -s /sbin/nologin -u 1000 viberouter \
+    && mkdir -p /data \
+    && chown viberouter:viberouter /data
+
+COPY --from=rust-builder /app/target/release/viberouter /usr/local/bin/viberouter
+
+USER viberouter
+WORKDIR /data
+
+ENV VIBEROUTER_HOME=/data \
+    VIBEROUTER_HOST=0.0.0.0 \
+    VIBEROUTER_PORT=8317
+
+VOLUME ["/data"]
+EXPOSE 8317
+
+CMD ["viberouter"]

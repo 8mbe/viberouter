@@ -2646,8 +2646,9 @@ async fn serve() {
         .unwrap_or("8317".into())
         .parse::<u16>()
         .unwrap();
+    let host = env::var("VIBEROUTER_HOST").unwrap_or_else(|_| "127.0.0.1".into());
     // Bind first so that a duplicate instance exits before it touches saved data.
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+    let listener = tokio::net::TcpListener::bind((host.as_str(), port))
         .await
         .unwrap();
     let mut config = load();
