@@ -162,3 +162,494 @@
 .dark .mono-brand {
   filter: invert(1);
 }
+
+/* Horizontal top navigation bar */
+.vr-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  width: 100%;
+  background: color-mix(in oklch, var(--sidebar) 88%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+}
+
+.vr-topbar-inner {
+  max-width: 1120px;
+  width: 100%;
+  height: 58px;
+  margin: 0 auto;
+  padding: 0 28px;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 16px;
+}
+
+.vr-brand-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  flex-shrink: 0;
+  padding: 4px 6px 4px 0;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: opacity 120ms ease;
+}
+
+.vr-brand-btn:hover {
+  opacity: 0.85;
+}
+
+.vr-topbar-track {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: color-mix(in oklch, var(--muted) 88%, var(--sidebar));
+  border: 1px solid var(--border);
+  justify-self: center;
+}
+
+.dark .vr-topbar-track {
+  background: color-mix(in oklch, var(--background) 85%, var(--sidebar));
+}
+
+.vr-topbar-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease,
+    box-shadow 120ms ease,
+    transform 80ms ease;
+}
+
+.vr-topbar-pill:hover:not(:disabled):not(.active) {
+  color: var(--foreground);
+  background: color-mix(in oklch, var(--card) 58%, transparent);
+}
+
+.vr-topbar-pill:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.vr-topbar-pill.active {
+  background: var(--card);
+  border-color: var(--border);
+  color: var(--foreground);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+}
+
+.dark .vr-topbar-pill.active {
+  background: var(--secondary);
+  border-color: color-mix(in oklch, var(--foreground) 14%, transparent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+}
+
+.vr-topbar-pill-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+
+.vr-topbar-pill.active .vr-topbar-pill-icon {
+  opacity: 1;
+  color: var(--success);
+}
+
+.vr-topbar-count {
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.35;
+  color: var(--muted-foreground);
+  background: color-mix(in oklch, var(--background) 75%, var(--muted));
+  padding: 0 5.5px;
+  border-radius: 999px;
+}
+
+.vr-topbar-pill.active .vr-topbar-count {
+  color: var(--success);
+  background: color-mix(in oklch, var(--success) 14%, transparent);
+}
+
+.vr-topbar-end {
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.vr-account-dock {
+  display: inline-flex;
+  align-items: stretch;
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  overflow: hidden;
+}
+
+.vr-account-dock-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 9px;
+  color: var(--muted-foreground);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.vr-account-dock-btn + .vr-account-dock-btn {
+  border-left: 1px solid var(--border);
+}
+
+.vr-account-dock-btn:hover:not(:disabled) {
+  background: var(--muted);
+  color: var(--foreground);
+}
+
+.vr-account-dock-btn:focus-visible {
+  z-index: 2;
+  outline: 2px solid var(--success);
+  outline-offset: -2px;
+}
+
+.vr-account-dock-btn.active {
+  background: color-mix(in oklch, var(--success) 13%, var(--card));
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.vr-account-dock-name {
+  font-size: 12.5px;
+  letter-spacing: -0.01em;
+}
+
+.vr-account-dock-count {
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--muted-foreground);
+}
+
+.vr-account-dock-btn.active .vr-account-dock-count {
+  color: var(--success);
+}
+
+.vr-icon-btn {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--muted-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  transition:
+    background 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease,
+    transform 80ms ease;
+}
+
+.dark .vr-icon-btn {
+  color: var(--foreground);
+}
+
+.vr-icon-btn:hover:not(:disabled) {
+  background: var(--muted);
+  color: var(--foreground);
+}
+
+.vr-icon-btn:active:not(:disabled) {
+  transform: translateY(1px) scale(0.96);
+}
+
+.vr-menu-btn {
+  display: none;
+  color: var(--foreground);
+}
+
+.vr-mobile-subnav {
+  display: none;
+}
+
+/* Mobile slide-over drawer */
+.vr-drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.42);
+  z-index: 32;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 200ms ease,
+    visibility 0s linear 200ms;
+}
+
+.vr-drawer-backdrop.open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    opacity 200ms ease,
+    visibility 0s linear 0s;
+}
+
+.vr-mobile-drawer {
+  display: none;
+  visibility: hidden;
+  pointer-events: none;
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(280px, 84vw);
+  background: var(--sidebar);
+  border-left: 1px solid var(--border);
+  z-index: 35;
+  flex-direction: column;
+  overflow-y: auto;
+  user-select: none;
+  transform: translateX(100%);
+  transition:
+    transform 200ms ease,
+    box-shadow 200ms ease,
+    visibility 0s linear 200ms;
+}
+
+.vr-mobile-drawer.open {
+  visibility: visible;
+  pointer-events: auto;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+  transform: translateX(0);
+  transition:
+    transform 200ms ease,
+    box-shadow 200ms ease,
+    visibility 0s linear 0s;
+}
+
+.vr-mobile-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 52px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.vr-mobile-drawer-body {
+  padding: 8px 12px 18px;
+}
+
+.vr-nav-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted-foreground);
+  padding: 10px 10px 6px;
+}
+
+.vr-nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.vr-drawer-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  color: var(--muted-foreground);
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease,
+    transform 80ms ease;
+}
+
+.vr-drawer-item:hover:not(:disabled) {
+  background: var(--muted);
+  color: var(--foreground);
+}
+
+.vr-drawer-item.active {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
+}
+
+.vr-drawer-item.active svg {
+  color: var(--success);
+}
+
+.vr-drawer-count {
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  background: var(--muted);
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.vr-drawer-item.active .vr-drawer-count {
+  color: var(--success);
+  background: color-mix(in oklch, var(--success) 14%, transparent);
+}
+
+@media (max-width: 1120px) {
+  .vr-account-dock-name {
+    display: none;
+  }
+}
+
+@media (max-width: 1024px) {
+  .vr-topbar-inner {
+    padding: 0 16px;
+    gap: 12px;
+  }
+  .vr-topbar-pill {
+    padding: 0 9px;
+    gap: 5px;
+  }
+}
+
+@media (max-width: 920px) {
+  .vr-topbar-inner {
+    display: flex;
+    justify-content: space-between;
+  }
+  .vr-topbar-pill-icon {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .vr-topbar-inner {
+    height: 52px;
+    padding: 0 16px;
+  }
+  .vr-topbar-track,
+  .vr-account-dock {
+    display: none;
+  }
+  .vr-icon-btn {
+    width: 40px;
+    height: 40px;
+  }
+  .vr-menu-btn {
+    display: inline-flex;
+  }
+  .vr-mobile-drawer {
+    display: flex;
+  }
+  .vr-mobile-subnav {
+    display: flex;
+    align-items: stretch;
+    gap: 4px;
+    height: 42px;
+    padding: 0 12px;
+    scroll-padding-inline: 12px;
+    border-top: 1px solid color-mix(in oklch, var(--border) 70%, transparent);
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .vr-mobile-subnav::-webkit-scrollbar {
+    display: none;
+  }
+  .vr-mobile-subnav.fade-right {
+    mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent 100%);
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent 100%);
+  }
+  .vr-mobile-subnav.fade-left {
+    mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent 100%);
+    -webkit-mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent 100%);
+  }
+  .vr-mobile-subnav.fade-left.fade-right {
+    mask-image: linear-gradient(to right, transparent 0%, #000 24px, #000 calc(100% - 28px), transparent 100%);
+    -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 24px, #000 calc(100% - 28px), transparent 100%);
+  }
+  .vr-mobile-subnav-item {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 9px;
+    color: var(--muted-foreground);
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+    flex-shrink: 0;
+    cursor: pointer;
+  }
+  .vr-mobile-subnav-item:focus-visible {
+    outline: 2px solid var(--success);
+    outline-offset: -3px;
+    border-radius: 6px;
+  }
+  .vr-mobile-subnav-item svg {
+    opacity: 0.78;
+  }
+  .vr-mobile-subnav-item.active {
+    color: var(--foreground);
+    font-weight: 600;
+  }
+  .vr-mobile-subnav-item.active svg {
+    opacity: 1;
+    color: var(--success);
+  }
+  .vr-mobile-subnav-item.active .vr-topbar-count {
+    color: var(--success);
+    background: color-mix(in oklch, var(--success) 14%, transparent);
+  }
+  .vr-mobile-subnav-item.active::after {
+    content: "";
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    bottom: 0;
+    height: 2px;
+    border-radius: 2px 2px 0 0;
+    background: var(--success);
+  }
+}

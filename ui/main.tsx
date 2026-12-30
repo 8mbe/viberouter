@@ -5,11 +5,13 @@ import {
   Cable,
   Gauge,
   Logs,
+  Menu,
   Moon,
   Plus,
   Server,
   Settings,
   Sun,
+  X,
 } from "lucide-react"
 import { toast } from "sonner"
 import { hasQuota } from "@/quota"
@@ -67,37 +69,25 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
-import { Separator } from "@/components/ui/separator"
-import {
-  Sidebar,
-  SidebarContent,
-  SidebarFooter,
-  SidebarGroup,
-  SidebarGroupContent,
-  SidebarGroupLabel,
-  SidebarHeader,
-  SidebarInset,
-  SidebarMenu,
-  SidebarMenuBadge,
-  SidebarMenuButton,
-  SidebarMenuItem,
-  SidebarProvider,
-  SidebarRail,
-  SidebarTrigger,
-} from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Toaster } from "@/components/ui/sonner"
 import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { TooltipProvider } from "@/components/ui/tooltip"
 
-const navItems: { key: MainPage; icon: React.ComponentType }[] = [
+const navItems: { key: MainPage; icon: React.ComponentType<{ className?: string }> }[] = [
   { key: "Quotas", icon: Gauge },
   { key: "Providers", icon: Server },
   { key: "APIs", icon: Cable },
   { key: "Logs", icon: Logs },
   { key: "Settings", icon: Settings },
 ]
+
+const shortProviderNames: Record<string, string> = {
+  claude: "Claude",
+  codex: "Codex",
+  agy: "Antigravity",
+}
 
 function App() {
   const [page, setPage] = useState<Page>(() => {
@@ -110,6 +100,8 @@ function App() {
     if (saved === "dark" || saved === "light") return saved
     return document.documentElement.dataset.theme === "dark" ? "dark" : "light"
   })
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [subnavFade, setSubnavFade] = useState({ left: false, right: false })
   const [data, setData] = useState<Snapshot>()
   const [initialError, setInitialError] = useState("")
   const [pollError, setPollError] = useState("")
@@ -135,6 +127,7 @@ function App() {
   const stateTag = useRef("")
   const noticeTimers = useRef<Record<string, number>>({})
   const hasDataRef = useRef(false)
+  const mobileSubnavRef = useRef<HTMLElement>(null)
   hasDataRef.current = !!data
 
   function setScopedPending(key: string, label?: string) {
@@ -592,12 +585,34 @@ function App() {
           setDialogError("")
           modal(undefined)
         }
+        setMobileMenuOpen(false)
         if (setup && !pending["setup:" + setup]) setSetup(undefined)
       }
     }
     window.addEventListener("keydown", esc)
     return () => window.removeEventListener("keydown", esc)
   }, [dialog, setup, pending])
+
+  useEffect(() => {
+    const el = mobileSubnavRef.current
+    if (!el) return
+    const updateFade = () => {
+      const max = el.scrollWidth - el.clientWidth
+      setSubnavFade({
+        left: el.scrollLeft > 4,
+        right: max - el.scrollLeft > 4,
+      })
+    }
+    const active = el.querySelector<HTMLElement>(".mobile-subnav-item.active")
+    if (active) active.scrollIntoView({ inline: "nearest", block: "nearest" })
+    updateFade()
+    el.addEventListener("scroll", updateFade, { passive: true })
+    window.addEventListener("resize", updateFade)
+    return () => {
+      el.removeEventListener("scroll", updateFade)
+      window.removeEventListener("resize", updateFade)
+    }
+  }, [page, data])
 
   useEffect(() => {
     return () => {
@@ -616,6 +631,7 @@ function App() {
         setCategory(route.category)
       }
       filterBy("all")
+      setMobileMenuOpen(false)
       setRowErrors({})
       setRowNotices({})
       document.documentElement.scrollTop = 0
@@ -642,6 +658,7 @@ function App() {
       setCategory(routeCategory)
     }
     filterBy("all")
+    setMobileMenuOpen(false)
     setRowErrors({})
     setRowNotices({})
     document.documentElement.scrollTop = 0
@@ -773,119 +790,231 @@ function App() {
           ? `${endpoints.length} saved`
           : `${profileCount} ${profileCount === 1 ? "profile" : "profiles"}`
 
+  const navCount = (key: MainPage) =>
+    key === "Logs"
+      ? (data?.logs.length ?? "—")
+      : key === "Providers"
+        ? cliProviders.length
+        : key === "APIs"
+          ? endpoints.length
+          : key === "Quotas"
+            ? quotaProfiles.length
+            : undefined
+
+  const brandMark = (
+    <span className="flex items-center gap-2.5 min-w-0">
+      <span
+        className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-primary text-xs font-bold text-primary-foreground"
+        aria-hidden="true"
+      >
+        V
+      </span>
+      <span className="truncate font-heading text-[15px] font-semibold tracking-tight text-foreground">
+        VibeRouter
+      </span>
+    </span>
+  )
+
   return (
     <>
-      <SidebarProvider>
-        <Sidebar collapsible="icon" variant="inset">
-          <SidebarHeader>
-            <SidebarMenu>
-              <SidebarMenuItem>
-                <div className="flex h-9 items-center gap-2.5 px-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
-                  <div
-                    className="flex size-7 shrink-0 items-center justify-center rounded-xl bg-primary text-xs font-bold text-primary-foreground"
-                    aria-hidden="true"
-                  >
-                    V
-                  </div>
-                  <span className="truncate font-heading text-sm font-semibold tracking-tight group-data-[collapsible=icon]:hidden">
-                    VibeRouter
-                  </span>
-                </div>
-              </SidebarMenuItem>
-            </SidebarMenu>
-          </SidebarHeader>
+      <div
+        className={"vr-drawer-backdrop" + (mobileMenuOpen ? " open" : "")}
+        aria-hidden="true"
+        onClick={() => setMobileMenuOpen(false)}
+      />
+      <aside
+        id="mobile-nav-drawer"
+        role="dialog"
+        aria-modal="true"
+        className={"vr-mobile-drawer" + (mobileMenuOpen ? " open" : "")}
+        aria-label="Navigation menu"
+        aria-hidden={!mobileMenuOpen || undefined}
+      >
+        <div className="vr-mobile-drawer-head">
+          {brandMark}
+          <button
+            type="button"
+            className="vr-icon-btn"
+            aria-label="Close navigation menu"
+            tabIndex={mobileMenuOpen ? 0 : -1}
+            onClick={() => setMobileMenuOpen(false)}
+          >
+            <X className="size-4" aria-hidden="true" />
+          </button>
+        </div>
+        <div className="vr-mobile-drawer-body">
+          <div className="vr-nav-section-title">Workspace</div>
+          <nav className="vr-nav-list" aria-label="Mobile primary navigation">
+            {navItems.map(({ key, icon: Icon }) => {
+              const active = page === key
+              const count = navCount(key)
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  aria-current={active ? "page" : undefined}
+                  tabIndex={mobileMenuOpen ? 0 : -1}
+                  onClick={() => go(key)}
+                  className={"vr-drawer-item" + (active ? " active" : "")}
+                >
+                  <Icon className="size-4 shrink-0" />
+                  <span className="flex-1 truncate text-left">{key}</span>
+                  {count !== undefined && <span className="vr-drawer-count">{count}</span>}
+                </button>
+              )
+            })}
+          </nav>
 
-          <SidebarContent>
-            <SidebarGroup>
-              <SidebarGroupLabel>Workspace</SidebarGroupLabel>
-              <SidebarGroupContent>
-                <SidebarMenu>
-                  {navItems.map(({ key, icon: Icon }) => {
-                    const count =
-                      key === "Logs"
-                        ? data?.logs.length ?? "—"
-                        : key === "Providers"
-                          ? cliProviders.length
-                          : key === "APIs"
-                            ? endpoints.length
-                            : key === "Quotas"
-                              ? quotaProfiles.length
-                              : undefined
+          {sidebarAccounts.length > 0 && (
+            <>
+              <div className="vr-nav-section-title mt-3">Accounts</div>
+              <nav className="vr-nav-list" aria-label="Mobile provider accounts">
+                {sidebarAccounts.map(({ provider, count }) => {
+                  const active = detail === provider
+                  return (
+                    <button
+                      key={provider}
+                      type="button"
+                      aria-current={active ? "page" : undefined}
+                      tabIndex={mobileMenuOpen ? 0 : -1}
+                      onClick={() => go(provider)}
+                      className={"vr-drawer-item" + (active ? " active" : "")}
+                    >
+                      <ProviderIcon p={provider} className="size-4 shrink-0" />
+                      <span className="flex-1 truncate text-left">{names[provider]}</span>
+                      <span className="vr-drawer-count">{count}</span>
+                    </button>
+                  )
+                })}
+              </nav>
+            </>
+          )}
+        </div>
+      </aside>
+
+      <div className="flex min-h-screen flex-col bg-background">
+        <header className="vr-topbar">
+          <div className="vr-topbar-inner">
+            <button
+              type="button"
+              className="vr-brand-btn"
+              onClick={() => go("Quotas")}
+              aria-label="VibeRouter home"
+            >
+              {brandMark}
+            </button>
+
+            <nav className="vr-topbar-track" aria-label="Primary navigation">
+              {navItems.map(({ key, icon: Icon }) => {
+                const active = page === key
+                const count = navCount(key)
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => go(key)}
+                    className={"vr-topbar-pill" + (active ? " active" : "")}
+                  >
+                    <Icon className="vr-topbar-pill-icon" />
+                    <span>{key}</span>
+                    {count !== undefined && <span className="vr-topbar-count">{count}</span>}
+                  </button>
+                )
+              })}
+            </nav>
+
+            <div className="vr-topbar-end">
+              {sidebarAccounts.length > 0 && (
+                <nav className="vr-account-dock" aria-label="Provider accounts">
+                  {sidebarAccounts.map(({ provider, count }) => {
+                    const active = detail === provider
                     return (
-                      <SidebarMenuItem key={key}>
-                        <SidebarMenuButton
-                          isActive={page === key}
-                          tooltip={key}
-                          onClick={() => go(key)}
-                        >
-                          <Icon />
-                          <span>{key}</span>
-                        </SidebarMenuButton>
-                        {count !== undefined && (
-                          <SidebarMenuBadge className="text-muted-foreground">
-                            {count}
-                          </SidebarMenuBadge>
+                      <button
+                        key={provider}
+                        type="button"
+                        title={`${names[provider]} (${count})`}
+                        aria-label={`${names[provider]} (${count})`}
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => go(provider)}
+                        className={"vr-account-dock-btn" + (active ? " active" : "")}
+                      >
+                        <ProviderIcon p={provider} className="size-[15px] shrink-0" />
+                        {active && (
+                          <span className="vr-account-dock-name">
+                            {shortProviderNames[provider] ?? names[provider]}
+                          </span>
                         )}
-                      </SidebarMenuItem>
+                        <span className="vr-account-dock-count">{count}</span>
+                      </button>
                     )
                   })}
-                </SidebarMenu>
-              </SidebarGroupContent>
-            </SidebarGroup>
+                </nav>
+              )}
 
-            {sidebarAccounts.length > 0 && (
-              <SidebarGroup>
-                <SidebarGroupLabel>Accounts</SidebarGroupLabel>
-                <SidebarGroupContent>
-                  <SidebarMenu>
-                    {sidebarAccounts.map(({ provider, count }) => (
-                      <SidebarMenuItem key={provider}>
-                        <SidebarMenuButton
-                          isActive={detail === provider}
-                          tooltip={names[provider]}
-                          onClick={() => go(provider)}
-                        >
-                          <ProviderIcon p={provider} className="size-4" />
-                          <span>{names[provider]}</span>
-                        </SidebarMenuButton>
-                        <SidebarMenuBadge className="text-muted-foreground">
-                          {count}
-                        </SidebarMenuBadge>
-                      </SidebarMenuItem>
-                    ))}
-                  </SidebarMenu>
-                </SidebarGroupContent>
-              </SidebarGroup>
-            )}
-          </SidebarContent>
+              <button
+                type="button"
+                className="vr-icon-btn"
+                aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
+                title={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
+                onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+              >
+                {theme === "dark" ? (
+                  <Sun className="size-[15px]" aria-hidden="true" />
+                ) : (
+                  <Moon className="size-[15px]" aria-hidden="true" />
+                )}
+              </button>
 
-          <SidebarFooter>
-            <SidebarMenu>
-              <SidebarMenuItem>
-                <SidebarMenuButton
-                  tooltip={theme === "dark" ? "Light theme" : "Dark theme"}
-                  aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
-                  onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+              <button
+                type="button"
+                className="vr-icon-btn vr-menu-btn"
+                aria-label="Open navigation menu"
+                aria-expanded={mobileMenuOpen}
+                aria-controls="mobile-nav-drawer"
+                onClick={() => setMobileMenuOpen(true)}
+              >
+                <Menu className="size-[18px]" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+
+          <nav
+            ref={mobileSubnavRef}
+            className={
+              "vr-mobile-subnav"
+              + (subnavFade.left ? " fade-left" : "")
+              + (subnavFade.right ? " fade-right" : "")
+            }
+            aria-label="Mobile primary sections"
+          >
+            {navItems.map(({ key, icon: Icon }) => {
+              const active = page === key
+              const count = navCount(key)
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  aria-current={active ? "page" : undefined}
+                  onClick={() => go(key)}
+                  className={"mobile-subnav-item vr-mobile-subnav-item" + (active ? " active" : "")}
                 >
-                  {theme === "dark" ? <Sun /> : <Moon />}
-                  <span>{theme === "dark" ? "Light theme" : "Dark theme"}</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            </SidebarMenu>
-          </SidebarFooter>
+                  <Icon className="size-3.5 shrink-0" />
+                  <span>{key}</span>
+                  {count !== undefined && <span className="vr-topbar-count">{count}</span>}
+                </button>
+              )
+            })}
+          </nav>
+        </header>
 
-          <SidebarRail />
-        </Sidebar>
-
-        <SidebarInset className="overflow-x-clip">
-          <header className="sticky top-0 z-10 flex h-14 shrink-0 items-center justify-between gap-3 border-b bg-background/80 px-4 backdrop-blur-md lg:px-6">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <SidebarTrigger />
-              <Separator orientation="vertical" className="h-4" />
-              <h1 className="truncate font-heading text-base font-semibold tracking-tight">
+        <main className="mx-auto flex w-full max-w-[1120px] flex-1 flex-col gap-5 px-4 py-5 lg:px-7 lg:py-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex min-w-0 flex-wrap items-baseline gap-2.5">
+              <h1 className="truncate font-heading text-2xl font-semibold tracking-tight text-foreground">
                 {headerTitle}
               </h1>
-              <span className="hidden text-xs text-muted-foreground sm:inline">{headerMeta}</span>
+              <span className="text-sm text-muted-foreground tabular-nums">{headerMeta}</span>
               {pageNotice && (
                 <Badge variant="success" role="status">
                   {pageNotice}
@@ -935,9 +1064,7 @@ function App() {
                 </Button>
               )
             )}
-          </header>
-
-          <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-5 p-4 lg:p-6">
+          </div>
             {pollError && data && (
               <Alert variant="destructive">
                 <AlertCircle />
@@ -1246,9 +1373,8 @@ function App() {
                 onGo={go}
               />
             )}
-          </div>
-        </SidebarInset>
-      </SidebarProvider>
+        </main>
+      </div>
 
       {setup && data && (
         <ClientSetup
