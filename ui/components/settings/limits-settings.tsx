@@ -161,7 +161,7 @@ export function LimitsSettings({
   }
 
   return (
-    <div className="flex flex-col gap-6">
+    <section className="flex flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="flex flex-col gap-1">
           <h2 className="text-lg font-semibold tracking-tight">Auto-start 5-hour limits</h2>
@@ -173,6 +173,7 @@ export function LimitsSettings({
           <Button
             type="button"
             variant="outline"
+            size="sm"
             disabled={!!pendingId}
             aria-busy={pendingId === "all" || undefined}
             title={pendingId ? "Saving auto-start limits" : undefined}
@@ -274,6 +275,6 @@ export function LimitsSettings({
       <p className="text-xs text-muted-foreground">
         Pings use each account’s subscription directly (bypassing API routing) and skip signed-out or weekly-limited accounts.
       </p>
-    </div>
+    </section>
   )
 }

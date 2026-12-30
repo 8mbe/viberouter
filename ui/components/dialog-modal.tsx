@@ -99,10 +99,10 @@ export function DialogModal({
   const [label, setLabel] = useState(current?.label ?? "")
   const [url, setUrl] = useState(current?.url ?? "")
   const [argsStr, setArgsStr] = useState((current?.acp_args ?? []).join("\n"))
-  const [envStr, setEnvStr] = useState(
-    Object.entries(current?.acp_env ?? {})
-      .map(([k, v]) => `${k}=${v}`)
-      .join("\n"),
+  const [envStr, setEnvStr] = useState((current?.acpEnvNames ?? []).join("\n"))
+  const acpArgs = argsStr.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+  const commandChanged = !!current && (
+    url.trim() !== current.url || JSON.stringify(acpArgs) !== JSON.stringify(current.acp_args ?? [])
   )
   const [balance, setBalance] = useState(() => {
     const value = current && remaining(current.billing)
@@ -132,7 +132,7 @@ export function DialogModal({
     isAcp && (dialog.action === "add" || dialog.action === "update") ? validateCommand(url) : ""
   const envCheck =
     isAcp && (dialog.action === "add" || dialog.action === "update")
-      ? parseAcpEnv(envStr)
+      ? parseAcpEnv(envStr, current?.acpEnvNames, commandChanged)
       : { env: {}, error: "" }
   const urlCheck =
     !isOfficial && !isAcp && (dialog.action === "add" || dialog.action === "update")
@@ -168,7 +168,7 @@ export function DialogModal({
     if (nameError) formMissingHint = "Enter a name to continue."
     else if (balanceError) formMissingHint = balanceError
     else if (isAcp && commandError) formMissingHint = "Enter a valid command to continue."
-    else if (isAcp && envCheck.error) formMissingHint = "Fix the environment variables."
+    else if (isAcp && envCheck.error) formMissingHint = envCheck.error
     else if (!isAcp && urlCheck.error) formMissingHint = "Enter a valid base URL to continue."
     else if (faviconError) formMissingHint = "Fix the favicon URL under Advanced."
   }
@@ -204,10 +204,7 @@ export function DialogModal({
       ...(isAcp
         ? {
             url: url.trim(),
-            acp_args: argsStr
-              .split(/\r?\n/)
-              .map((s) => s.trim())
-              .filter(Boolean),
+            acp_args: acpArgs,
             acp_env: envCheck.env,
             favicon: favicon.trim(),
             proxy: proxy === "custom" ? undefined : proxy,
@@ -563,7 +560,7 @@ export function DialogModal({
                       type="text"
                       name="url"
                       value={url}
-                      placeholder="/home/admin/.local/bin/mirasim-acp"
+                      placeholder="/usr/local/bin/my-acp-agent"
                       aria-invalid={urlInvalid || undefined}
                       aria-describedby={urlInvalid ? "dialog-url-err" : "dialog-url-hint"}
                       onChange={(e) => setUrl(e.target.value)}
@@ -587,7 +584,7 @@ export function DialogModal({
                       placeholder="One argument per line"
                       onChange={(e) => setArgsStr(e.target.value)}
                     />
-                    <FieldDescription>One argument per line.</FieldDescription>
+                    <FieldDescription>Use one argument per line. Put secrets in environment variables.</FieldDescription>
                   </Field>
 
                   <Field data-invalid={envInvalid || undefined}>
@@ -597,6 +594,9 @@ export function DialogModal({
                       rows={2}
                       value={envStr}
                       placeholder="KEY=VALUE"
+                      autoComplete="off"
+                      spellCheck={false}
+                      autoCapitalize="none"
                       aria-invalid={envInvalid || undefined}
                       aria-describedby={envInvalid ? "dialog-acp-env-err" : "dialog-acp-env-hint"}
                       onChange={(e) => setEnvStr(e.target.value)}
@@ -605,7 +605,11 @@ export function DialogModal({
                     {envInvalid ? (
                       <FieldError id="dialog-acp-env-err">{envCheck.error}</FieldError>
                     ) : (
-                      <FieldDescription id="dialog-acp-env-hint">KEY=VALUE, one per line.</FieldDescription>
+                      <FieldDescription id="dialog-acp-env-hint">
+                        {current?.acpEnvNames?.length
+                          ? "Keep a name to reuse its saved value, enter KEY=VALUE to replace it, or delete the line to remove it."
+                          : "Enter KEY=VALUE, one per line. VibeRouter encrypts the values and shows only the names after saving."}
+                      </FieldDescription>
                     )}
                   </Field>
 

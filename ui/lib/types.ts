@@ -38,7 +38,7 @@ export type Connection = {
   provider: Provider
   url: string
   acp_args?: string[]
-  acp_env?: Record<string, string>
+  acpEnvNames?: string[]
   favicon: string
   hasKey: boolean
   active: boolean
@@ -174,6 +174,56 @@ export type ModelTestSettings = {
   concurrency: number
 }
 
+export type ApiKeyEnforcement = "auto" | "required" | "optional"
+export type ApiKeySpendWindow = "total" | "daily" | "monthly"
+export type ApiKeyStatus = "active" | "disabled" | "expired" | "limit_reached"
+
+export type ApiKeySettings = {
+  enforcement: ApiKeyEnforcement
+}
+
+export const DEFAULT_API_KEY_SETTINGS: ApiKeySettings = {
+  enforcement: "auto",
+}
+
+export type ApiKey = {
+  id: string
+  name: string
+  note: string
+  prefix: string
+  enabled: boolean
+  createdAt: number
+  updatedAt: number
+  lastUsedAt?: number | null
+  expiresAt?: number | null
+  spendLimitUsd?: number | null
+  spendWindow: ApiKeySpendWindow
+  allowedModels: string[]
+  allowedEndpoints: string[]
+  rpmLimit?: number | null
+  tpmLimit?: number | null
+  maxTokensPerRequest?: number | null
+  spentUsd: number
+  periodSpentUsd: number
+  effectivePeriodSpentUsd: number
+  periodKey: string
+  requests: number
+  inputTokens: number
+  outputTokens: number
+  cachedTokens: number
+  writeTokens: number
+  resetAt?: number | null
+  expired: boolean
+  spendExceeded: boolean
+  status: ApiKeyStatus
+}
+
+export function formatUsd(value: number): string {
+  if (!Number.isFinite(value) || value === 0) return "$0.00"
+  if (Math.abs(value) < 0.01) return `$${value.toFixed(4)}`
+  return `$${value.toFixed(2)}`
+}
+
 export const DEFAULT_MODEL_TEST_SETTINGS: ModelTestSettings = {
   useCli: false,
   concurrency: 6,
@@ -225,6 +275,8 @@ export type Snapshot = {
   apiMetrics?: Record<string, ApiMetric>
   logSettings?: LogSettings
   modelTestSettings?: ModelTestSettings
+  apiKeys?: ApiKey[]
+  apiKeySettings?: ApiKeySettings
   relayTokenRequired: boolean
   localSetup: boolean
   port: number
@@ -235,19 +287,50 @@ export type Model = { id: string; display_name?: string; owned_by?: string }
 
 export const modelCache = new Map<string, { models: Model[]; truncated: boolean }>()
 
-export const mainPageKeys = ["Quotas", "Providers", "APIs", "Logs", "Settings"] as const
+export const mainPageKeys = ["Quotas", "Providers", "APIs", "Keys", "Logs", "Settings"] as const
 export type MainPage = (typeof mainPageKeys)[number]
 export type Page = MainPage | Provider
 
-export const categories = ["Routing", "Limits", "Logs", "Testing", "T3 Code", "Login", "Proxy", "Import"] as const
+export const categories = ["General", "Logs", "Proxy & Login", "Integrations"] as const
 export type Category = (typeof categories)[number]
 export type Route = { page: Page; category?: Category }
+
+const categorySlugs: Record<Category, string> = {
+  General: "general",
+  Logs: "logs",
+  "Proxy & Login": "proxy-login",
+  Integrations: "integrations",
+}
+
+const categoryAliases: Record<string, Category> = {
+  general: "General",
+  routing: "General",
+  limits: "General",
+  testing: "General",
+  logs: "Logs",
+  "proxy & login": "Proxy & Login",
+  "proxy-login": "Proxy & Login",
+  proxy: "Proxy & Login",
+  login: "Proxy & Login",
+  security: "Proxy & Login",
+  access: "Proxy & Login",
+  integrations: "Integrations",
+  "t3 code": "Integrations",
+  "t3-code": "Integrations",
+  import: "Integrations",
+}
+
+export function resolveCategory(raw?: string | null): Category | undefined {
+  const key = raw?.trim().toLowerCase()
+  if (!key || !Object.hasOwn(categoryAliases, key)) return undefined
+  return categoryAliases[key]
+}
 
 export const validPages: Page[] = [...mainPageKeys, ...cliProviders]
 
 export function routeHash(page: Page, category?: Category): string {
   if (page === "Settings") {
-    return category ? "#/settings/" + encodeURIComponent(category) : "#/settings"
+    return category ? "#/settings/" + categorySlugs[category] : "#/settings"
   }
   return "#/" + encodeURIComponent(page.toLowerCase())
 }
@@ -261,8 +344,8 @@ export function parseRoute(hash: string): Route | null {
     const match = validPages.find(p => p.toLowerCase() === pagePart.toLowerCase())
     if (!match) return null
     if (match === "Settings") {
-      const catPart = decodeURIComponent(slash >= 0 ? raw.slice(slash + 1) : "").toLowerCase()
-      const category = categories.find(c => c.toLowerCase() === catPart)
+      const catPart = decodeURIComponent(slash >= 0 ? raw.slice(slash + 1) : "")
+      const category = resolveCategory(catPart)
       return category ? { page: match, category } : { page: match }
     }
     return { page: match }
@@ -283,7 +366,7 @@ export type ModalPayload = DialogState & {
   label?: string
   url?: string
   acp_args?: string[]
-  acp_env?: Record<string, string>
+  acp_env?: Record<string, string | null>
   favicon?: string
   api_key?: string
   remove_key?: boolean
@@ -418,21 +501,22 @@ export function validateCommand(raw: string): string {
   return ""
 }
 
-export function parseAcpEnv(raw: string): { env: Record<string, string>; error: string } {
-  const env: Record<string, string> = {}
+export function parseAcpEnv(raw: string, saved: string[] = [], commandChanged = false) {
+  const env: Record<string, string | null> = Object.create(null)
   const lines = raw.split(/\r?\n/)
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim()
     if (!line) continue
     const eq = line.indexOf("=")
-    if (eq < 1) {
-      return { env: {}, error: `Line ${i + 1}: use KEY=VALUE format.` }
+    const key = eq < 0 ? line : line.slice(0, eq).trim()
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || (eq < 0 && !saved.includes(key))) {
+      return { env: {}, error: `Enter KEY=VALUE on line ${i + 1}.` }
     }
-    const key = line.slice(0, eq).trim()
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
-      return { env: {}, error: `Line ${i + 1}: invalid variable name "${key}".` }
+    if (eq < 0 && commandChanged) {
+      return { env: {}, error: "Re-enter or remove saved variables after changing the command or arguments." }
     }
-    env[key] = line.slice(eq + 1)
+    if (key in env) return { env: {}, error: `Line ${i + 1} repeats a variable name.` }
+    env[key] = eq < 0 ? null : line.slice(eq + 1)
   }
   return { env, error: "" }
 }

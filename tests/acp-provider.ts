@@ -19,7 +19,7 @@ type StateConnection = {
   label: string
   url: string
   acp_args?: string[]
-  acp_env?: Record<string, string>
+  acpEnvNames?: string[]
 }
 
 type StateBucket = {
@@ -167,6 +167,10 @@ async function handleMessage(msg: any) {
 
   const { id, method, params } = msg ?? {}
   if (method === "initialize") {
+    if (process.env.MOCK_ACP_ERROR) {
+      send({ jsonrpc: "2.0", id, error: { code: -32602, message: process.env.MOCK_ACP_ERROR } })
+      return
+    }
     if (!process.argv.includes("--flag")) {
       send({
         jsonrpc: "2.0",
@@ -362,14 +366,29 @@ await Bun.write(mockTs, mockAcpSource)
 await Bun.write(mockScript, `#!/bin/sh\nexec "${process.execPath}" "${mockTs}" "$@"\n`)
 await Bun.$`chmod +x ${mockScript}`
 
-const child = await startServer({
+const serverEnv = {
   HOME: root,
   XDG_CONFIG_HOME: `${root}/.config`,
   VIBEROUTER_HOME: root,
   PATH: `${root}:/usr/bin:/bin`,
   VIBEROUTER_PORT: String(port),
   VIBEROUTER_PRICES_URL: "",
-})
+}
+let child = await startServer(serverEnv)
+const configPath = `${root}/config.json`
+
+async function restart() {
+  child.kill()
+  await child.exited
+  child = await startServer(serverEnv)
+}
+
+async function checkProtected(state: ApiState, value: string) {
+  const disk = await Bun.file(configPath).text()
+  check(!disk.includes(value) && !disk.includes('"acp_env"'), "Found plaintext ACP variables on disk")
+  check(JSON.parse(disk).encrypted_keys, "Missing encrypted credentials")
+  check(!JSON.stringify(state).includes(value), "Dashboard exposed an ACP variable value")
+}
 
 try {
   // 1. Add ACP agent via POST /api/edit
@@ -392,8 +411,30 @@ try {
   check(conn, "Added ACP connection missing from /api/state")
   check(conn.url === mockScript, `Expected ACP command url ${mockScript}, got ${conn.url}`)
   check(JSON.stringify(conn.acp_args) === JSON.stringify(["--flag"]), "acp_args not persisted")
-  check(conn.acp_env?.MOCK_ACP_TAG === "env-ok", "acp_env not persisted")
+  check(conn.acpEnvNames?.join() === "MOCK_ACP_TAG", "Missing saved variable name")
+  await checkProtected(initialState, "env-ok")
   const id = conn.id
+
+  async function editAgent(changes: object, status = 204) {
+    const res = await fetch(`${baseUrl}/api/edit`, {
+      method: "POST",
+      headers: DASHBOARD_JSON,
+      body: JSON.stringify({ action: "update", id, label: "Mock ACP", url: mockScript, ...changes }),
+    })
+    await expectStatus(res, status, "Edit ACP variables")
+  }
+
+  await restart()
+  await editAgent({ acp_env: { MOCK_ACP_TAG: null, EXTRA: "extra-value" } })
+  await editAgent({ acp_env: { MOCK_ACP_TAG: null } })
+  await editAgent({ acp_env: { MISSING: null } }, 400)
+  await editAgent({ url: "/bin/false", acp_env: { MOCK_ACP_TAG: null } }, 400)
+  await editAgent({ acp_args: ["--different"] }, 400)
+  await editAgent({})
+  await restart()
+  const restored = await fetchState(baseUrl)
+  await checkProtected(restored, "env-ok")
+  check(restored.connections.find(c => c.id === id)?.acpEnvNames?.join() === "MOCK_ACP_TAG", "Unexpected variables after restart")
 
   // 2. Poll GET /api/state until monitoring reports usage limits
   const readyState = await waitForAcpReady(baseUrl, id)
@@ -597,7 +638,8 @@ try {
   check(updatedConn, "Updated ACP connection missing from /api/state")
   check(updatedConn.label === "Mock ACP Updated", `Expected updated label, got "${updatedConn.label}"`)
   check(JSON.stringify(updatedConn.acp_args) === JSON.stringify(["--flag", "--updated"]), "Updated acp_args mismatch")
-  check(updatedConn.acp_env?.MOCK_ACP_TAG === "env-updated", "Updated acp_env mismatch")
+  check(updatedConn.acpEnvNames?.join() === "MOCK_ACP_TAG", "Missing updated variable name")
+  await checkProtected(updatedState, "env-updated")
 
   const postUpdateChat = await fetch(`${baseUrl}/v1/chat/completions`, {
     method: "POST",
@@ -615,6 +657,43 @@ try {
     `Expected updated env tag in reply, got ${JSON.stringify(postUpdateBody)}`,
   )
 
+  await editAgent({ acp_env: { MOCK_ACP_ERROR: "private-agent-diagnostic" } })
+  const failed = await fetch(`${baseUrl}/api/models/${id}`, { headers: DASHBOARD })
+  check(failed.status === 502, "Expected a failed agent initialization")
+  check(!(await failed.text()).includes("private-agent-diagnostic"), "ACP error exposed a saved value")
+
+  await editAgent({ acp_env: {} })
+  check(!(await Bun.file(configPath).json()).encrypted_keys, "Clearing variables left encrypted data behind")
+
+  // Simulate an older installation with plaintext variables and an encrypted proxy.
+  const proxy = await fetch(`${baseUrl}/api/edit`, {
+    method: "POST",
+    headers: DASHBOARD_JSON,
+    body: JSON.stringify({ action: "save-proxy", label: "Test proxy", url: "http://127.0.0.1:1" }),
+  })
+  await expectStatus(proxy, 204, "Save test proxy")
+  child.kill()
+  await child.exited
+  const legacy = await Bun.file(configPath).json()
+  check(legacy.encrypted_keys, "Expected an encrypted proxy before migration")
+  legacy.connections.find((c: StateConnection) => c.id === id).acp_env = { MOCK_ACP_TAG: "legacy-value" }
+  await Bun.write(configPath, JSON.stringify(legacy))
+  child = await startServer(serverEnv)
+  await checkProtected(await fetchState(baseUrl), "legacy-value")
+  await restart()
+  const migrated = await fetchState(baseUrl)
+  check(migrated.connections.find(c => c.id === id)?.acpEnvNames?.join() === "MOCK_ACP_TAG", "Migration lost ACP variables")
+  await editAgent({ acp_env: {} })
+  check((await Bun.file(configPath).json()).encrypted_keys, "Migration lost the saved proxy credential")
+  await editAgent({ acp_env: { MOCK_ACP_TAG: "after-migration" } })
+  const removeProxy = await fetch(`${baseUrl}/api/edit`, {
+    method: "POST",
+    headers: DASHBOARD_JSON,
+    body: JSON.stringify({ action: "delete-proxy", id: legacy.saved_proxies[0].id }),
+  })
+  await expectStatus(removeProxy, 204, "Remove test proxy")
+  await checkProtected(await fetchState(baseUrl), "after-migration")
+
   // 11. Delete ACP agent and verify cleanup
   const deleteRes = await fetch(`${baseUrl}/api/edit`, {
     method: "POST",
@@ -623,6 +702,7 @@ try {
   })
   await expectStatus(deleteRes, 204, "POST /api/edit delete")
 
+  check(!(await Bun.file(configPath).json()).encrypted_keys, "Deleted ACP endpoint left encrypted variables behind")
   const finalState = await fetchState(baseUrl)
   check(!finalState.connections.some(c => c.id === id), "Deleted ACP connection still in /api/state connections")
   check(!(id in finalState.accountGroups), "Deleted ACP usage group still in /api/state accountGroups")

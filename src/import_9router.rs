@@ -103,11 +103,11 @@ fn sqlite_query(path: &Path, sql: &str) -> Result<Vec<Value>, Failure> {
 }
 
 fn merge_row_data(row: &Value) -> Value {
-    let mut obj = row
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    if let Some(data_str) = obj.remove("data").and_then(|v| v.as_str().map(str::to_owned)) {
+    let mut obj = row.as_object().cloned().unwrap_or_default();
+    if let Some(data_str) = obj
+        .remove("data")
+        .and_then(|v| v.as_str().map(str::to_owned))
+    {
         if let Ok(Value::Object(extra)) = serde_json::from_str::<Value>(&data_str) {
             for (k, v) in extra {
                 obj.entry(k).or_insert(v);
@@ -195,7 +195,11 @@ fn builtin_provider(provider: &str) -> Option<(&'static str, &'static str, &'sta
         "mistral" => ("openai", "https://api.mistral.ai/v1", "Mistral"),
         "xai" => ("openai", "https://api.x.ai/v1", "xAI"),
         "together" => ("openai", "https://api.together.xyz/v1", "Together"),
-        "fireworks" => ("openai", "https://api.fireworks.ai/inference/v1", "Fireworks"),
+        "fireworks" => (
+            "openai",
+            "https://api.fireworks.ai/inference/v1",
+            "Fireworks",
+        ),
         "cerebras" => ("openai", "https://api.cerebras.ai/v1", "Cerebras"),
         "perplexity" => ("openai", "https://api.perplexity.ai", "Perplexity"),
         _ => return None,
@@ -212,8 +216,11 @@ fn is_active_flag(val: Option<&Value>) -> bool {
 
 fn plan_import(cfg: &mut Config, raw: &RawExport, apply: bool) -> ImportReport {
     let mut proxy_pool_to_vr: HashMap<String, (String, String)> = HashMap::new();
-    let mut existing_proxy_labels: HashSet<String> =
-        cfg.saved_proxies.iter().map(|p| p.label.to_lowercase()).collect();
+    let mut existing_proxy_labels: HashSet<String> = cfg
+        .saved_proxies
+        .iter()
+        .map(|p| p.label.to_lowercase())
+        .collect();
     let mut existing_proxy_addrs: HashMap<String, (String, String)> = cfg
         .saved_proxies
         .iter()
@@ -275,11 +282,8 @@ fn plan_import(cfg: &mut Config, raw: &RawExport, apply: bool) -> ImportReport {
         if apply {
             cfg.api_keys
                 .insert(format!("proxy:{id}"), proxy_url.to_owned());
-            cfg.saved_proxies.push(proxy::SavedProxy {
-                id,
-                label,
-                address,
-            });
+            cfg.saved_proxies
+                .push(proxy::SavedProxy { id, label, address });
         }
     }
 
@@ -295,7 +299,10 @@ fn plan_import(cfg: &mut Config, raw: &RawExport, apply: bool) -> ImportReport {
             "anthropic-compatible" => "anthropic",
             _ => continue,
         };
-        let Some(base_url) = node.get("baseUrl").and_then(Value::as_str).and_then(normalize_url)
+        let Some(base_url) = node
+            .get("baseUrl")
+            .and_then(Value::as_str)
+            .and_then(normalize_url)
         else {
             continue;
         };
@@ -343,12 +350,22 @@ fn plan_import(cfg: &mut Config, raw: &RawExport, apply: bool) -> ImportReport {
     let mut per_provider_seen: HashMap<String, usize> = HashMap::new();
 
     for conn in &raw.connections {
-        let provider_key = conn.get("provider").and_then(Value::as_str).unwrap_or("unknown");
-        let auth_type = conn.get("authType").and_then(Value::as_str).unwrap_or("unknown");
+        let provider_key = conn
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let auth_type = conn
+            .get("authType")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
 
         if !is_active_flag(conn.get("isActive")) {
             *skipped_map
-                .entry((provider_key.into(), auth_type.into(), "Inactive connection".into()))
+                .entry((
+                    provider_key.into(),
+                    auth_type.into(),
+                    "Inactive connection".into(),
+                ))
                 .or_default() += 1;
             continue;
         }
@@ -400,17 +417,15 @@ fn plan_import(cfg: &mut Config, raw: &RawExport, apply: bool) -> ImportReport {
             .unwrap_or("");
         if api_key.is_empty() {
             *skipped_map
-                .entry((
-                    group_name,
-                    auth_type.into(),
-                    "Missing API key".into(),
-                ))
+                .entry((group_name, auth_type.into(), "Missing API key".into()))
                 .or_default() += 1;
             continue;
         }
 
         let total_for_group = conn_counts.get(provider_key).copied().unwrap_or(1);
-        let idx = per_provider_seen.entry(provider_key.to_owned()).or_default();
+        let idx = per_provider_seen
+            .entry(provider_key.to_owned())
+            .or_default();
         *idx += 1;
         let conn_name = conn
             .get("name")
@@ -456,7 +471,10 @@ fn plan_import(cfg: &mut Config, raw: &RawExport, apply: bool) -> ImportReport {
 
         if apply {
             let id = new_connection_id(&cfg.connections, vr_provider);
-            let active = !cfg.connections.iter().any(|c| c.provider == vr_provider && c.active);
+            let active = !cfg
+                .connections
+                .iter()
+                .any(|c| c.provider == vr_provider && c.active);
             cfg.api_keys.insert(id.clone(), api_key.to_owned());
             if let Some((vr_proxy_id, _)) = linked_proxy {
                 cfg.proxies.insert(id.clone(), vr_proxy_id.clone());
@@ -530,7 +548,12 @@ pub async fn import_9router(
             })?;
         tokio::task::spawn_blocking(move || load_from_sqlite(&path))
             .await
-            .map_err(|_| fail(Code::INTERNAL_SERVER_ERROR, "Failed to read 9router database."))??
+            .map_err(|_| {
+                fail(
+                    Code::INTERNAL_SERVER_ERROR,
+                    "Failed to read 9router database.",
+                )
+            })??
     };
 
     if !req.apply {
@@ -542,15 +565,21 @@ pub async fn import_9router(
     let _guard = s.edit.lock().await;
     let mut cfg = Config::clone(&s.config.lock().unwrap());
     let report = plan_import(&mut cfg, &raw, true);
-    let protected = tokio::task::spawn_blocking(move || credentials::protect(&mut cfg).map(|_| cfg))
-        .await
-        .map_err(|_| fail(Code::INTERNAL_SERVER_ERROR, "Failed to encrypt imported credentials."))?
-        .map_err(|err| {
-            fail(
-                Code::INTERNAL_SERVER_ERROR,
-                format!("Could not encrypt imported credentials: {err}"),
-            )
-        })?;
+    let protected =
+        tokio::task::spawn_blocking(move || credentials::protect(&mut cfg).map(|_| cfg))
+            .await
+            .map_err(|_| {
+                fail(
+                    Code::INTERNAL_SERVER_ERROR,
+                    "Failed to encrypt imported credentials.",
+                )
+            })?
+            .map_err(|err| {
+                fail(
+                    Code::INTERNAL_SERVER_ERROR,
+                    format!("Could not encrypt imported credentials: {err}"),
+                )
+            })?;
     save(&s, Arc::new(protected)).await?;
     Ok(Json(report))
 }
@@ -606,23 +635,38 @@ mod tests {
             disabled_models: Default::default(),
             encrypted_keys: String::new(),
             api_keys: Default::default(),
+            client_keys: vec![],
+            api_key_settings: Default::default(),
         };
         let preview = plan_import(&mut cfg, &raw, false);
         assert_eq!(preview.proxies_to_add.len(), 1);
         assert_eq!(preview.endpoints_to_add.len(), 1);
-        assert_eq!(preview.endpoints_to_add[0].url, "https://api.example.com/v1");
-        assert_eq!(preview.endpoints_to_add[0].proxy_label.as_deref(), Some("Main Proxy"));
+        assert_eq!(
+            preview.endpoints_to_add[0].url,
+            "https://api.example.com/v1"
+        );
+        assert_eq!(
+            preview.endpoints_to_add[0].proxy_label.as_deref(),
+            Some("Main Proxy")
+        );
         assert_eq!(preview.skipped_groups.len(), 1);
         assert!(cfg.connections.is_empty());
-        assert!(!serde_json::to_string(&preview).unwrap().contains("sk-test-secret"));
-        assert!(!serde_json::to_string(&preview).unwrap().contains("user:pass"));
+        assert!(!serde_json::to_string(&preview)
+            .unwrap()
+            .contains("sk-test-secret"));
+        assert!(!serde_json::to_string(&preview)
+            .unwrap()
+            .contains("user:pass"));
 
         let applied = plan_import(&mut cfg, &raw, true);
         assert!(applied.applied);
         assert_eq!(cfg.saved_proxies.len(), 1);
         assert_eq!(cfg.connections.len(), 1);
         assert_eq!(cfg.proxies.len(), 1);
-        assert_eq!(cfg.api_keys.get(&cfg.connections[0].id).map(String::as_str), Some("sk-test-secret"));
+        assert_eq!(
+            cfg.api_keys.get(&cfg.connections[0].id).map(String::as_str),
+            Some("sk-test-secret")
+        );
 
         // Running again skips duplicates cleanly.
         let second = plan_import(&mut cfg, &raw, false);

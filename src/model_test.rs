@@ -111,10 +111,15 @@ fn codex_config_toml(base_url: &str) -> String {
     doc.to_string()
 }
 
-async fn ensure_codex_dirs(endpoint_id: &str, base_url: &str) -> std::io::Result<(PathBuf, PathBuf)> {
+async fn ensure_codex_dirs(
+    endpoint_id: &str,
+    base_url: &str,
+) -> std::io::Result<(PathBuf, PathBuf)> {
     let _guard = CONFIG_LOCK.lock().await;
     let probe_root = home().join("probe");
-    let codex_home = probe_root.join("codex").join(sanitize_dir_name(endpoint_id));
+    let codex_home = probe_root
+        .join("codex")
+        .join(sanitize_dir_name(endpoint_id));
     let cwd = probe_root.join("codex-cwd");
     tokio::fs::create_dir_all(&codex_home).await?;
     tokio::fs::create_dir_all(&cwd).await?;
@@ -158,7 +163,10 @@ fn parse_http_status(text: &str) -> Option<u16> {
     None
 }
 
-async fn read_capped(mut reader: impl tokio::io::AsyncRead + Unpin, limit: usize) -> (String, bool) {
+async fn read_capped(
+    mut reader: impl tokio::io::AsyncRead + Unpin,
+    limit: usize,
+) -> (String, bool) {
     let mut out = Vec::new();
     let mut buf = [0u8; 1024];
     let mut truncated = false;
@@ -234,7 +242,11 @@ async fn run_codex_once(
             "unified_exec",
         ]);
     }
-    cmd.arg("-m").arg(model).arg("-C").arg(cwd).arg(PROBE_PROMPT);
+    cmd.arg("-m")
+        .arg(model)
+        .arg("-C")
+        .arg(cwd)
+        .arg(PROBE_PROMPT);
 
     let mut child = cmd.spawn()?;
     let stdout = child.stdout.take().unwrap();
@@ -321,7 +333,9 @@ pub async fn probe_cli(
 ) -> axum::response::Response {
     let _permit = match CLI_SEMAPHORE.acquire().await {
         Ok(permit) => permit,
-        Err(_) => return fail(Code::INTERNAL_SERVER_ERROR, "CLI probe queue closed").into_response(),
+        Err(_) => {
+            return fail(Code::INTERNAL_SERVER_ERROR, "CLI probe queue closed").into_response()
+        }
     };
     if endpoint.provider == "anthropic" {
         probe_claude(s, endpoint, key, model).await
@@ -457,8 +471,8 @@ async fn probe_codex(
         let redacted_reply = models::redact_secret(reply.trim(), key);
         let (snippet, _) = models::truncate_utf8(&redacted_reply, 240);
         let detail = format!("Model replied: {snippet}");
-        let body = (!outcome.raw_lines.is_empty())
-            .then(|| models::redact_secret(&outcome.raw_lines, key));
+        let body =
+            (!outcome.raw_lines.is_empty()).then(|| models::redact_secret(&outcome.raw_lines, key));
         return models::probe_fail(
             Code::BAD_GATEWAY,
             "Expected a pong reply".to_owned(),

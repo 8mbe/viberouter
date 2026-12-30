@@ -246,6 +246,8 @@ mod tests {
             disabled_models: Default::default(),
             encrypted_keys: String::new(),
             api_keys: Default::default(),
+            client_keys: vec![],
+            api_key_settings: Default::default(),
         }
     }
 

@@ -21,19 +21,46 @@ fn transform(action: &str, input: &[u8]) -> io::Result<Vec<u8>> {
     }
     Ok(output.stdout)
 }
+fn environments(
+    config: &Config,
+) -> impl Iterator<Item = (&str, &std::collections::BTreeMap<String, String>)> {
+    config
+        .connections
+        .iter()
+        .filter(|c| !c.acp_env.is_empty())
+        .map(|c| (c.id.as_str(), &c.acp_env))
+}
+
+pub fn changed(current: &Config, next: &Config) -> bool {
+    current.api_keys != next.api_keys || environments(current).ne(environments(next))
+}
+
 pub fn unlock(config: &mut Config) -> io::Result<()> {
     if !config.encrypted_keys.is_empty() {
         config.api_keys =
             serde_json::from_slice(&transform("decrypt", config.encrypted_keys.as_bytes())?)?;
+        for connection in &mut config.connections {
+            if let Some(encoded) = config
+                .api_keys
+                .remove(&format!("acp-env:{}", connection.id))
+            {
+                connection.acp_env = serde_json::from_str(&encoded)?;
+            }
+        }
     }
     Ok(())
 }
 pub fn protect(config: &mut Config) -> io::Result<()> {
-    if config.api_keys.is_empty() {
+    // Keep the existing credential format so API keys and proxies still load.
+    let mut keys = config.api_keys.clone();
+    for (id, env) in environments(config) {
+        keys.insert(format!("acp-env:{id}"), serde_json::to_string(env)?);
+    }
+    if keys.is_empty() {
         config.encrypted_keys.clear();
         return Ok(());
     }
-    let bytes = serde_json::to_vec(&config.api_keys)?;
+    let bytes = serde_json::to_vec(&keys)?;
     let encrypted = transform("encrypt", &bytes)?;
     if transform("decrypt", &encrypted)? != bytes {
         return Err(io::Error::other("Credential verification failed"));

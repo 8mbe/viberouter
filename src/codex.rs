@@ -16,13 +16,11 @@ pub struct SubscriptionAuth {
 
 pub fn profile_dir(id: &str) -> Option<PathBuf> {
     if id == "codex" {
-        env::var_os("CODEX_HOME")
-            .map(PathBuf::from)
-            .or_else(|| {
-                env::var_os("HOME")
-                    .or_else(|| env::var_os("USERPROFILE"))
-                    .map(|h| PathBuf::from(h).join(".codex"))
-            })
+        env::var_os("CODEX_HOME").map(PathBuf::from).or_else(|| {
+            env::var_os("HOME")
+                .or_else(|| env::var_os("USERPROFILE"))
+                .map(|h| PathBuf::from(h).join(".codex"))
+        })
     } else {
         Some(home().join("profiles").join(id))
     }

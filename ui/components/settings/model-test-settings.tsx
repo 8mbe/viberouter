@@ -6,12 +6,11 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
   Card,
-  CardAction,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
+import { FieldError } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Separator } from "@/components/ui/separator"
 import { Spinner } from "@/components/ui/spinner"
@@ -81,29 +80,33 @@ export function ModelTestSettingsPanel({
   }
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>Model testing</CardTitle>
-        <CardDescription>
-          Choose how Test and Test all probe models on OpenAI- and Anthropic-compatible APIs.
-        </CardDescription>
-        <CardAction>
-          {status?.kind === "ok" && (
-            <Badge variant="success" role="status">
-              {status.text}
-            </Badge>
-          )}
-          {status?.kind === "saving" && (
-            <span
-              className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
-              role="status"
-            >
-              <Spinner className="size-3.5" />
-              {status.text}
-            </span>
-          )}
-        </CardAction>
-      </CardHeader>
+    <section className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex flex-col gap-1">
+          <h2 className="text-lg font-semibold tracking-tight">Model testing</h2>
+          <p className="text-sm text-muted-foreground">
+            Choose how Test and Test all probe models on OpenAI- and Anthropic-compatible APIs.
+          </p>
+        </div>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <CardTitle>Probe behavior</CardTitle>
+            {status?.kind === "ok" && (
+              <Badge variant="success" role="status">
+                {status.text}
+              </Badge>
+            )}
+            {status?.kind === "saving" && (
+              <Badge variant="secondary" role="status">
+                <Spinner data-icon="inline-start" />
+                {status.text}
+              </Badge>
+            )}
+          </div>
+        </CardHeader>
 
       <CardContent className="flex flex-col gap-5">
         {status?.kind === "error" && (
@@ -164,10 +167,7 @@ export function ModelTestSettingsPanel({
               persistence to run 5–10 models in parallel cleanly.
             </p>
             {concurrencyError && (
-              <Alert variant="destructive">
-                <AlertCircle />
-                <AlertDescription>{concurrencyError}</AlertDescription>
-              </Alert>
+              <FieldError id="model-test-concurrency-error">{concurrencyError}</FieldError>
             )}
           </div>
 
@@ -199,21 +199,32 @@ export function ModelTestSettingsPanel({
               ))}
             </ToggleGroup>
 
-            <form className="flex items-center gap-1.5" onSubmit={handleApplyConcurrency}>
+            <form className="flex items-center gap-1.5" noValidate onSubmit={handleApplyConcurrency}>
               <Input
                 type="number"
                 min={1}
                 max={16}
                 step={1}
                 aria-label="Custom parallel test count"
-                className="h-7 w-16 tabular-nums"
+                className="h-7 w-20 tabular-nums"
+                disabled={pendingKey !== undefined}
                 value={draftConcurrency}
+                aria-invalid={!!concurrencyError || undefined}
+                aria-describedby={concurrencyError ? "model-test-concurrency-error" : undefined}
                 onChange={e => {
                   setDraftConcurrency(e.target.value)
                   setConcurrencyError("")
                 }}
               />
-              <Button type="submit" variant="outline" size="sm" disabled={pendingKey !== undefined}>
+              <Button
+                type="submit"
+                variant="outline"
+                size="sm"
+                disabled={
+                  pendingKey !== undefined ||
+                  draftConcurrency.trim() === String(settings.concurrency)
+                }
+              >
                 Apply
               </Button>
             </form>
@@ -221,5 +232,6 @@ export function ModelTestSettingsPanel({
         </div>
       </CardContent>
     </Card>
+    </section>
   )
 }

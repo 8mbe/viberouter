@@ -20,9 +20,11 @@ import {
   CardAction,
   CardContent,
   CardDescription,
+  CardFooter,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
+import { Separator } from "@/components/ui/separator"
 import { Spinner } from "@/components/ui/spinner"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 
@@ -63,6 +65,14 @@ export function RoutingSettings({
   const endpointReady = (c: Connection) =>
     c.provider === "acp" || ((c.provider === "openai" || c.provider === "anthropic") && c.hasKey)
   const eligibleEndpoints = endpoints.filter(endpointReady)
+  const catalogs = rules.filter(r => r.catalog && eligibleEndpoints.some(c => c.id === r.endpoint))
+  const indexedModels = new Set(
+    catalogs.flatMap(rule =>
+      (rule.catalog ?? [])
+        .map(modelKey)
+        .filter(id => !disabledModels?.[rule.endpoint]?.includes(id)),
+    ),
+  )
   const metricsRecorded = hasAnyMetrics(endpoints, apiMetrics)
 
   useEffect(() => () => {
@@ -140,7 +150,7 @@ export function RoutingSettings({
     pendingRank === "mode" && pendingRankValue !== undefined ? pendingRankValue : autoRank
 
   return (
-    <div className="flex flex-col gap-6">
+    <section className="flex flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="flex flex-col gap-1">
           <h2 className="text-lg font-semibold tracking-tight">Request routing</h2>
@@ -148,98 +158,104 @@ export function RoutingSettings({
             Choose the source VibeRouter uses for each request.
           </p>
         </div>
-        <Button type="button" variant="outline" onClick={openAPIs}>
+        <Button type="button" variant="outline" size="sm" onClick={openAPIs}>
           Manage APIs
         </Button>
       </div>
 
       <div className="flex flex-col gap-4">
-        {clients.map(client => {
-          const catalogs = rules.filter(r => r.catalog && eligibleEndpoints.some(c => c.id === r.endpoint))
-          const models = new Set(
-            catalogs.flatMap(rule =>
-              (rule.catalog ?? [])
-                .map(modelKey)
-                .filter(id => !disabledModels?.[rule.endpoint]?.includes(id)),
-            ),
-          )
-          const selected = (pendingPriorities ?? saved)[client] ?? false
-          const state = statusByClient[client]
-          const savingSubscription = pendingClient === client && pendingPriorities?.[client] === false
-          const savingApi = pendingClient === client && pendingPriorities?.[client] === true
+        <Card>
+          <CardHeader>
+            <CardTitle>Source priority</CardTitle>
+            <CardDescription>
+              Try each client’s signed-in subscription first, or route requests straight to matching saved API endpoints.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-4">
+            {clients.map((client, idx) => {
+              const selected = (pendingPriorities ?? saved)[client] ?? false
+              const state = statusByClient[client]
+              const savingSubscription =
+                pendingClient === client && pendingPriorities?.[client] === false
+              const savingApi = pendingClient === client && pendingPriorities?.[client] === true
 
-          return (
-            <Card key={client}>
-              <CardHeader>
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <ProviderIcon p={client} />
-                  <CardTitle>{names[client]}</CardTitle>
-                  {state?.kind === "ok" && (
-                    <Badge variant="success" role="status">
-                      {state.text}
-                    </Badge>
-                  )}
-                  {state?.kind === "saving" && (
-                    <Badge variant="secondary" role="status">
-                      <Spinner data-icon="inline-start" />
-                      {state.text}
-                    </Badge>
-                  )}
-                </div>
-                <CardDescription>
-                  {selected
-                    ? "Try saved API endpoints that offer the requested model."
-                    : "Try the signed-in subscription first, then saved API endpoints that offer the model."}
-                </CardDescription>
-                <CardAction>
-                  <ToggleGroup
-                    type="single"
-                    variant="outline"
-                    spacing={0}
-                    size="sm"
-                    value={selected ? "api" : "subscription"}
-                    aria-label={`${names[client]} source priority`}
-                    onValueChange={v => {
-                      if (!v) return
-                      void choose(client, v === "api")
-                    }}
-                  >
-                    <ToggleGroupItem
-                      value="subscription"
-                      disabled={!!pendingClient}
-                      aria-busy={savingSubscription || undefined}
-                      title={pendingClient ? "Saving preference" : undefined}
-                    >
-                      {savingSubscription && <Spinner data-icon="inline-start" />}
-                      Subscription first
-                    </ToggleGroupItem>
-                    <ToggleGroupItem
-                      value="api"
-                      disabled={!!pendingClient}
-                      aria-busy={savingApi || undefined}
-                      title={pendingClient ? "Saving preference" : undefined}
-                    >
-                      {savingApi && <Spinner data-icon="inline-start" />}
-                      API only
-                    </ToggleGroupItem>
-                  </ToggleGroup>
-                </CardAction>
-              </CardHeader>
-              <CardContent className="flex flex-col gap-3">
-                <p className="text-xs text-muted-foreground">
-                  {eligibleEndpoints.length
-                    ? `${eligibleEndpoints.length} compatible ${eligibleEndpoints.length === 1 ? "endpoint" : "endpoints"} ready · ${models.size} model IDs indexed`
-                    : "Save a key for an OpenAI- or Anthropic-compatible endpoint, or add an ACP agent, in APIs."}
-                </p>
-                {state?.kind === "error" && (
-                  <Alert variant="destructive">
-                    <AlertDescription>{state.text}</AlertDescription>
-                  </Alert>
-                )}
-              </CardContent>
-            </Card>
-          )
-        })}
+              return (
+                <React.Fragment key={client}>
+                  {idx > 0 && <Separator />}
+                  <div className="flex flex-col gap-2">
+                    <div className="flex flex-wrap items-start justify-between gap-4">
+                      <div className="flex min-w-0 flex-1 flex-col gap-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <ProviderIcon p={client} />
+                          <span className="font-medium text-foreground">{names[client]}</span>
+                          {state?.kind === "ok" && (
+                            <Badge variant="success" role="status">
+                              {state.text}
+                            </Badge>
+                          )}
+                          {state?.kind === "saving" && (
+                            <Badge variant="secondary" role="status">
+                              <Spinner data-icon="inline-start" />
+                              {state.text}
+                            </Badge>
+                          )}
+                        </div>
+                        <p className="text-sm text-muted-foreground">
+                          {selected
+                            ? "Try saved API endpoints that offer the requested model."
+                            : "Try the signed-in subscription first, then saved API endpoints that offer the model."}
+                        </p>
+                      </div>
+                      <ToggleGroup
+                        type="single"
+                        variant="outline"
+                        spacing={0}
+                        size="sm"
+                        value={selected ? "api" : "subscription"}
+                        aria-label={`${names[client]} source priority`}
+                        onValueChange={v => {
+                          if (!v) return
+                          void choose(client, v === "api")
+                        }}
+                      >
+                        <ToggleGroupItem
+                          value="subscription"
+                          disabled={!!pendingClient}
+                          aria-busy={savingSubscription || undefined}
+                          title={pendingClient ? "Saving preference" : undefined}
+                        >
+                          {savingSubscription && <Spinner data-icon="inline-start" />}
+                          Subscription first
+                        </ToggleGroupItem>
+                        <ToggleGroupItem
+                          value="api"
+                          disabled={!!pendingClient}
+                          aria-busy={savingApi || undefined}
+                          title={pendingClient ? "Saving preference" : undefined}
+                        >
+                          {savingApi && <Spinner data-icon="inline-start" />}
+                          API only
+                        </ToggleGroupItem>
+                      </ToggleGroup>
+                    </div>
+                    {state?.kind === "error" && (
+                      <Alert variant="destructive">
+                        <AlertDescription>{state.text}</AlertDescription>
+                      </Alert>
+                    )}
+                  </div>
+                </React.Fragment>
+              )
+            })}
+          </CardContent>
+          <CardFooter className="border-t">
+            <p className="text-xs text-muted-foreground">
+              {eligibleEndpoints.length
+                ? `${eligibleEndpoints.length} compatible ${eligibleEndpoints.length === 1 ? "endpoint" : "endpoints"} ready · ${indexedModels.size} model IDs indexed`
+                : "Save a key for an OpenAI- or Anthropic-compatible endpoint, or add an ACP agent, in APIs."}
+            </p>
+          </CardFooter>
+        </Card>
 
         <Card>
           <CardHeader>
@@ -370,6 +386,6 @@ export function RoutingSettings({
       <p className="text-xs text-muted-foreground">
         API requests use the endpoint’s billing. VibeRouter tries other matching endpoints if a provider fails before a response starts.
       </p>
-    </div>
+    </section>
   )
 }

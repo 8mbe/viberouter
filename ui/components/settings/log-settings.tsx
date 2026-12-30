@@ -253,55 +253,60 @@ export function LogSettingsPanel({
     : ""
 
   return (
-    <div className="flex flex-col gap-6">
+    <section className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex flex-col gap-1">
+          <h2 className="text-lg font-semibold tracking-tight">Request logs</h2>
+          <p className="text-sm text-muted-foreground">
+            Control which incoming requests are kept in memory for the Logs view.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={logCount === 0 || !!pendingKey}
+            aria-busy={pendingKey === "clear-logs" || undefined}
+            onClick={() => void handleClearLogs()}
+          >
+            {pendingKey === "clear-logs" ? (
+              <>
+                <Spinner data-icon="inline-start" />
+                Clearing…
+              </>
+            ) : (
+              <>
+                <Trash2 data-icon="inline-start" />
+                Clear logs
+              </>
+            )}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={isDefaultLogSettings(settings) || !!pendingKey}
+            aria-busy={pendingKey === "reset" || undefined}
+            onClick={handleResetDefaults}
+          >
+            {pendingKey === "reset" ? (
+              <Spinner data-icon="inline-start" />
+            ) : (
+              <RotateCcw data-icon="inline-start" />
+            )}
+            Reset defaults
+          </Button>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-4">
       <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center gap-2.5">
-            <CardTitle>Request logs</CardTitle>
+            <CardTitle>Capture &amp; retention</CardTitle>
             {renderSectionStatus("general")}
           </div>
-          <CardDescription>
-            Control which incoming requests are kept in memory for the Logs view.
-          </CardDescription>
-          <CardAction>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={logCount === 0 || !!pendingKey}
-                aria-busy={pendingKey === "clear-logs" || undefined}
-                onClick={() => void handleClearLogs()}
-              >
-                {pendingKey === "clear-logs" ? (
-                  <>
-                    <Spinner data-icon="inline-start" />
-                    Clearing…
-                  </>
-                ) : (
-                  <>
-                    <Trash2 data-icon="inline-start" />
-                    Clear logs
-                  </>
-                )}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={isDefaultLogSettings(settings) || !!pendingKey}
-                aria-busy={pendingKey === "reset" || undefined}
-                onClick={handleResetDefaults}
-              >
-                {pendingKey === "reset" ? (
-                  <Spinner data-icon="inline-start" />
-                ) : (
-                  <RotateCcw data-icon="inline-start" />
-                )}
-                Reset defaults
-              </Button>
-            </div>
-          </CardAction>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           {renderSectionError("general")}
@@ -413,10 +418,11 @@ export function LogSettingsPanel({
                     max={2000}
                     step={1}
                     aria-label="Custom history limit"
-                    className="w-24"
+                    className="h-7 w-24 tabular-nums"
                     disabled={!!pendingKey}
                     value={draftMax}
                     aria-invalid={!!maxError || undefined}
+                    aria-describedby={maxError ? "log-history-limit-error" : undefined}
                     onChange={e => {
                       setDraftMax(e.target.value)
                       if (maxError) setMaxError("")
@@ -441,7 +447,7 @@ export function LogSettingsPanel({
                 </form>
               </div>
             </div>
-            {maxError && <FieldError>{maxError}</FieldError>}
+            {maxError && <FieldError id="log-history-limit-error">{maxError}</FieldError>}
           </div>
         </CardContent>
       </Card>
@@ -701,6 +707,7 @@ export function LogSettingsPanel({
           )}
         </CardContent>
       </Card>
-    </div>
+      </div>
+    </section>
   )
 }

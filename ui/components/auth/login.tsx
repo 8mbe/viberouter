@@ -7,7 +7,6 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
   Card,
-  CardAction,
   CardContent,
   CardDescription,
   CardHeader,
@@ -246,47 +245,52 @@ export function Login({
   }
 
   return (
-    <div className="flex flex-col gap-6">
+    <section className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex flex-col gap-1">
+          <h2 className="text-lg font-semibold tracking-tight">Dashboard login</h2>
+          <p className="text-sm text-muted-foreground">
+            {enabled
+              ? "Login is on. Enter your current password to change login settings."
+              : "Login is off. Set a password to protect the dashboard. CLI and API access stay separate."}
+          </p>
+        </div>
+        {enabled && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={busy}
+            aria-busy={pendingAction === "logout" || undefined}
+            title={busy ? "Request in progress" : undefined}
+            onClick={() => void run("logout")}
+          >
+            {pendingAction === "logout" ? (
+              <>
+                <Spinner data-icon="inline-start" />
+                Signing out…
+              </>
+            ) : (
+              <>
+                <LogOut data-icon="inline-start" />
+                Sign out
+              </>
+            )}
+          </Button>
+        )}
+      </div>
+
+      <div className="flex flex-col gap-4">
       <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center gap-2.5">
-            <CardTitle>Dashboard login</CardTitle>
+            <CardTitle>Password</CardTitle>
             {success && (
               <Badge variant="success" role="status">
                 {success}
               </Badge>
             )}
           </div>
-          <CardDescription>
-            {enabled
-              ? "Login is on. Enter your current password to change login settings."
-              : "Login is off. Set a password to protect the dashboard. CLI and API access stay separate."}
-          </CardDescription>
-          {enabled && (
-            <CardAction>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={busy}
-                aria-busy={pendingAction === "logout" || undefined}
-                title={busy ? "Request in progress" : undefined}
-                onClick={() => void run("logout")}
-              >
-                {pendingAction === "logout" ? (
-                  <>
-                    <Spinner data-icon="inline-start" />
-                    Signing out…
-                  </>
-                ) : (
-                  <>
-                    <LogOut data-icon="inline-start" />
-                    Sign out
-                  </>
-                )}
-              </Button>
-            </CardAction>
-          )}
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           <form
@@ -548,6 +552,7 @@ export function Login({
           </CardContent>
         )}
       </Card>
-    </div>
+      </div>
+    </section>
   )
 }

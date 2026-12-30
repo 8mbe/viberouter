@@ -47,7 +47,7 @@ export function T3UsageSettings({ data, updated }: { data: Snapshot; updated: nu
   const sshSnippet = `ssh -N -L 127.0.0.1:${data.port}:127.0.0.1:${data.port} user@server`
 
   return (
-    <div className="flex flex-col gap-6">
+    <section className="flex flex-col gap-4">
       <div className="flex flex-col gap-1">
         <h2 className="text-lg font-semibold tracking-tight">T3 Code usage providers</h2>
         <p className="text-sm text-muted-foreground">
@@ -155,6 +155,6 @@ export function T3UsageSettings({ data, updated }: { data: Snapshot; updated: nu
           </Card>
         )}
       </div>
-    </div>
+    </section>
   )
 }

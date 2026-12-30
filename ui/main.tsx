@@ -4,6 +4,7 @@ import {
   AlertCircle,
   Cable,
   Gauge,
+  KeyRound,
   Logs,
   Menu,
   Moon,
@@ -16,9 +17,10 @@ import {
 import { toast } from "sonner"
 import { hasQuota } from "@/quota"
 import {
-  categories,
   cliProviders,
+  DEFAULT_API_KEY_SETTINGS,
   formatError,
+  formatUsd,
   hasAnyMetrics,
   mergeLogSettings,
   mergeModelTestSettings,
@@ -30,9 +32,12 @@ import {
   parseRoute,
   readErrorBody,
   readStorage,
+  resolveCategory,
   routeHash,
   validPages,
   writeStorage,
+  type ApiKey,
+  type ApiKeyEnforcement,
   type Category,
   type Connection,
   type DialogState,
@@ -45,20 +50,20 @@ import {
   type Snapshot,
 } from "@/lib/types"
 import { ErrorBoundary, ProviderIcon } from "@/components/brand-icons"
+import {
+  ApiKeyDialog,
+  ApiKeySecretDialog,
+  type ApiKeyFormPayload,
+} from "@/components/api-key-dialog"
 import { Login } from "@/components/auth/login"
 import { ClientSetup } from "@/components/client-setup"
 import { DialogModal } from "@/components/dialog-modal"
-import { ImportSettings } from "@/components/settings/import-settings"
-import { LimitsSettings } from "@/components/settings/limits-settings"
-import { LogSettingsPanel } from "@/components/settings/log-settings"
-import { ModelTestSettingsPanel } from "@/components/settings/model-test-settings"
-import { ProxySettings } from "@/components/settings/proxy-settings"
-import { RoutingSettings } from "@/components/settings/routing-settings"
-import { T3UsageSettings } from "@/components/settings/t3-usage-settings"
 import { ApisView } from "@/components/views/apis-view"
+import { KeysView } from "@/components/views/keys-view"
 import { LogsView } from "@/components/views/logs-view"
 import { ProvidersView } from "@/components/views/providers-view"
 import { QuotasView } from "@/components/views/quotas-view"
+import { SettingsView } from "@/components/views/settings-view"
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -73,13 +78,13 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { Toaster } from "@/components/ui/sonner"
 import { Spinner } from "@/components/ui/spinner"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { TooltipProvider } from "@/components/ui/tooltip"
 
 const navItems: { key: MainPage; icon: React.ComponentType<{ className?: string }> }[] = [
   { key: "Quotas", icon: Gauge },
   { key: "Providers", icon: Server },
   { key: "APIs", icon: Cable },
+  { key: "Keys", icon: KeyRound },
   { key: "Logs", icon: Logs },
   { key: "Settings", icon: Settings },
 ]
@@ -113,6 +118,13 @@ function App() {
   const [updated, stamp] = useState(0)
   const [filter, filterBy] = useState("all")
   const [dialog, modal] = useState<DialogState>()
+  const [keyDialog, setKeyDialog] = useState<{ mode: "create" } | { mode: "edit"; key: ApiKey }>()
+  const [keyDialogError, setKeyDialogError] = useState("")
+  const [revealedKey, setRevealedKey] = useState<{
+    name: string
+    secret: string
+    rotated?: boolean
+  }>()
   const [catalog, setCatalog] = useState<string>()
   const [setup, setSetup] = useState<"codex" | "claude">()
   const [setupStatus, setSetupStatus] = useState<{ text: string; ok: boolean }>()
@@ -122,7 +134,7 @@ function App() {
   const [category, setCategory] = useState<Category>(() => {
     const routed = parseRoute(location.hash)?.category
     const saved = readStorage("session", "viberouter.category")
-    return routed ?? categories.find(x => x === saved) ?? "Routing"
+    return routed ?? resolveCategory(saved) ?? "General"
   })
 
   const stateTag = useRef("")
@@ -488,6 +500,155 @@ function App() {
     go("Settings", "Logs")
   }
 
+  async function submitApiKeyForm(payload: ApiKeyFormPayload) {
+    if (!keyDialog) return
+    setKeyDialogError("")
+    setScopedPending("key-dialog", keyDialog.mode === "create" ? "Creating…" : "Saving…")
+    try {
+      if (keyDialog.mode === "create") {
+        const res = await request(
+          "/api/keys",
+          { action: "create", ...payload },
+          undefined,
+          "create API key",
+        )
+        const json = await parseJson(res)
+        if (!json?.secret || !json?.key) {
+          throw Error("Server did not return the created API key.")
+        }
+        setKeyDialog(undefined)
+        await refresh()
+        setRevealedKey({ name: json.key.name ?? payload.name, secret: json.secret })
+        toast.success(`API key "${json.key.name ?? payload.name}" created`)
+      } else {
+        await request(
+          "/api/keys",
+          { action: "update", id: keyDialog.key.id, ...payload },
+          undefined,
+          "update API key",
+        )
+        setKeyDialog(undefined)
+        await refresh()
+        toast.success(`API key "${payload.name}" updated`)
+      }
+    } catch (e) {
+      setKeyDialogError(
+        formatError(e, keyDialog.mode === "create" ? "create API key" : "update API key"),
+      )
+    } finally {
+      setScopedPending("key-dialog")
+    }
+  }
+
+  async function toggleApiKey(key: ApiKey, enabled: boolean) {
+    const scope = "key-toggle:" + key.id
+    if (pending[scope]) return
+    clearRowError("page:Keys")
+    setScopedPending(scope, "Saving…")
+    try {
+      await request(
+        "/api/keys",
+        { action: "toggle", id: key.id, enabled },
+        undefined,
+        enabled ? "enable API key" : "disable API key",
+      )
+      await refresh()
+      toast.success(enabled ? `${key.name} enabled` : `${key.name} disabled`)
+    } catch (e) {
+      setRowErrors(prev => ({
+        ...prev,
+        "page:Keys": formatError(e, enabled ? "enable API key" : "disable API key"),
+      }))
+    } finally {
+      setScopedPending(scope)
+    }
+  }
+
+  async function rotateApiKey(key: ApiKey, resetUsage: boolean) {
+    const scope = "key-rotate:" + key.id
+    clearRowError("page:Keys")
+    setScopedPending(scope, "Rotating…")
+    try {
+      const res = await request(
+        "/api/keys",
+        { action: "rotate", id: key.id, resetUsage },
+        undefined,
+        "rotate API key",
+      )
+      const json = await parseJson(res)
+      if (!json?.secret) throw Error("Server did not return the rotated API key.")
+      await refresh()
+      setRevealedKey({ name: json.key?.name ?? key.name, secret: json.secret, rotated: true })
+      toast.success(`API key "${key.name}" rotated`)
+    } finally {
+      setScopedPending(scope)
+    }
+  }
+
+  async function resetApiKeyUsage(key: ApiKey) {
+    const scope = "key-reset:" + key.id
+    clearRowError("page:Keys")
+    setScopedPending(scope, "Resetting…")
+    try {
+      await request(
+        "/api/keys",
+        { action: "reset-usage", id: key.id },
+        undefined,
+        "reset API key usage",
+      )
+      await refresh()
+      toast.success(`Usage reset for "${key.name}"`)
+    } finally {
+      setScopedPending(scope)
+    }
+  }
+
+  async function deleteApiKey(key: ApiKey) {
+    const scope = "key-delete:" + key.id
+    clearRowError("page:Keys")
+    setScopedPending(scope, "Deleting…")
+    try {
+      await request("/api/keys", { action: "delete", id: key.id }, undefined, "delete API key")
+      await refresh()
+      toast.success(`API key "${key.name}" deleted`)
+    } finally {
+      setScopedPending(scope)
+    }
+  }
+
+  async function changeApiKeyEnforcement(enforcement: ApiKeyEnforcement) {
+    const scope = "key-settings"
+    if (pending[scope]) return
+    const prev = data?.apiKeySettings
+    clearRowError("page:Keys")
+    setScopedPending(scope, "Saving…")
+    setData(cur => cur && { ...cur, apiKeySettings: { enforcement } })
+    try {
+      await request(
+        "/api/keys",
+        { action: "settings", enforcement },
+        undefined,
+        "update API key enforcement",
+      )
+      await refresh()
+      toast.success(
+        enforcement === "required"
+          ? "API keys required for relay requests"
+          : enforcement === "optional"
+            ? "API keys set to optional"
+            : "API key enforcement set to auto",
+      )
+    } catch (e) {
+      setData(cur => cur && { ...cur, apiKeySettings: prev })
+      setRowErrors(cur => ({
+        ...cur,
+        "page:Keys": formatError(e, "update API key enforcement"),
+      }))
+    } finally {
+      setScopedPending(scope)
+    }
+  }
+
   async function submitModal(body: ModalPayload) {
     const verb = body.action === "delete" ? "Removing…" : "Saving…"
     setDialogError("")
@@ -673,6 +834,10 @@ function App() {
   }
 
   const list = data?.connections || []
+  const apiKeys = data?.apiKeys ?? []
+  const activeApiKeyCount = apiKeys.filter(k => k.status === "active").length
+  const totalApiKeySpend = apiKeys.reduce((sum, k) => sum + k.spentUsd, 0)
+  const apiKeyEnforcement = data?.apiKeySettings?.enforcement ?? DEFAULT_API_KEY_SETTINGS.enforcement
   const endpoints = list.filter(c => !official(c.provider))
   const orderedEndpoints = orderEndpoints(endpoints, data?.apiOrder)
   const autoRankEnabled = data?.autoRank !== false
@@ -776,31 +941,37 @@ function App() {
     ? names[detail]
     : page === "Quotas"
       ? "Provider quotas"
-      : page === "Logs"
-        ? "Request logs"
-        : page === "APIs"
-          ? "API endpoints"
-          : page
+      : page === "Keys"
+        ? "API Keys"
+        : page === "Logs"
+          ? "Request logs"
+          : page === "APIs"
+            ? "API endpoints"
+            : page
 
   const headerMeta =
     page === "Settings"
       ? category
-      : page === "Logs"
-        ? "Compatible API requests"
-        : page === "APIs"
-          ? `${endpoints.length} saved`
-          : `${profileCount} ${profileCount === 1 ? "profile" : "profiles"}`
+      : page === "Keys"
+        ? `${activeApiKeyCount} active · ${formatUsd(totalApiKeySpend)}`
+        : page === "Logs"
+          ? "Compatible API requests"
+          : page === "APIs"
+            ? `${endpoints.length} saved`
+            : `${profileCount} ${profileCount === 1 ? "profile" : "profiles"}`
 
   const navCount = (key: MainPage) =>
     key === "Logs"
       ? (data?.logs.length ?? "—")
-      : key === "Providers"
-        ? cliProviders.length
-        : key === "APIs"
-          ? endpoints.length
-          : key === "Quotas"
-            ? quotaProfiles.length
-            : undefined
+      : key === "Keys"
+        ? activeApiKeyCount
+        : key === "Providers"
+          ? cliProviders.length
+          : key === "APIs"
+            ? endpoints.length
+            : key === "Quotas"
+              ? quotaProfiles.length
+              : undefined
 
   const brandMark = (
     <span className="flex items-center gap-2.5 min-w-0">
@@ -1045,6 +1216,17 @@ function App() {
                   </>
                 )}
               </Button>
+            ) : page === "Keys" ? (
+              <Button
+                size="sm"
+                onClick={() => {
+                  setKeyDialogError("")
+                  setKeyDialog({ mode: "create" })
+                }}
+              >
+                <Plus data-icon="inline-start" />
+                Create key
+              </Button>
             ) : (
               page !== "Logs" &&
               page !== "Settings" && (
@@ -1168,106 +1350,50 @@ function App() {
                 </div>
               )
             ) : page === "Settings" ? (
-              <Tabs
-                value={category}
-                onValueChange={v => selectCategory(v as Category)}
-                className="flex flex-col gap-5"
-              >
-                <div className="overflow-x-auto pb-1">
-                  <TabsList aria-label="Settings sections">
-                    {categories.map(tab => (
-                      <TabsTrigger key={tab} value={tab} className="px-3">
-                        {tab}
-                      </TabsTrigger>
-                    ))}
-                  </TabsList>
-                </div>
-
-                <TabsContent value="Routing">
-                  <RoutingSettings
-                    endpoints={orderedEndpoints}
-                    saved={data.priorities}
-                    rules={data.rules}
-                    disabledModels={data.disabledModels}
-                    autoRank={autoRankEnabled}
-                    apiMetrics={data.apiMetrics}
-                    onAutoRank={enabled => setAutoRank(enabled, true)}
-                    onResetMetrics={() => resetMetrics(undefined, true)}
-                    openAPIs={() => go("APIs")}
-                    save={async priorities => {
-                      await request(
-                        "/api/edit",
-                        { action: "priorities", priorities },
-                        undefined,
-                        "save source priority",
-                      )
-                      setData(cur => cur && { ...cur, priorities })
-                      await refresh()
-                    }}
-                  />
-                </TabsContent>
-
-                <TabsContent value="Limits">
-                  <LimitsSettings
-                    data={data}
-                    accounts={cliConnections}
-                    updated={updated}
-                    save={async autoStartLimits => {
-                      await request(
-                        "/api/edit",
-                        { action: "auto-start-limits", auto_start_limits: autoStartLimits },
-                        undefined,
-                        "save auto-start limits",
-                      )
-                      setData(cur => cur && { ...cur, autoStartLimits })
-                      await refresh()
-                    }}
-                  />
-                </TabsContent>
-
-                <TabsContent value="Logs">
-                  <LogSettingsPanel
-                    settings={logSettings}
-                    endpoints={orderedEndpoints}
-                    logCount={data.logs.length}
-                    save={saveLogSettings}
-                    clearLogs={() => clearLogs(true)}
-                    openAPIs={() => go("APIs")}
-                  />
-                </TabsContent>
-
-                <TabsContent value="Testing">
-                  <ModelTestSettingsPanel
-                    settings={modelTestSettings}
-                    save={saveModelTestSettings}
-                  />
-                </TabsContent>
-
-                <TabsContent value="T3 Code">
-                  <T3UsageSettings data={data} updated={updated} />
-                </TabsContent>
-
-                <TabsContent value="Login">
-                  <Login data={data} passkey={data.passkey} onUpdated={() => refresh()} />
-                </TabsContent>
-
-                <TabsContent value="Proxy">
-                  <ProxySettings
-                    data={data}
-                    accounts={cliConnections}
-                    endpoints={endpoints}
-                    save={async body => {
-                      await request("/api/edit", body, undefined, "save proxy settings")
-                      modelCache.clear()
-                      await refresh()
-                    }}
-                  />
-                </TabsContent>
-
-                <TabsContent value="Import">
-                  <ImportSettings onImported={() => refresh()} />
-                </TabsContent>
-              </Tabs>
+              <SettingsView
+                data={data}
+                category={category}
+                orderedEndpoints={orderedEndpoints}
+                endpoints={endpoints}
+                cliConnections={cliConnections}
+                autoRankEnabled={autoRankEnabled}
+                logSettings={logSettings}
+                modelTestSettings={modelTestSettings}
+                updated={updated}
+                onSelectCategory={selectCategory}
+                onAutoRank={enabled => setAutoRank(enabled, true)}
+                onResetMetrics={() => resetMetrics(undefined, true)}
+                onOpenAPIs={() => go("APIs")}
+                onSavePriorities={async priorities => {
+                  await request(
+                    "/api/edit",
+                    { action: "priorities", priorities },
+                    undefined,
+                    "save source priority",
+                  )
+                  setData(cur => cur && { ...cur, priorities })
+                  await refresh()
+                }}
+                onSaveAutoStartLimits={async autoStartLimits => {
+                  await request(
+                    "/api/edit",
+                    { action: "auto-start-limits", auto_start_limits: autoStartLimits },
+                    undefined,
+                    "save auto-start limits",
+                  )
+                  setData(cur => cur && { ...cur, autoStartLimits })
+                  await refresh()
+                }}
+                onSaveLogSettings={saveLogSettings}
+                onClearLogs={() => clearLogs(true)}
+                onSaveModelTestSettings={saveModelTestSettings}
+                onSaveProxy={async body => {
+                  await request("/api/edit", body, undefined, "save proxy settings")
+                  modelCache.clear()
+                  await refresh()
+                }}
+                onRefresh={() => refresh()}
+              />
             ) : page === "Quotas" || detail ? (
               <QuotasView
                 data={data}
@@ -1367,6 +1493,28 @@ function App() {
                   await refresh()
                 }}
               />
+            ) : page === "Keys" ? (
+              <KeysView
+                apiKeys={apiKeys}
+                enforcement={apiKeyEnforcement}
+                endpoints={orderedEndpoints}
+                relayTokenRequired={data.relayTokenRequired}
+                pending={pending}
+                rowErrors={rowErrors}
+                onCreate={() => {
+                  setKeyDialogError("")
+                  setKeyDialog({ mode: "create" })
+                }}
+                onEdit={key => {
+                  setKeyDialogError("")
+                  setKeyDialog({ mode: "edit", key })
+                }}
+                onToggle={toggleApiKey}
+                onRotate={rotateApiKey}
+                onResetUsage={resetApiKeyUsage}
+                onDelete={deleteApiKey}
+                onChangeEnforcement={changeApiKeyEnforcement}
+              />
             ) : (
               <LogsView
                 logs={data.logs}
@@ -1408,6 +1556,33 @@ function App() {
           onChangeProvider={provider => modal({ ...dialog, provider })}
           onClose={closeModal}
           onSubmit={submitModal}
+        />
+      )}
+
+      {keyDialog && data && (
+        <ApiKeyDialog
+          apiKey={keyDialog.mode === "edit" ? keyDialog.key : undefined}
+          endpoints={orderedEndpoints}
+          rules={data.rules}
+          busy={!!pending["key-dialog"]}
+          error={keyDialogError}
+          onClose={() => {
+            if (!pending["key-dialog"]) {
+              setKeyDialogError("")
+              setKeyDialog(undefined)
+            }
+          }}
+          onSubmit={submitApiKeyForm}
+        />
+      )}
+
+      {revealedKey && data && (
+        <ApiKeySecretDialog
+          keyName={revealedKey.name}
+          secret={revealedKey.secret}
+          rotated={revealedKey.rotated}
+          port={data.port}
+          onClose={() => setRevealedKey(undefined)}
         />
       )}
 

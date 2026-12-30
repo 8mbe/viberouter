@@ -31,6 +31,16 @@ pub struct Price {
     pub matched_id: Option<String>,
 }
 
+impl Price {
+    pub fn cost(&self, input: u64, output: u64, cached: u64, write: u64) -> f64 {
+        (input as f64 * self.input
+            + output as f64 * self.output
+            + cached as f64 * self.cached.unwrap_or(self.input)
+            + write as f64 * self.write.unwrap_or(self.input))
+            / 1e6
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Tokens {
     input: u64,
@@ -72,6 +82,30 @@ static CATALOG: OnceLock<tokio::sync::RwLock<PriceCatalog>> = OnceLock::new();
 
 fn catalog() -> &'static tokio::sync::RwLock<PriceCatalog> {
     CATALOG.get_or_init(|| tokio::sync::RwLock::new(PriceCatalog::default()))
+}
+
+pub fn resolve_price(
+    endpoint_prices: Option<&HashMap<String, Price>>,
+    model: &str,
+    provider: &str,
+) -> Option<Price> {
+    let trimmed = model.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(prices) = endpoint_prices {
+        if let Some(p) = prices.get(trimmed) {
+            return Some(p.clone());
+        }
+        let target = norm_key(trimmed);
+        if let Some((_, p)) = prices.iter().find(|(k, _)| norm_key(k) == target) {
+            return Some(p.clone());
+        }
+    }
+    catalog()
+        .try_read()
+        .ok()
+        .and_then(|cat| cat.resolve(trimmed, provider))
 }
 
 fn prices_url() -> Option<String> {
@@ -370,13 +404,7 @@ impl Billing {
             .iter()
             .filter_map(|(id, t)| {
                 let p = self.prices.get(id)?;
-                Some(
-                    (t.input as f64 * p.input
-                        + t.output as f64 * p.output
-                        + t.cached as f64 * p.cached.unwrap_or(p.input)
-                        + t.write as f64 * p.write.unwrap_or(p.input))
-                        / 1e6,
-                )
+                Some(p.cost(t.input, t.output, t.cached, t.write))
             })
             .sum()
     }
@@ -601,7 +629,9 @@ impl Meter {
 // Observe the upstream protocol before either compatibility adapter rewrites usage.
 pub fn observe(
     s: App,
-    id: String,
+    endpoint_id: Option<String>,
+    client_key_id: Option<String>,
+    provider: String,
     model: String,
     response: reqwest::Response,
 ) -> reqwest::Response {
@@ -617,8 +647,8 @@ pub fn observe(
         ..Default::default()
     };
     let tracked = futures_util::stream::unfold(
-        (stream, meter, s, id),
-        move |(mut stream, mut meter, s, id)| async move {
+        (stream, meter, s, endpoint_id, client_key_id, provider),
+        move |(mut stream, mut meter, s, endpoint_id, client_key_id, provider)| async move {
             let chunk = stream.next().await;
             if let Some(Ok(bytes)) = &chunk {
                 meter.feed(bytes, sse);
@@ -626,34 +656,98 @@ pub fn observe(
                 meter.parse();
             }
             // Protocol adapters can stop reading at the final event before HTTP EOF.
-            if (chunk.is_none() || meter.terminal)
+            let should_record = (chunk.is_none() || meter.terminal)
                 && !meter.recorded
-                && meter.found
-                && !meter.model.is_empty()
-            {
+                && (client_key_id.is_some() || (meter.found && !meter.model.is_empty()));
+            if should_record {
                 meter.recorded = true;
                 let auto_price = {
                     let _guard = s.edit.lock().await;
                     let mut cfg = Config::clone(&s.config.lock().unwrap());
                     let mut missing_model = None;
-                    if let Some(c) = cfg.connections.iter_mut().find(|c| c.id == id) {
-                        if !c.billing.prices.contains_key(&meter.model) {
-                            if let Ok(cat) = catalog().try_read() {
-                                if let Some(resolved) = cat.resolve(&meter.model, &c.provider) {
-                                    c.billing.prices.insert(meter.model.clone(), resolved);
-                                } else if cat.entries.is_empty() {
-                                    missing_model = Some(meter.model.clone());
+                    let mut changed = false;
+                    let now_ms = now();
+                    let tokens = std::mem::take(&mut meter.tokens);
+                    let mut resolved_price: Option<Price> = None;
+                    if let Some(ref id) = endpoint_id {
+                        if let Some(c) = cfg.connections.iter_mut().find(|c| c.id == *id) {
+                            if !meter.model.is_empty() {
+                                if let Some(p) = c.billing.prices.get(&meter.model) {
+                                    resolved_price = Some(p.clone());
+                                } else {
+                                    let target = norm_key(&meter.model);
+                                    if let Some((_, p)) = c
+                                        .billing
+                                        .prices
+                                        .iter()
+                                        .find(|(k, _)| norm_key(k) == target)
+                                    {
+                                        resolved_price = Some(p.clone());
+                                    } else if let Ok(cat) = catalog().try_read() {
+                                        if let Some(resolved) =
+                                            cat.resolve(&meter.model, &c.provider)
+                                        {
+                                            resolved_price = Some(resolved.clone());
+                                            if meter.found {
+                                                c.billing
+                                                    .prices
+                                                    .insert(meter.model.clone(), resolved);
+                                            }
+                                        } else if meter.found && cat.entries.is_empty() {
+                                            missing_model = Some(meter.model.clone());
+                                        }
+                                    }
                                 }
                             }
+                            if meter.found && !meter.model.is_empty() {
+                                c.billing.record(
+                                    meter.model.clone(),
+                                    tokens.clone(),
+                                    now_ms / 86400000,
+                                );
+                                changed = true;
+                            }
                         }
-                        c.billing.record(
-                            meter.model.clone(),
-                            std::mem::take(&mut meter.tokens),
-                            now() / 86400000,
-                        );
-                        if save(&s, Arc::new(cfg)).await.is_err() {
-                            eprintln!("Could not save API usage");
+                    }
+                    if resolved_price.is_none() && !meter.model.is_empty() {
+                        if let Ok(cat) = catalog().try_read() {
+                            resolved_price = cat.resolve(&meter.model, &provider);
                         }
+                    }
+                    if let Some(ref kid) = client_key_id {
+                        let cost_usd = if meter.found {
+                            resolved_price
+                                .as_ref()
+                                .map_or(0.0, |p| p.cost(tokens.input, tokens.output, tokens.cached, tokens.write))
+                        } else {
+                            0.0
+                        };
+                        if let Some(has_tpm) = api_keys::apply_usage(
+                            &mut cfg.client_keys,
+                            kid,
+                            tokens.input,
+                            tokens.output,
+                            tokens.cached,
+                            tokens.write,
+                            cost_usd,
+                            now_ms,
+                        ) {
+                            changed = true;
+                            if has_tpm {
+                                let total_tokens = tokens
+                                    .input
+                                    .saturating_add(tokens.output)
+                                    .saturating_add(tokens.cached)
+                                    .saturating_add(tokens.write);
+                                s.key_rate_limits
+                                    .lock()
+                                    .unwrap()
+                                    .record_tokens(kid, total_tokens, now_ms);
+                            }
+                        }
+                    }
+                    if changed && save(&s, Arc::new(cfg)).await.is_err() {
+                        eprintln!("Could not save API usage");
                     }
                     missing_model
                 };
@@ -664,7 +758,7 @@ pub fn observe(
                     });
                 }
             }
-            chunk.map(|item| (item, (stream, meter, s, id)))
+            chunk.map(|item| (item, (stream, meter, s, endpoint_id, client_key_id, provider)))
         },
     );
     axum::http::Response::from_parts(parts, reqwest::Body::wrap_stream(tracked)).into()

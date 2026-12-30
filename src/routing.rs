@@ -41,9 +41,7 @@ pub fn model_disabled(cfg: &Config, endpoint: &str, id: &str) -> bool {
 fn strip_context_suffix(id: &str) -> &str {
     if let Some(rest) = id.strip_suffix(']') {
         if let Some((base, tag)) = rest.rsplit_once('[') {
-            if !base.is_empty()
-                && !tag.is_empty()
-                && tag.bytes().all(|b| b.is_ascii_alphanumeric())
+            if !base.is_empty() && !tag.is_empty() && tag.bytes().all(|b| b.is_ascii_alphanumeric())
             {
                 return base;
             }
@@ -209,7 +207,9 @@ pub fn advertised_models(cfg: &Config) -> Vec<String> {
             if !slug.is_empty() {
                 let prefixed = format!("{slug}/{id}");
                 let prefixed_key = normalized(&prefixed);
-                let entry = names.entry(prefixed_key).or_insert_with(|| prefixed.clone());
+                let entry = names
+                    .entry(prefixed_key)
+                    .or_insert_with(|| prefixed.clone());
                 if (prefixed.contains('.'), std::cmp::Reverse(prefixed.as_str()))
                     > (entry.contains('.'), std::cmp::Reverse(entry.as_str()))
                 {
@@ -431,9 +431,10 @@ pub fn apply(
         .or_else(|| {
             let prefixed = subscription_id.split_once('/');
             let prefix_targets_endpoint = prefixed.is_some_and(|(prefix, _)| {
-                cfg.connections
-                    .iter()
-                    .any(|c| Some(c.provider.as_str()) == family(client) && matches_endpoint_prefix(c, prefix))
+                cfg.connections.iter().any(|c| {
+                    Some(c.provider.as_str()) == family(client)
+                        && matches_endpoint_prefix(c, prefix)
+                })
             });
             ranking::ranked_endpoints(cfg, metrics, now())
                 .into_iter()
@@ -601,7 +602,11 @@ mod tests {
             auto_rank: false,
             rules: vec![
                 catalog("codex", "ep-1".into(), vec!["gpt-6.3-astra".into()]),
-                catalog("codex", "ep-2".into(), vec!["gpt-6.3-astra".into(), "gpt-6.2-sol".into()]),
+                catalog(
+                    "codex",
+                    "ep-2".into(),
+                    vec!["gpt-6.3-astra".into(), "gpt-6.2-sol".into()],
+                ),
             ],
             log_settings: Default::default(),
             model_test_settings: Default::default(),
@@ -611,6 +616,8 @@ mod tests {
             api_keys: [("ep-1".into(), "k1".into()), ("ep-2".into(), "k2".into())]
                 .into_iter()
                 .collect(),
+            client_keys: vec![],
+            api_key_settings: Default::default(),
         };
         let advertised = advertised_models(&cfg);
         assert!(advertised.contains(&"gpt-6.3-astra".to_string()));

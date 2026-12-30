@@ -80,7 +80,25 @@ pub fn validate_args(args: &[String]) -> Result<Vec<String>, Failure> {
     Ok(out)
 }
 
-pub fn validate_env(env: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, Failure> {
+// Omitted maps preserve the environment. A null value keeps one saved variable.
+pub fn resolve_env(
+    input: Option<&BTreeMap<String, Option<String>>>,
+    saved: Option<&BTreeMap<String, String>>,
+) -> Result<BTreeMap<String, String>, Failure> {
+    let Some(input) = input else {
+        return Ok(saved.cloned().unwrap_or_default());
+    };
+    let mut env = BTreeMap::new();
+    for (name, value) in input {
+        let value = value.as_ref().or_else(|| saved?.get(name)).ok_or_else(|| {
+            fail(Code::BAD_REQUEST, "Re-enter or remove variables that have no saved value for this command and its arguments.")
+        })?;
+        env.insert(name.clone(), value.clone());
+    }
+    validate_env(&env)
+}
+
+fn validate_env(env: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, Failure> {
     if env.len() > MAX_ENV_ENTRIES {
         return Err(fail(
             Code::BAD_REQUEST,
@@ -147,6 +165,7 @@ struct AcpClient {
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     stderr_tail: Arc<StdMutex<Vec<u8>>>,
+    hide_diagnostics: bool,
     next_rpc_id: u64,
 }
 
@@ -161,10 +180,15 @@ impl AcpClient {
         for (key, value) in &endpoint.acp_env {
             cmd.env(key, value);
         }
+        let hide_diagnostics = !endpoint.acp_env.is_empty();
         cmd.kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(if hide_diagnostics {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            });
 
         let mut child = cmd
             .spawn()
@@ -204,6 +228,7 @@ impl AcpClient {
             stdin: Some(stdin),
             stdout: BufReader::new(stdout),
             stderr_tail,
+            hide_diagnostics,
             next_rpc_id: 1,
         })
     }
@@ -325,6 +350,11 @@ impl AcpClient {
                     continue;
                 }
                 if let Some(error) = msg.get("error").filter(|v| !v.is_null()) {
+                    if self.hide_diagnostics {
+                        return Err(format!(
+                            "ACP {method} failed. The agent's error may contain saved variables."
+                        ));
+                    }
                     let message = error["message"]
                         .as_str()
                         .unwrap_or("ACP agent returned an error.");
@@ -1171,6 +1201,7 @@ pub async fn relay(
     path: &str,
     input: &Value,
     upstream_model: &str,
+    client_key_id: Option<&str>,
 ) -> Result<Response, Failure> {
     let start = Instant::now();
     let dialect = Dialect::from_path(path);
@@ -1335,6 +1366,25 @@ pub async fn relay(
         };
 
         let usage = TokenUsage::from_result(&result);
+        if let Some(kid) = client_key_id {
+            let uncached = usage.input_tokens.saturating_sub(usage.cached_tokens);
+            let price_model = if upstream_model.is_empty() {
+                &requested_model
+            } else {
+                upstream_model
+            };
+            api_keys::record_acp_usage(
+                s,
+                kid,
+                &endpoint.id,
+                price_model,
+                uncached,
+                usage.output_tokens,
+                usage.cached_tokens,
+                0,
+            )
+            .await;
+        }
         s.record_api_success(&endpoint.id, start.elapsed().as_secs_f64() * 1000.0)
             .await;
         record_log(
@@ -1366,6 +1416,12 @@ pub async fn relay(
     let s = s.clone();
     let endpoint_id = endpoint.id.clone();
     let endpoint_label = endpoint.label.clone();
+    let client_key_id = client_key_id.map(str::to_owned);
+    let acp_model = if upstream_model.is_empty() {
+        requested_model.clone()
+    } else {
+        upstream_model.to_owned()
+    };
 
     tokio::spawn(async move {
         let _temp_dir = temp_dir;
@@ -1607,6 +1663,20 @@ pub async fn relay(
                 }
                 s.record_api_success(&endpoint_id, start.elapsed().as_secs_f64() * 1000.0)
                     .await;
+                if let Some(kid) = client_key_id.as_deref() {
+                    let uncached = usage.input_tokens.saturating_sub(usage.cached_tokens);
+                    api_keys::record_acp_usage(
+                        &s,
+                        kid,
+                        &endpoint_id,
+                        &acp_model,
+                        uncached,
+                        usage.output_tokens,
+                        usage.cached_tokens,
+                        0,
+                    )
+                    .await;
+                }
                 record_log(
                     &s,
                     logs::LogMeta {

@@ -83,7 +83,17 @@ export function ProxySettings({
   }
 
   return (
-    <div className="flex flex-col gap-6">
+    <section className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex flex-col gap-1">
+          <h2 className="text-lg font-semibold tracking-tight">Proxies</h2>
+          <p className="text-sm text-muted-foreground">
+            Configure outbound HTTP or SOCKS proxies and assign them globally or per connection.
+          </p>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-4">
       <Card>
         <CardHeader>
           <CardTitle>Saved proxies</CardTitle>
@@ -283,7 +293,8 @@ export function ProxySettings({
           )}
         </CardContent>
       </Card>
-    </div>
+      </div>
+    </section>
   )
 }
 

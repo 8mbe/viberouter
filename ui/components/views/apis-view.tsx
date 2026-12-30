@@ -89,6 +89,7 @@ export function ApisView({
   onToggleFavorite,
   onResetMetrics,
   onJumpToAcpQuotas,
+  onGo,
   onSavePrice,
   onAutoResolvePrice,
   onSaveModelAvailability,
@@ -468,18 +469,59 @@ export function ApisView({
           </p>
         )}
         <p>
-          {data.relayTokenRequired ? (
-            "API forwarding requires the relay token."
-          ) : (
-            <>
-              The relay accepts any nonempty API key. Anyone who can reach it can use saved endpoint
-              keys. Set{" "}
-              <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">
-                VIBEROUTER_TOKEN
-              </code>{" "}
-              to restrict access.
-            </>
-          )}
+          {(() => {
+            const apiKeys = data.apiKeys ?? []
+            const enforcement = data.apiKeySettings?.enforcement ?? "auto"
+            const managedActive =
+              enforcement === "required" || (enforcement === "auto" && apiKeys.length > 0)
+            if (managedActive) {
+              return (
+                <>
+                  Relay access is restricted to managed API keys
+                  {data.relayTokenRequired ? " or the relay token" : ""}.{" "}
+                  <button
+                    type="button"
+                    onClick={() => onGo("Keys")}
+                    className="font-medium text-foreground underline underline-offset-3 hover:text-primary"
+                  >
+                    Manage API keys
+                  </button>
+                </>
+              )
+            }
+            if (data.relayTokenRequired) {
+              return (
+                <>
+                  API forwarding requires the relay token.{" "}
+                  <button
+                    type="button"
+                    onClick={() => onGo("Keys")}
+                    className="font-medium text-foreground underline underline-offset-3 hover:text-primary"
+                  >
+                    Manage API keys
+                  </button>
+                </>
+              )
+            }
+            return (
+              <>
+                The relay accepts any nonempty API key. Anyone who can reach it can use saved
+                endpoint keys.{" "}
+                <button
+                  type="button"
+                  onClick={() => onGo("Keys")}
+                  className="font-medium text-foreground underline underline-offset-3 hover:text-primary"
+                >
+                  Create an API key
+                </button>{" "}
+                or set{" "}
+                <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">
+                  VIBEROUTER_TOKEN
+                </code>{" "}
+                to restrict access.
+              </>
+            )
+          })()}
         </p>
       </div>
     </div>

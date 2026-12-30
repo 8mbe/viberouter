@@ -21,7 +21,7 @@ VibeRouter is a local Rust server and React dashboard for managing AI CLI accoun
 
 ## Quick start
 
-Install Bun and stable Rust, then run these commands from the repository root:
+Install Bun and stable Rust. To save API keys, proxy credentials, or ACP environment variables, you also need Linux with `/usr/bin/systemd-creds` and support for `--user`. Run the following commands in the repository root.
 
 ```sh
 bun install --frozen-lockfile
@@ -30,7 +30,7 @@ bun run start
 
 Open `http://127.0.0.1:8317` in a browser. The build compiles the React dashboard, stylesheet, and provider icons into `target/release/viberouter`. After the first build, you can start `./target/release/viberouter` directly. Run `bun run start` again after editing files in `ui/`.
 
-Change the listening port with `VIBEROUTER_PORT` and the data directory with `VIBEROUTER_HOME`. By default, VibeRouter listens on port `8317` and stores state in `~/.viberouter`.
+Change the listening port with `VIBEROUTER_PORT` and the data directory with `VIBEROUTER_HOME`. By default, VibeRouter listens on port `8317` and stores state in `~/.viberouter`. Keep the data directory outside your Git checkout. It can contain account profiles and login data.
 
 ### Linux user service
 
@@ -127,7 +127,13 @@ The quota chart converts weekly quota into five-hour equivalents from paired usa
 
 ### ACP agents inside VibeRouter
 
-Add local Agent Client Protocol commands under APIs, then Add endpoint, then ACP agent. Provide an executable path such as `~/.local/bin/my-acp-agent`, optional CLI arguments, and optional environment overrides. VibeRouter communicates with the process over stdio JSON-RPC 2.0 to:
+Under APIs, choose Add endpoint, then ACP agent. Enter an executable path such as `/usr/local/bin/my-acp-agent`. Only use agents you trust. The agent receives the environment values you supply, and it controls the content of its replies.
+
+Keep secrets out of the command and arguments. Those fields remain visible in the dashboard and on disk. Enter environment variables as `KEY=VALUE`, one per line. VibeRouter encrypts the values with `systemd-creds --user` and migrates existing plaintext overrides on startup. If migration fails, startup stops. Older backups can still contain plaintext values.
+
+When you edit an agent, the dashboard shows only the saved variable names. Leave a name alone to keep its value, enter `KEY=VALUE` to replace it, or delete the line to remove it. If you change the command or arguments, re-enter the values you want to pass to the new command.
+
+VibeRouter uses JSON-RPC 2.0 over standard input and output to perform these tasks.
 
 - Poll `_meta.t3code.usageLimits` windows for the Quotas page and `/quota.json`.
 - Discover advertised models from `session/new` and expose them on `/api/models/{id}`, `/v1/models`, and `/claude/v1/models`.
@@ -157,6 +163,7 @@ Run type checking, formatting checks, and the isolated integration suites after 
 bunx --bun tsc
 cargo fmt --check
 cargo test
+bun test
 bun tests/smoke.ts
 bun tests/history.ts
 bun tests/t3-usage.ts
@@ -164,4 +171,8 @@ bun tests/acp.ts
 bun tests/acp-provider.ts
 ```
 
-Every test runs against an isolated temporary configuration directory and loopback mock providers. See [PLAN.md](PLAN.md) for the architecture notes and loopback latency benchmark results across Bun, Go, and Rust, and see the [provider comparison gallery](opendesign/mockups/provider-comparison/index.html) for the original UI mockups. Provider icons come from [Lobe Icons](https://github.com/lobehub/lobe-icons) and interface icons come from [Lucide](https://lucide.dev).
+Every test runs against an isolated temporary configuration directory and loopback mock providers. Provider icons come from [Lobe Icons](https://github.com/lobehub/lobe-icons) and interface icons come from [Lucide](https://lucide.dev).
+
+## License
+
+VibeRouter is available under the [MIT License](LICENSE).

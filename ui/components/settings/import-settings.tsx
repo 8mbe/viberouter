@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
   Card,
+  CardAction,
   CardContent,
   CardDescription,
   CardHeader,
@@ -113,7 +114,7 @@ export function ImportSettings({ onImported }: { onImported: () => Promise<void>
   const totalToAdd = report ? report.endpointsToAdd.length + report.proxiesToAdd.length : 0
 
   return (
-    <div className="flex flex-col gap-6">
+    <section className="flex flex-col gap-4">
       <div className="flex flex-col gap-1">
         <h2 className="text-lg font-semibold tracking-tight">Import from 9router</h2>
         <p className="text-sm text-muted-foreground">
@@ -154,6 +155,7 @@ export function ImportSettings({ onImported }: { onImported: () => Promise<void>
             </div>
             <div className="flex flex-wrap gap-2">
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 disabled={busy !== null}
@@ -197,6 +199,7 @@ export function ImportSettings({ onImported }: { onImported: () => Promise<void>
             />
             <div className="flex flex-wrap items-center gap-2">
               <Button
+                type="button"
                 variant="outline"
                 size="sm"
                 disabled={busy !== null}
@@ -229,25 +232,27 @@ export function ImportSettings({ onImported }: { onImported: () => Promise<void>
 
       {report && (
         <Card>
-          <CardHeader>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <CardTitle>
-                  {report.applied ? "Import complete" : "Import preview"}
-                </CardTitle>
-                <Badge variant={report.applied ? "success" : "secondary"}>
-                  {report.applied ? (
-                    <>
-                      <CheckCircle2 data-icon="inline-start" />
-                      Applied
-                    </>
-                  ) : (
-                    "Dry run"
-                  )}
-                </Badge>
-              </div>
-              {!report.applied && totalToAdd > 0 && (
+          <CardHeader className="flex flex-col gap-3 sm:grid">
+            <div className="flex flex-wrap items-center gap-2">
+              <CardTitle>
+                {report.applied ? "Import complete" : "Import preview"}
+              </CardTitle>
+              <Badge variant={report.applied ? "success" : "secondary"}>
+                {report.applied ? (
+                  <>
+                    <CheckCircle2 data-icon="inline-start" />
+                    Applied
+                  </>
+                ) : (
+                  "Dry run"
+                )}
+              </Badge>
+            </div>
+            <CardDescription className="break-all font-mono text-xs">{report.source}</CardDescription>
+            {!report.applied && totalToAdd > 0 && (
+              <CardAction className="justify-self-start sm:justify-self-end">
                 <Button
+                  type="button"
                   size="sm"
                   disabled={busy !== null}
                   onClick={() => void runImport(true, currentBody())}
@@ -261,9 +266,8 @@ export function ImportSettings({ onImported }: { onImported: () => Promise<void>
                     `Import ${report.endpointsToAdd.length} endpoints & ${report.proxiesToAdd.length} proxies`
                   )}
                 </Button>
-              )}
-            </div>
-            <CardDescription className="font-mono text-xs">{report.source}</CardDescription>
+              </CardAction>
+            )}
           </CardHeader>
           <CardContent className="flex flex-col gap-5 text-sm">
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -374,6 +378,6 @@ export function ImportSettings({ onImported }: { onImported: () => Promise<void>
           </CardContent>
         </Card>
       )}
-    </div>
+    </section>
   )
 }

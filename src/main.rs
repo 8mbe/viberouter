@@ -2,6 +2,7 @@ mod accounts;
 mod acp;
 mod acp_client;
 mod anthropic_responses;
+mod api_keys;
 mod auth;
 mod auto_start;
 mod billing;
@@ -87,7 +88,7 @@ struct Connection {
     billing: billing::Billing,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     acp_args: Vec<String>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[serde(default, skip_serializing)]
     acp_env: std::collections::BTreeMap<String, String>,
     readings: Vec<Reading>,
 }
@@ -118,6 +119,10 @@ struct Config {
     encrypted_keys: String,
     #[serde(default, skip_serializing)]
     api_keys: HashMap<String, String>,
+    #[serde(default)]
+    client_keys: Vec<api_keys::ApiKey>,
+    #[serde(default)]
+    api_key_settings: api_keys::Settings,
 }
 fn default_true() -> bool {
     true
@@ -141,6 +146,8 @@ fn load() -> Config {
         disabled_models: Default::default(),
         encrypted_keys: Default::default(),
         api_keys: Default::default(),
+        client_keys: vec![],
+        api_key_settings: Default::default(),
         connections: CLIS
             .map(|p| Connection {
                 id: p.into(),
@@ -306,6 +313,7 @@ struct App {
     access: Arc<Mutex<auth::Access>>,
     token: String,
     edit: Arc<tokio::sync::Mutex<()>>,
+    key_rate_limits: Arc<Mutex<api_keys::RateLimiter>>,
 }
 impl App {
     /// Marks dashboard state as changed. Call it after the change is visible.
@@ -381,6 +389,8 @@ struct ConnectionView<'a> {
     connection: &'a Connection,
     #[serde(rename = "hasKey")]
     has_key: bool,
+    #[serde(rename = "acpEnvNames", skip_serializing_if = "Vec::is_empty")]
+    acp_env_names: Vec<&'a String>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -409,6 +419,8 @@ struct Snapshot<'a> {
     relay_token_required: bool,
     local_setup: bool,
     port: u16,
+    api_keys: Vec<api_keys::ApiKeyView>,
+    api_key_settings: &'a api_keys::Settings,
 }
 type Failure = (Code, Cow<'static, str>);
 fn fail(code: Code, message: impl Into<Cow<'static, str>>) -> Failure {
@@ -505,9 +517,10 @@ async fn status(State(s): State<App>, h: HeaderMap) -> Result<Response, Failure>
     }
     let config = s.config.lock().unwrap().clone();
     let account_groups = s.groups.lock().unwrap().clone();
+    let now_ms = now();
     let (api_order, api_metrics) = {
         let metrics = s.metrics.lock().unwrap();
-        ranking::snapshot_views(&config, &metrics, now())
+        ranking::snapshot_views(&config, &metrics, now_ms)
     };
     let snapshot = Snapshot {
         proxies: &config.proxies,
@@ -533,6 +546,7 @@ async fn status(State(s): State<App>, h: HeaderMap) -> Result<Response, Failure>
             .map(|connection| ConnectionView {
                 connection,
                 has_key: config.api_keys.contains_key(&connection.id),
+                acp_env_names: connection.acp_env.keys().collect(),
             })
             .collect(),
         logs: s.logs.lock().unwrap().clone(),
@@ -541,6 +555,8 @@ async fn status(State(s): State<App>, h: HeaderMap) -> Result<Response, Failure>
         relay_token_required: !s.token.is_empty(),
         local_setup: s.local_setup,
         port: s.port,
+        api_keys: config.client_keys.iter().map(|k| k.view(now_ms)).collect(),
+        api_key_settings: &config.api_key_settings,
     };
     Ok(([(header::ETAG, tag)], Json(snapshot)).into_response())
 }
@@ -568,7 +584,7 @@ struct Edit {
     #[serde(default)]
     acp_args: Option<Vec<String>>,
     #[serde(default)]
-    acp_env: Option<std::collections::BTreeMap<String, String>>,
+    acp_env: Option<std::collections::BTreeMap<String, Option<String>>>,
     api_key: String,
     remove_key: bool,
     proxy: Option<String>,
@@ -965,12 +981,7 @@ async fn edit(
                     .into()
             };
             let args = acp_client::validate_args(e.acp_args.as_deref().unwrap_or(&[]))?;
-            let env = e
-                .acp_env
-                .as_ref()
-                .map(acp_client::validate_env)
-                .transpose()?
-                .unwrap_or_default();
+            let env = acp_client::resolve_env(e.acp_env.as_ref(), None)?;
             (cmd, icon, args, env)
         } else {
             let (url, favicon) = endpoint_urls(&e)?;
@@ -1088,12 +1099,13 @@ async fn edit(
                         Some(args) => acp_client::validate_args(args)?,
                         None => list[i].acp_args.clone(),
                     };
-                    let new_env = match e.acp_env.as_ref() {
-                        Some(env) => acp_client::validate_env(env)?,
-                        None => list[i].acp_env.clone(),
-                    };
                     let cmd_changed = url != list[i].url;
                     let args_changed = new_args != list[i].acp_args;
+                    let saved_env = (!cmd_changed && !args_changed).then_some(&list[i].acp_env);
+                    if saved_env.is_none() && e.acp_env.is_none() && !list[i].acp_env.is_empty() {
+                        return Err(fail(Code::BAD_REQUEST, "Re-enter or remove the saved variables when changing the ACP command or arguments."));
+                    }
+                    let new_env = acp_client::resolve_env(e.acp_env.as_ref(), saved_env)?;
                     let env_changed = new_env != list[i].acp_env;
                     if cmd_changed || args_changed || env_changed {
                         cfg.rules
@@ -1175,6 +1187,9 @@ async fn edit(
                 cfg.api_keys.remove(&e.id);
                 cfg.proxies.remove(&e.id);
                 cfg.api_keys.remove(&format!("proxy:{}", e.id));
+                for key in &mut cfg.client_keys {
+                    key.allowed_endpoints.retain(|id| id != &e.id);
+                }
                 if list.remove(i).active {
                     if let Some(a) = list.iter_mut().find(|a| a.provider == p) {
                         a.active = true;
@@ -1234,28 +1249,28 @@ async fn edit(
             }
         }
     }
-    let keys_changed = cfg.api_keys != s.config.lock().unwrap().api_keys;
+    let keys_changed = credentials::changed(&s.config.lock().unwrap(), &cfg);
     if keys_changed {
         cfg = tokio::task::spawn_blocking(move || credentials::protect(&mut cfg).map(|_| cfg))
             .await
             .map_err(|_| {
                 fail(
                     Code::INTERNAL_SERVER_ERROR,
-                    "Encryption task failed while protecting saved keys. Try again.",
+                    "Encryption task failed while protecting saved credentials. Try again.",
                 )
             })?
             .map_err(|err| match err.kind() {
                 std::io::ErrorKind::NotFound => fail(
                     Code::INTERNAL_SERVER_ERROR,
-                    "Could not find /usr/bin/systemd-creds to encrypt saved keys. Ensure systemd is installed.",
+                    "Could not find /usr/bin/systemd-creds to encrypt saved credentials. Ensure systemd is installed.",
                 ),
                 std::io::ErrorKind::PermissionDenied => fail(
                     Code::INTERNAL_SERVER_ERROR,
-                    "Permission denied while running systemd-creds to encrypt saved keys.",
+                    "Permission denied while running systemd-creds to encrypt saved credentials.",
                 ),
                 _ => fail(
                     Code::INTERNAL_SERVER_ERROR,
-                    "Could not encrypt saved keys with systemd-creds. Verify user credential support is available and try again.",
+                    "Could not encrypt saved credentials with systemd-creds. Verify user credential support is available and try again.",
                 ),
             })?;
     }
@@ -1402,25 +1417,21 @@ async fn relay_models(State(s): State<App>, req: Request) -> Result<Response, Fa
     let headers = req.headers();
     let claude = req.uri().path().starts_with("/claude/");
     let anthropic_client = claude || headers.contains_key("anthropic-version");
-    if if s.token.is_empty() {
-        !has_api_key(headers)
-    } else {
-        headers
-            .get("x-viberouter-token")
-            .is_none_or(|value| value.as_bytes() != s.token.as_bytes())
-            && !(claude && bearer_key(headers) == Some(s.token.as_str()))
-    } {
-        return Err(fail(Code::UNAUTHORIZED, "Supply the gateway credential"));
-    }
+    let cfg = s.config.lock().unwrap().clone();
+    let auth_key = api_keys::authorize_relay(&s, &cfg, headers, claude, true)?;
     let start = std::time::Instant::now();
     let client = if anthropic_client { "claude" } else { "codex" };
-    let cfg = s.config.lock().unwrap().clone();
-    let has_saved_api = cfg
-        .connections
-        .iter()
-        .any(|c| is_endpoint(&c.provider) && endpoint_ready(&cfg, c));
-    let subscription_allowed =
-        !anthropic_client && !cfg.priorities.get(client).copied().unwrap_or(false);
+    let restricted_endpoints = auth_key
+        .as_ref()
+        .is_some_and(|k| !k.allowed_endpoints.is_empty());
+    let has_saved_api = cfg.connections.iter().any(|c| {
+        is_endpoint(&c.provider)
+            && endpoint_ready(&cfg, c)
+            && auth_key.as_ref().is_none_or(|k| k.allows_endpoint(&c.id))
+    });
+    let subscription_allowed = !restricted_endpoints
+        && !anthropic_client
+        && !cfg.priorities.get(client).copied().unwrap_or(false);
     let subscription = subscription_allowed && codex_oauth(headers);
     let log_path = path_for_log(req.uri().path()).to_owned();
     let mut native_catalog = None;
@@ -1458,15 +1469,9 @@ async fn relay_models(State(s): State<App>, req: Request) -> Result<Response, Fa
                 ) {
                     auth_headers.insert("authorization", bearer);
                     auth_headers.insert("chatgpt-account-id", account);
-                    if let Ok(response) = codex_catalog(
-                        &s,
-                        &cfg,
-                        &auth_headers,
-                        req.uri().query(),
-                        &log_path,
-                        false,
-                    )
-                    .await
+                    if let Ok(response) =
+                        codex_catalog(&s, &cfg, &auth_headers, req.uri().query(), &log_path, false)
+                            .await
                     {
                         if response.status().is_success() {
                             let body = Body::from_stream(response.bytes_stream());
@@ -1504,8 +1509,36 @@ async fn relay_models(State(s): State<App>, req: Request) -> Result<Response, Fa
             }
         }
     }
+    if restricted_endpoints {
+        if let Some(key) = auth_key.as_ref() {
+            cfg.connections
+                .retain(|c| !is_endpoint(&c.provider) || key.allows_endpoint(&c.id));
+        }
+    }
     for id in routing::advertised_models(&cfg) {
         ids.entry(routing::normalized(&id)).or_insert(id);
+    }
+    if let Some(key) = auth_key
+        .as_ref()
+        .filter(|k| !k.allowed_models.is_empty())
+    {
+        ids.retain(|_, id| api_keys::allows_model(&key.allowed_models, id));
+        if let Some(native) = native_catalog.as_mut() {
+            if let Some(entries) = native["models"].as_array_mut() {
+                entries.retain(|entry| {
+                    entry["slug"]
+                        .as_str()
+                        .is_none_or(|id| api_keys::allows_model(&key.allowed_models, id))
+                });
+            }
+            if let Some(entries) = native["data"].as_array_mut() {
+                entries.retain(|entry| {
+                    entry["id"]
+                        .as_str()
+                        .is_none_or(|id| api_keys::allows_model(&key.allowed_models, id))
+                });
+            }
+        }
     }
     let mut ids: Vec<_> = ids.into_values().collect();
     ids.sort_unstable();
@@ -1637,29 +1670,21 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
     } else {
         None
     };
-    if !session {
-        if s.token.is_empty() {
-            if !has_api_key(req.headers()) {
-                return Err(fail(
-                    Code::UNAUTHORIZED,
-                    "Supply a bearer token or X-API-Key",
-                ));
-            }
-        } else if req
-            .headers()
-            .get("x-viberouter-token")
-            .is_none_or(|v| v.as_bytes() != s.token.as_bytes())
-            && !(claude_client && bearer_key(req.headers()) == Some(s.token.as_str()))
-        {
-            return Err(fail(Code::UNAUTHORIZED, "Local token required"));
-        }
-    }
     let cfg = s.config.lock().unwrap().clone();
+    let auth_key = if !session {
+        api_keys::authorize_relay(&s, &cfg, req.headers(), claude_client, false)?
+    } else {
+        None
+    };
+    let client_key_id = auth_key.as_ref().map(|k| k.id.as_str());
+    let restricted_endpoints = auth_key
+        .as_ref()
+        .is_some_and(|k| !k.allowed_endpoints.is_empty());
     let messages = is_messages(path);
     let native = if messages { "anthropic" } else { "openai" };
     let client_name = if messages { "claude" } else { "codex" };
     let api_first = cfg.priorities.get(client_name).copied();
-    let subscription = if session || api_first == Some(true) {
+    let subscription = if session || restricted_endpoints || api_first == Some(true) {
         None
     } else if messages && claude_oauth(req.headers()) {
         Some(RelayTarget::subscription(
@@ -1676,22 +1701,34 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
     } else {
         None
     };
-    let local_codex_accounts = if !session && subscription.is_none() && api_first != Some(true) {
-        codex::subscription_accounts(&cfg)
-    } else {
-        Vec::new()
-    };
-    let mut saved_apis = cfg
-        .connections
-        .iter()
-        .filter(|c| is_endpoint(&c.provider) && endpoint_ready(&cfg, c));
+    let local_codex_accounts =
+        if !session && !restricted_endpoints && subscription.is_none() && api_first != Some(true) {
+            codex::subscription_accounts(&cfg)
+        } else {
+            Vec::new()
+        };
+    let mut saved_apis = cfg.connections.iter().filter(|c| {
+        is_endpoint(&c.provider)
+            && endpoint_ready(&cfg, c)
+            && auth_key.as_ref().is_none_or(|k| k.allows_endpoint(&c.id))
+    });
     let first_api = saved_apis.next();
     if !session
-        && (first_api.is_some()
+        && (auth_key.is_some()
+            || first_api.is_some()
             || api_first == Some(true)
             || (!local_codex_accounts.is_empty() && req.method() == axum::http::Method::POST))
     {
         if req.method() == axum::http::Method::GET {
+            if auth_key
+                .as_ref()
+                .is_some_and(api_keys::AuthorizedKey::has_restrictions)
+            {
+                return Err(fail(
+                    Code::UPGRADE_REQUIRED,
+                    "Use HTTP POST for restricted API keys",
+                ));
+            }
             // The handshake arrives before response.create identifies the model.
             if let Some(endpoint) = first_api.filter(|endpoint| {
                 subscription.is_none()
@@ -1699,20 +1736,35 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
                     && saved_apis.next().is_none()
                     && !cfg.disabled_models.contains_key(&endpoint.id)
             }) {
-                return forward(&s, &cfg, req, RelayTarget::api(&cfg, endpoint), None)
-                    .await?
-                    .respond()
-                    .await;
+                return forward(
+                    &s,
+                    &cfg,
+                    req,
+                    RelayTarget::api(&cfg, endpoint),
+                    None,
+                    client_key_id,
+                )
+                .await?
+                .respond()
+                .await;
             }
             return Err(fail(
                 Code::UPGRADE_REQUIRED,
                 "Use HTTP POST for per-request model routing",
             ));
         }
-        return relay_for_model(&s, cfg, req, subscription, local_codex_accounts).await;
+        return relay_for_model(
+            &s,
+            cfg,
+            req,
+            subscription,
+            local_codex_accounts,
+            auth_key.as_ref(),
+        )
+        .await;
     }
     if let Some(subscription) = subscription {
-        return forward(&s, &cfg, req, subscription, None)
+        return forward(&s, &cfg, req, subscription, None, client_key_id)
             .await?
             .respond()
             .await;
@@ -1759,7 +1811,16 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
                 "This model is disabled on the selected API endpoint",
             ));
         }
-        return acp_client::relay(&s, &cfg, endpoint, parts.uri.path(), &input, &model).await;
+        return acp_client::relay(
+            &s,
+            &cfg,
+            endpoint,
+            parts.uri.path(),
+            &input,
+            &model,
+            client_key_id,
+        )
+        .await;
     }
 
     let restricted = cfg.disabled_models.contains_key(&endpoint.id);
@@ -1801,10 +1862,17 @@ async fn relay(State(s): State<App>, req: Request) -> Result<Response, Failure> 
     let routed = input
         .as_ref()
         .map(|(value, model, body)| (value, model.as_str(), body));
-    forward(&s, &cfg, req, RelayTarget::api(&cfg, endpoint), routed)
-        .await?
-        .respond()
-        .await
+    forward(
+        &s,
+        &cfg,
+        req,
+        RelayTarget::api(&cfg, endpoint),
+        routed,
+        client_key_id,
+    )
+    .await?
+    .respond()
+    .await
 }
 
 fn is_messages(path: &str) -> bool {
@@ -1916,26 +1984,45 @@ async fn relay_for_model(
     req: Request,
     subscription: Option<RelayTarget<'_>>,
     local_codex_accounts: Vec<codex::SubscriptionAuth>,
+    auth_key: Option<&api_keys::AuthorizedKey>,
 ) -> Result<Response, Failure> {
+    let client_key_id = auth_key.map(|k| k.id.as_str());
+    let restricted_endpoints = auth_key.is_some_and(|k| !k.allowed_endpoints.is_empty());
     let (parts, body) = req.into_parts();
     let body = read_relay_body(body).await?;
-    let mut last_attempt = None;
-    if let Some(subscription) = subscription {
-        let req = Request::from_parts(parts.clone(), Body::from(body.clone()));
-        let attempt = forward(s, &cfg, req, subscription, None)
-            .await
-            .map(Attempt::Forwarded);
-        if attempt.as_ref().is_ok_and(Attempt::is_success) {
-            return attempt?.respond().await;
+    let parsed_request = model_request(&body);
+    if let Some(key) = auth_key {
+        let (input, model) = match &parsed_request {
+            Ok(pair) => pair,
+            Err(error) => return Err(error.clone()),
+        };
+        if !api_keys::allows_model(&key.allowed_models, model) {
+            return Err(fail(
+                Code::FORBIDDEN,
+                format!("API key is not allowed to use model {model}"),
+            ));
         }
-        last_attempt = Some(attempt);
+        api_keys::check_max_tokens(key.max_tokens_per_request, input)?;
     }
-    let (input, model) = match model_request(&body) {
+    let mut last_attempt = None;
+    if !restricted_endpoints {
+        if let Some(subscription) = subscription {
+            let req = Request::from_parts(parts.clone(), Body::from(body.clone()));
+            let attempt = forward(s, &cfg, req, subscription, None, client_key_id)
+                .await
+                .map(Attempt::Forwarded);
+            if attempt.as_ref().is_ok_and(Attempt::is_success) {
+                return attempt?.respond().await;
+            }
+            last_attempt = Some(attempt);
+        }
+    }
+    let (input, model) = match parsed_request {
         Ok(request) => request,
         Err(error) => return last_attempt.unwrap_or(Err(error))?.respond().await,
     };
     let count_tokens = parts.uri.path().ends_with("/count_tokens");
-    if !count_tokens && !local_codex_accounts.is_empty() {
+    if !count_tokens && !restricted_endpoints && !local_codex_accounts.is_empty() {
         if let Some(upstream_model) = codex::matches_model(&cfg, &model) {
             for auth in &local_codex_accounts {
                 let req = Request::from_parts(parts.clone(), Body::empty());
@@ -1945,6 +2032,7 @@ async fn relay_for_model(
                     req,
                     RelayTarget::local_codex(auth),
                     Some((&input, upstream_model.as_str(), &body)),
+                    client_key_id,
                 )
                 .await
                 .map(Attempt::Forwarded);
@@ -1962,15 +2050,26 @@ async fn relay_for_model(
         }
         let metrics = s.metrics.lock().unwrap().clone();
         for (endpoint, upstream_model) in routing::apis_for_model(&cfg, &metrics, &model, now()) {
+            if auth_key.is_some_and(|k| !k.allows_endpoint(&endpoint.id)) {
+                continue;
+            }
             if (count_tokens && matches!(endpoint.provider.as_str(), "openai" | "acp"))
                 || !tried.insert(endpoint.id.clone())
             {
                 continue;
             }
             let attempt = if endpoint.provider == "acp" {
-                acp_client::relay(s, &cfg, endpoint, parts.uri.path(), &input, upstream_model)
-                    .await
-                    .map(Attempt::Direct)
+                acp_client::relay(
+                    s,
+                    &cfg,
+                    endpoint,
+                    parts.uri.path(),
+                    &input,
+                    upstream_model,
+                    client_key_id,
+                )
+                .await
+                .map(Attempt::Direct)
             } else {
                 let req = Request::from_parts(parts.clone(), Body::empty());
                 forward(
@@ -1979,6 +2078,7 @@ async fn relay_for_model(
                     req,
                     RelayTarget::api(&cfg, endpoint),
                     Some((&input, upstream_model, &body)),
+                    client_key_id,
                 )
                 .await
                 .map(Attempt::Forwarded)
@@ -1991,10 +2091,17 @@ async fn relay_for_model(
     }
     last_attempt
         .unwrap_or_else(|| {
-            Err(fail(
-                Code::NOT_FOUND,
-                format!("No enabled API endpoint offers {model}"),
-            ))
+            if restricted_endpoints {
+                Err(fail(
+                    Code::FORBIDDEN,
+                    format!("API key does not allow any endpoint offering {model}"),
+                ))
+            } else {
+                Err(fail(
+                    Code::NOT_FOUND,
+                    format!("No enabled API endpoint offers {model}"),
+                ))
+            }
         })?
         .respond()
         .await
@@ -2006,6 +2113,7 @@ async fn forward(
     mut req: Request,
     target: RelayTarget<'_>,
     routed: Option<(&Value, &str, &axum::body::Bytes)>,
+    client_key_id: Option<&str>,
 ) -> Result<Forwarded, Failure> {
     let start = Instant::now();
     let RelayTarget {
@@ -2075,6 +2183,12 @@ async fn forward(
             }
         });
     }
+    if client_key_id.is_some() && !subscription && saved_key.is_none() {
+        return Err(fail(
+            Code::SERVICE_UNAVAILABLE,
+            "Target API endpoint has no saved upstream API key configured",
+        ));
+    }
     if claude_client
         && !subscription
         && saved_key.is_none()
@@ -2125,7 +2239,8 @@ async fn forward(
         "content-encoding",
         "accept",
     ] {
-        if (saved_key.is_some() && matches!(name, "authorization" | "x-api-key"))
+        if ((saved_key.is_some() || (client_key_id.is_some() && !subscription))
+            && matches!(name, "authorization" | "x-api-key"))
             || (claude_client && !subscription && name == "authorization")
             || (subscription && name == "x-api-key")
             || (bridge && name.starts_with("anthropic-"))
@@ -2334,14 +2449,19 @@ async fn forward(
             }
         }
     }
-    Ok(Forwarded {
-        upstream: if !subscription
-            && code.is_success()
-            && !path_for_log(route).ends_with("count_tokens")
-        {
+    let count_tokens = path_for_log(route).ends_with("count_tokens");
+    let upstream = if code.is_success() {
+        if count_tokens {
+            if let Some(kid) = client_key_id {
+                api_keys::record_usage(s, kid, endpoint_id, "", provider, 0, 0, 0, 0).await;
+            }
+            response?
+        } else if !subscription || client_key_id.is_some() {
             billing::observe(
                 s.clone(),
-                proxy.into(),
+                (!subscription).then(|| proxy.to_owned()),
+                client_key_id.map(str::to_owned),
+                provider.to_owned(),
                 payload
                     .as_ref()
                     .and_then(|v| v["model"].as_str())
@@ -2351,7 +2471,12 @@ async fn forward(
             )
         } else {
             response?
-        },
+        }
+    } else {
+        response?
+    };
+    Ok(Forwarded {
+        upstream,
         requested_model,
         reverse_bridge,
         alternate_openai,
@@ -2526,8 +2651,9 @@ async fn serve() {
         .await
         .unwrap();
     let mut config = load();
-    credentials::unlock(&mut config).expect("Unlock API keys for this user");
-    let migrate = !config.api_keys.is_empty() && config.encrypted_keys.is_empty();
+    let migrate =
+        !config.api_keys.is_empty() || config.connections.iter().any(|c| !c.acp_env.is_empty());
+    credentials::unlock(&mut config).expect("Unlock credentials for this user");
     if migrate {
         credentials::protect(&mut config)
             .expect("Protect existing keys before migrating configuration");
@@ -2555,6 +2681,7 @@ async fn serve() {
         started: now(),
         revision: Default::default(),
         edit: Default::default(),
+        key_rate_limits: Default::default(),
         token: env::var("VIBEROUTER_TOKEN").unwrap_or_default(),
         clients: Default::default(),
         access: Default::default(),
@@ -2562,6 +2689,10 @@ async fn serve() {
     if journaled || migrate {
         let config = app.config.lock().unwrap().clone();
         if save(&app, config).await.is_err() {
+            if migrate {
+                eprintln!("Could not save encrypted credentials. Check the data directory permissions before restarting.");
+                std::process::exit(1);
+            }
             eprintln!("Could not merge the quota journal into config.json");
         }
     }
@@ -2594,6 +2725,7 @@ async fn serve() {
         )
         .route("/api/state", get(status))
         .route("/api/edit", post(edit))
+        .route("/api/keys", post(api_keys::manage))
         .route("/api/import/9router", post(import_9router::import_9router))
         .route("/api/models/{id}", get(models::list))
         .route("/api/models/{id}/test", post(models::probe))
