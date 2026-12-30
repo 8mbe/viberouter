@@ -5,7 +5,8 @@ const pinned=Bun.serve({port:0,hostname:"127.0.0.1",fetch:req=>Response.json({
  data:[{id:"pinned"}],
  proxyAuth:req.headers.get("proxy-authorization"),
 })})
-const start=()=>Bun.spawn(["target/release/viberouter"],{env:{...process.env,VIBEROUTER_HOME:root,VIBEROUTER_PORT:String(port),VIBEROUTER_TOKEN:"settings-test"},stderr:"inherit"})
+const bin=process.env.VR_BIN ?? "target/release/viberouter"
+const start=()=>Bun.spawn([bin],{env:{...process.env,CODEX_HOME:root,CLAUDE_CONFIG_DIR:root,VIBEROUTER_HOME:root,VIBEROUTER_PORT:String(port),VIBEROUTER_TOKEN:"settings-test"},stderr:"inherit"})
 let child=start()
 let cookie=""
 async function api(path:string,body?:object,status=200){
@@ -31,7 +32,7 @@ try{
  await api("edit",{action:"proxy",id:"global",label:"custom",url:"http://test:secret@127.0.0.1:"+server.port})
  await Bun.write(root+"/codex",'#!/bin/sh\nprintf "%s" "$HTTPS_PROXY"\n')
  await Bun.$`chmod +x ${root}/codex`
- const launch=async()=>await Bun.$`target/release/viberouter launch codex --version`.env({...process.env,VIBEROUTER_HOME:root,PATH:root+":"+process.env.PATH}).text()
+ const launch=async()=>await Bun.$`${bin} launch codex --version`.env({...process.env,VIBEROUTER_HOME:root,PATH:root+":"+process.env.PATH}).text()
  if(!(await launch()).endsWith(":"+server.port))throw Error("CLI did not inherit proxy")
  await api("edit",{action:"proxy",id:"codex",label:"direct"})
  if(await launch())throw Error("Account direct override failed")

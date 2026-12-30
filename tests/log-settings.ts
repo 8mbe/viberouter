@@ -11,6 +11,7 @@ function freePort(): number {
 
 interface LogSettings {
   enabled: boolean
+  detailLevel: "minimal" | "detailed"
   maxEntries: number
   logRequests: boolean
   logCountTokens: boolean
@@ -24,6 +25,7 @@ interface LogSettings {
 
 const DEFAULT_LOG_SETTINGS: LogSettings = {
   enabled: true,
+  detailLevel: "detailed",
   maxEntries: 200,
   logRequests: true,
   logCountTokens: true,
@@ -93,7 +95,7 @@ const relayHeaders = {
 }
 
 async function start() {
-  const child = Bun.spawn(["target/release/viberouter"], {
+  const child = Bun.spawn([process.env.VR_BIN ?? "target/release/viberouter"], {
     env,
     stdout: "pipe",
     stderr: "inherit",
@@ -347,6 +349,7 @@ try {
   // 12. Persistence across server restart
   const persistedSettings: LogSettings = {
     enabled: false,
+    detailLevel: "minimal",
     maxEntries: 42,
     logRequests: false,
     logCountTokens: false,

@@ -1,16 +1,22 @@
-import React from "react"
-import { AlertCircle, ChevronRight, Terminal } from "lucide-react"
+import React, { useEffect, useState } from "react"
+import { AlertCircle, ChevronRight, Clock, RotateCcw, Terminal } from "lucide-react"
 import {
+  buildAccountAliases,
   cliProviders,
+  formatCountdown,
+  formatError,
   names,
   type Category,
   type Connection,
+  type CooldownView,
   type DialogState,
+  type EmailDisplay,
   type Page,
   type Provider,
   type Snapshot,
 } from "@/lib/types"
-import { CopyButton, ProviderIcon } from "@/components/brand-icons"
+import { cn } from "@/lib/utils"
+import { AccountName, CopyButton, ProviderIcon } from "@/components/brand-icons"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -66,6 +72,8 @@ export interface ProvidersViewProps {
   rowErrors: Record<string, string>
   rowNotices: Record<string, string>
   signingIn: boolean
+  cooldowns?: CooldownView[]
+  emailDisplay?: EmailDisplay
   connections: (p: Provider) => Connection[]
   installed: (p: Provider) => boolean
   onGo: (next: Page, nextCategory?: Category) => void
@@ -74,6 +82,7 @@ export interface ProvidersViewProps {
   onSelectConnection: (id: string, feedbackKey: string) => void
   onStartLogin: (provider: Provider, id?: string) => void
   onOpenSetup: (client: "codex" | "claude") => void
+  onClearCooldown?: (id: string) => Promise<void>
 }
 
 export function ProvidersView({
@@ -83,6 +92,8 @@ export function ProvidersView({
   rowErrors,
   rowNotices,
   signingIn,
+  cooldowns = [],
+  emailDisplay = "no",
   connections,
   installed,
   onGo,
@@ -91,9 +102,50 @@ export function ProvidersView({
   onSelectConnection,
   onStartLogin,
   onOpenSetup,
+  onClearCooldown,
 }: ProvidersViewProps) {
+  const [tickNow, setTickNow] = useState(() => Date.now())
+  const [clearingId, setClearingId] = useState<string>()
+  const [clearError, setClearError] = useState<string>()
+
+  const hasActiveCooldown = cooldowns.some(cd => cd.cooldownUntil > tickNow)
+
+  useEffect(() => {
+    if (!cooldowns.length) return
+    const id = window.setInterval(() => setTickNow(Date.now()), 1000)
+    return () => window.clearInterval(id)
+  }, [cooldowns.length, hasActiveCooldown])
+
+  const activeCooldownMap = new Map<string, CooldownView>()
+  for (const cd of cooldowns) {
+    if (cd.cooldownUntil > tickNow) {
+      activeCooldownMap.set(cd.targetId, cd)
+    }
+  }
+  const aliases = buildAccountAliases(data.connections)
+  const aliasFor = (acc: Connection) => aliases[acc.id] ?? acc.label
+
+  async function handleClearCooldown(targetId: string) {
+    if (!onClearCooldown || clearingId) return
+    setClearingId(targetId)
+    setClearError(undefined)
+    try {
+      await onClearCooldown(targetId)
+    } catch (e) {
+      setClearError(formatError(e, "clear cooldown"))
+    } finally {
+      setClearingId(undefined)
+    }
+  }
+
   return (
     <div className="flex flex-col gap-5">
+      {clearError && (
+        <Alert variant="destructive">
+          <AlertCircle />
+          <AlertDescription>{clearError}</AlertDescription>
+        </Alert>
+      )}
       <Card>
         <CardHeader>
           <CardTitle>Official CLIs</CardTitle>
@@ -168,7 +220,11 @@ export function ProvidersView({
                             <SelectGroup>
                               {group.map(a => (
                                 <SelectItem key={a.id} value={a.id}>
-                                  {a.label}
+                                  <AccountName
+                                    label={a.label}
+                                    alias={aliasFor(a)}
+                                    display={emailDisplay}
+                                  />
                                 </SelectItem>
                               ))}
                             </SelectGroup>
@@ -182,6 +238,61 @@ export function ProvidersView({
                         {c && data.codex[c.id] && (
                           <span className="text-xs text-muted-foreground">{data.codex[c.id]}</span>
                         )}
+
+                        {emailDisplay !== "no" && c?.email && (
+                          <span
+                            className={cn(
+                              "max-w-52 truncate text-xs text-muted-foreground",
+                              emailDisplay === "blurred" && "blur-[4px] select-none",
+                            )}
+                          >
+                            {c.email}
+                          </span>
+                        )}
+
+                        {group
+                          .map(a => ({ account: a, cd: activeCooldownMap.get(a.id) }))
+                          .filter((item): item is { account: Connection; cd: CooldownView } => !!item.cd)
+                          .map(({ account, cd }) => (
+                            <div key={account.id} className="flex flex-wrap items-center gap-1.5">
+                              <Badge
+                                variant="warning"
+                                className="tabular-nums"
+                                title={cd.reason || undefined}
+                              >
+                                <Clock data-icon="inline-start" />
+                                {group.length > 1 && (
+                                  <>
+                                    <AccountName
+                                      label={account.label}
+                                      alias={aliasFor(account)}
+                                      display={emailDisplay}
+                                    />
+                                    :{" "}
+                                  </>
+                                )}
+                                Cooling · {formatCountdown(cd.cooldownUntil - tickNow)}
+                              </Badge>
+                              {onClearCooldown && (
+                                <Button
+                                  variant="ghost"
+                                  size="xs"
+                                  disabled={clearingId === account.id}
+                                  onClick={() => void handleClearCooldown(account.id)}
+                                  className="h-5 px-1.5 text-[11px]"
+                                >
+                                  {clearingId === account.id ? (
+                                    <Spinner className="size-3" />
+                                  ) : (
+                                    <>
+                                      <RotateCcw className="size-3 mr-1" />
+                                      Clear
+                                    </>
+                                  )}
+                                </Button>
+                              )}
+                            </div>
+                          ))}
 
                         {rowNotices[selectKey] && (
                           <Badge variant="success" role="status">

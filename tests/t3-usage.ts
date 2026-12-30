@@ -73,7 +73,7 @@ function makeReading(short: number, week: number, shortReset: number, weekReset:
 }
 
 async function startServer(env: Record<string, string>) {
-  const bin = process.cwd() + "/target/release/viberouter"
+  const bin = process.env.VR_BIN ?? "target/release/viberouter"
   const child = Bun.spawn([bin], { env, stdout: "pipe", stderr: "inherit" })
   const { done } = await child.stdout.getReader().read()
   check(!done, "Server failed to start")
@@ -159,7 +159,7 @@ async function apiCall(
 
 async function runScenario1() {
   const root = (await Bun.$`mktemp -d`.text()).trim()
-  const port = 18741
+  const port = 18743
   const baseUrl = `http://127.0.0.1:${port}`
   const now = Date.now()
   const nowSec = Math.floor(now / 1000)
@@ -435,7 +435,7 @@ async function runScenario1() {
 
 async function runScenario2() {
   const root = (await Bun.$`mktemp -d`.text()).trim()
-  const port = 18742
+  const port = 18744
   const baseUrl = `http://127.0.0.1:${port}`
   const token = "hub-secret-token"
   const now = Date.now()

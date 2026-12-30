@@ -1,5 +1,20 @@
 import { expect, test } from "bun:test"
-import { agyModels, agyPlanBadge, bucketForecast, combinedTimeline, evenPaceLeft, hasQuota, hour, nearestQuotaLine, paceTimeline, quotaAt } from "../ui/quota"
+import {
+  aggregateProviderQuotas,
+  aggregateTimeline,
+  agyModels,
+  agyPlanBadge,
+  bucketForecast,
+  combinedTimeline,
+  computeDrainRateSeries,
+  evenPaceLeft,
+  hasQuota,
+  hour,
+  intervalToMs,
+  nearestQuotaLine,
+  paceTimeline,
+  quotaAt,
+} from "../ui/quota"
 
 const now = Date.UTC(2026, 11, 26)
 
@@ -183,4 +198,158 @@ test("bucketForecast projects usage drops, exhaustion, and stays empty without a
   // Unknown window or past reset returns empty
   expect(bucketForecast([[now - 5 * min, 1], [now, 0.8]], "unknown", reset)).toEqual([])
   expect(bucketForecast([[now - 5 * min, 1], [now, 0.8]], "5h", now)).toEqual([])
+})
+
+test("aggregateProviderQuotas sums multi-account capacity and classifies ready, cooling, and exhausted", () => {
+  const accounts = [
+    { id: "a1", label: "Work 1", readings: [{ time: now, short: 100, week: 100, short_reset: now + 3 * hour, week_reset: now + 48 * hour }] },
+    { id: "a2", label: "Work 2", readings: [{ time: now, short: 100, week: 100, short_reset: now + 3 * hour, week_reset: now + 48 * hour }] },
+    { id: "a3", label: "Work 3", readings: [{ time: now, short: 100, week: 100, short_reset: now + 3 * hour, week_reset: now + 48 * hour }] },
+    { id: "a4", label: "Work 4", readings: [{ time: now, short: 100, week: 100, short_reset: now + 3 * hour, week_reset: now + 48 * hour }] },
+    { id: "a5", label: "Work 5", readings: [{ time: now, short: 100, week: 100, short_reset: now + 3 * hour, week_reset: now + 48 * hour }] },
+    { id: "a6", label: "Work 6", readings: [{ time: now, short: 100, week: 100, short_reset: now + 3 * hour, week_reset: now + 48 * hour }] },
+    { id: "a7", label: "Work 7", readings: [{ time: now, short: 90, week: 95, short_reset: now + 3 * hour, week_reset: now + 48 * hour }] },
+  ]
+  const summary = aggregateProviderQuotas(accounts, {}, [], now)
+  expect(summary.totalRemaining).toBe(690)
+  expect(summary.totalCapacity).toBe(700)
+  expect(summary.remainingPercent).toBeCloseTo(98.6, 1)
+  expect(summary.accountCount).toBe(7)
+  expect(summary.readyCount).toBe(7)
+  expect(summary.coolingCount).toBe(0)
+  expect(summary.exhaustedCount).toBe(0)
+  expect(summary.limitingLabel).toBe("Work 7")
+
+  const withStates = aggregateProviderQuotas(
+    [
+      ...accounts.slice(0, 5),
+      { id: "a6", label: "Cooling", readings: [{ time: now, short: 50, week: 80, short_reset: now + 3 * hour, week_reset: now + 48 * hour }] },
+      { id: "a7", label: "Empty", readings: [{ time: now, short: 0, week: 40, short_reset: now + 3 * hour, week_reset: now + 48 * hour }] },
+    ],
+    {},
+    [
+      { targetId: "a6", cooldownUntil: now + 60_000 },
+      { targetId: "a5", cooldownUntil: now - 1_000 },
+    ],
+    now,
+  )
+  expect(withStates.readyCount).toBe(5)
+  expect(withStates.coolingCount).toBe(1)
+  expect(withStates.exhaustedCount).toBe(1)
+  expect(withStates.limitingLabel).toBe("Empty")
+  expect(withStates.totalRemaining).toBe(550)
+})
+
+test("aggregateTimeline merges staggered reset windows and emits reset step events", () => {
+  const accounts = [
+    {
+      id: "c1",
+      label: "Alpha",
+      readings: [
+        { time: now - 60 * 60000, short: 80, week: 90, short_reset: now + 1 * hour, week_reset: now + 48 * hour },
+        { time: now, short: 60, week: 85, short_reset: now + 1 * hour, week_reset: now + 48 * hour },
+      ],
+    },
+    {
+      id: "c2",
+      label: "Beta",
+      readings: [
+        { time: now - 60 * 60000, short: 50, week: 80, short_reset: now + 3 * hour, week_reset: now + 48 * hour },
+        { time: now, short: 30, week: 75, short_reset: now + 3 * hour, week_reset: now + 48 * hour },
+      ],
+    },
+  ]
+  const tl = aggregateTimeline(accounts, {}, now, { lookbackMs: 6 * hour, scenario: "idle" })
+  expect(tl.maxCapacity).toBe(200)
+  expect(tl.observed.length).toBeGreaterThanOrEqual(2)
+  expect(tl.observed.at(-1)?.left).toBe(90)
+  expect(tl.hourlyDrainRate).toBe(0)
+  expect(tl.resetEvents.length).toBeGreaterThanOrEqual(2)
+  expect(tl.resetEvents[0].accountLabel).toBe("Alpha")
+  expect(tl.resetEvents[0].time).toBe(now + 1 * hour)
+  expect(tl.resetEvents.some(ev => ev.accountLabel === "Beta" && ev.time === now + 3 * hour)).toBeTrue()
+  // Combined forecast steps upward at Alpha's reset, then again at Beta's reset.
+  const atAlpha = tl.forecast.filter(p => p.time === now + 1 * hour)
+  expect(atAlpha.length).toBe(2)
+  expect(atAlpha[1].left).toBeGreaterThan(atAlpha[0].left)
+})
+
+test("computeDrainRateSeries calculates %/h, ignores reset jumps, and guards clock skew", () => {
+  const rate = computeDrainRateSeries(
+    [
+      { time: now, left: 100 },
+      { time: now + 30 * 60000, left: 90 },
+      { time: now + 60 * 60000, left: 80 },
+    ],
+    hour,
+  )
+  expect(rate.length).toBe(2)
+  expect(rate[0].left).toBeCloseTo(20, 1)
+  expect(rate[1].left).toBeCloseTo(20, 1)
+
+  // Reset jump (20 -> 100) must not produce negative drain rate
+  const withReset = computeDrainRateSeries(
+    [
+      { time: now, left: 40 },
+      { time: now + 60 * 60000, left: 20 },
+      { time: now + 61 * 60000, left: 100 },
+      { time: now + 121 * 60000, left: 90 },
+    ],
+    hour,
+  )
+  expect(withReset.every(p => p.left >= 0 && Number.isFinite(p.left))).toBeTrue()
+  expect(withReset.at(-1)?.left).toBeCloseTo(10, 1)
+
+  // Clock skew / non-increasing timestamps are skipped
+  const skewed = computeDrainRateSeries(
+    [
+      { time: now + 60 * 60000, left: 100 },
+      { time: now + 30 * 60000, left: 80 },
+      { time: now + 60 * 60000, left: 70 },
+      { time: now + 120 * 60000, left: 60 },
+    ],
+    hour,
+  )
+  expect(skewed.length).toBe(1)
+  expect(skewed[0].left).toBeCloseTo(40, 1)
+  expect(computeDrainRateSeries([{ time: now, left: 50 }], hour)).toEqual([])
+})
+
+test("combinedTimeline respects lookbackMs and idle, even, and custom scenarios", () => {
+  expect(intervalToMs("1h")).toBe(hour)
+  expect(intervalToMs("6h")).toBe(6 * hour)
+  expect(intervalToMs("24h")).toBe(24 * hour)
+  expect(intervalToMs("7d")).toBe(7 * 24 * hour)
+
+  const history = [
+    { time: now - 12 * hour, short: 100, week: 90, short_reset: now + 2 * hour, week_reset: now + 48 * hour },
+    { time: now - 3 * hour, short: 80, week: 85, short_reset: now + 2 * hour, week_reset: now + 48 * hour },
+    { time: now - 30 * 60000, short: 60, week: 80, short_reset: now + 2 * hour, week_reset: now + 48 * hour },
+    { time: now, short: 50, week: 78, short_reset: now + 2 * hour, week_reset: now + 48 * hour },
+  ]
+
+  const oneHour = combinedTimeline(history, now, { lookbackMs: intervalToMs("1h") })
+  const day = combinedTimeline(history, now, { lookbackMs: intervalToMs("24h") })
+  expect(oneHour.observed.length).toBe(2)
+  expect(day.observed.length).toBe(4)
+
+  const idle = combinedTimeline(history, now, { lookbackMs: 6 * hour, scenario: "idle" })
+  expect(idle.forecast.length).toBeGreaterThan(1)
+  // Stays flat at 50 until short_reset
+  const beforeReset = idle.forecast.find(p => p.time === now + 2 * hour)
+  expect(beforeReset?.left).toBe(50)
+
+  const even = combinedTimeline(history, now, { lookbackMs: 6 * hour, scenario: "even" })
+  expect(even.forecast.length).toBeGreaterThan(1)
+  const evenAtReset = even.forecast.find(p => p.time === now + 2 * hour)
+  expect(evenAtReset?.left).toBeCloseTo(0, 1)
+
+  const custom = combinedTimeline(history, now, {
+    lookbackMs: 6 * hour,
+    scenario: "custom",
+    customRatePerHour: 50,
+  })
+  const customEmpty = custom.forecast.find(p => p.left === 0)
+  expect(customEmpty).toBeDefined()
+  expect(customEmpty!.time - now).toBeCloseTo(hour, -4)
 })

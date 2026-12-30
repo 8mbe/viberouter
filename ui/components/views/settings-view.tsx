@@ -3,9 +3,11 @@ import { Logs, Plug, Shield, SlidersHorizontal } from "lucide-react"
 import type {
   Category,
   Connection,
+  EmailDisplay,
   LogSettings,
   ModelTestSettings,
   Priorities,
+  SchedulerSettings,
   Snapshot,
 } from "@/lib/types"
 import { Login } from "@/components/auth/login"
@@ -16,8 +18,10 @@ import { ModelTestSettingsPanel } from "@/components/settings/model-test-setting
 import { ProxySettings } from "@/components/settings/proxy-settings"
 import { RoutingSettings } from "@/components/settings/routing-settings"
 import { T3UsageSettings } from "@/components/settings/t3-usage-settings"
+import { Card, CardContent } from "@/components/ui/card"
 import { Separator } from "@/components/ui/separator"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 
 const settingsTabs: {
   key: Category
@@ -38,8 +42,10 @@ export interface SettingsViewProps {
   autoRankEnabled: boolean
   logSettings: LogSettings
   modelTestSettings: ModelTestSettings
+  emailDisplay: EmailDisplay
   updated: number
   onSelectCategory: (tab: Category) => void
+  onChangeEmailDisplay: (next: EmailDisplay) => void
   onAutoRank: (enabled: boolean) => Promise<void>
   onResetMetrics: () => Promise<void>
   onOpenAPIs: () => void
@@ -48,6 +54,7 @@ export interface SettingsViewProps {
   onSaveLogSettings: (next: LogSettings) => Promise<void>
   onClearLogs: () => Promise<void>
   onSaveModelTestSettings: (next: ModelTestSettings) => Promise<void>
+  onSaveSchedulerSettings?: (next: SchedulerSettings) => Promise<void>
   onSaveProxy: (body: object) => Promise<void>
   onRefresh: () => Promise<void>
 }
@@ -61,8 +68,10 @@ export function SettingsView({
   autoRankEnabled,
   logSettings,
   modelTestSettings,
+  emailDisplay,
   updated,
   onSelectCategory,
+  onChangeEmailDisplay,
   onAutoRank,
   onResetMetrics,
   onOpenAPIs,
@@ -71,6 +80,7 @@ export function SettingsView({
   onSaveLogSettings,
   onClearLogs,
   onSaveModelTestSettings,
+  onSaveSchedulerSettings,
   onSaveProxy,
   onRefresh,
 }: SettingsViewProps) {
@@ -95,13 +105,17 @@ export function SettingsView({
         <div className="flex flex-col gap-8">
           <RoutingSettings
             endpoints={orderedEndpoints}
+            cliConnections={cliConnections}
             saved={data.priorities}
             rules={data.rules}
             disabledModels={data.disabledModels}
             autoRank={autoRankEnabled}
             apiMetrics={data.apiMetrics}
+            schedulerSettings={data.schedulerSettings}
+            emailDisplay={emailDisplay}
             onAutoRank={onAutoRank}
             onResetMetrics={onResetMetrics}
+            onSaveSchedulerSettings={onSaveSchedulerSettings}
             openAPIs={onOpenAPIs}
             save={onSavePriorities}
           />
@@ -109,6 +123,7 @@ export function SettingsView({
           <LimitsSettings
             data={data}
             accounts={cliConnections}
+            emailDisplay={emailDisplay}
             updated={updated}
             save={onSaveAutoStartLimits}
           />
@@ -117,6 +132,54 @@ export function SettingsView({
             settings={modelTestSettings}
             save={onSaveModelTestSettings}
           />
+          <Separator />
+          <section className="flex flex-col gap-4">
+            <div className="flex flex-col gap-1">
+              <h2 className="text-lg font-semibold tracking-tight">Privacy &amp; display</h2>
+              <p className="text-sm text-muted-foreground">
+                Control whether account identifiers appear in the dashboard.
+              </p>
+            </div>
+            <Card>
+              <CardContent className="py-4">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="text-sm font-medium">Show email</span>
+                    <span className="text-xs text-muted-foreground">
+                      {emailDisplay === "no"
+                        ? "Account names and emails are hidden (shown as Account 1, Account 2, …)."
+                        : emailDisplay === "blurred"
+                          ? "Account names and emails are blurred for screenshot privacy."
+                          : "Account names and emails are shown in plain text."}
+                    </span>
+                  </div>
+                  <ToggleGroup
+                    type="single"
+                    variant="outline"
+                    size="sm"
+                    spacing={0}
+                    aria-label="Show email"
+                    value={emailDisplay}
+                    onValueChange={v => {
+                      if (v === "no" || v === "blurred" || v === "yes") {
+                        onChangeEmailDisplay(v)
+                      }
+                    }}
+                  >
+                    <ToggleGroupItem value="no" className="px-3">
+                      No
+                    </ToggleGroupItem>
+                    <ToggleGroupItem value="blurred" className="px-3">
+                      Blurred
+                    </ToggleGroupItem>
+                    <ToggleGroupItem value="yes" className="px-3">
+                      Yes
+                    </ToggleGroupItem>
+                  </ToggleGroup>
+                </div>
+              </CardContent>
+            </Card>
+          </section>
         </div>
       </TabsContent>
 
@@ -137,6 +200,7 @@ export function SettingsView({
             data={data}
             accounts={cliConnections}
             endpoints={endpoints}
+            emailDisplay={emailDisplay}
             save={onSaveProxy}
           />
           <Separator />

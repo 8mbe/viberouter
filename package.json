@@ -3,7 +3,8 @@
   "license": "MIT",
   "scripts": {
     "build": "bun build ui/main.tsx --loader .svg:text --outdir dist --production && bunx @tailwindcss/cli -i ui/main.css -o dist/main.css --minify",
-    "start": "bun run build && cargo run --release"
+    "start": "bun run build && cargo run --release",
+    "test:unit": "bun test"
   },
   "dependencies": {
     "@lobehub/icons-static-svg": "^1.107.0",

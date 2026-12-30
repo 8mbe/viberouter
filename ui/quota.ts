@@ -4,6 +4,27 @@ const minute = 60000
 const shortWindow = 5 * hour
 const weekWindow = 7 * 24 * hour
 
+export type ProjectionScenario = "current" | "recent" | "idle" | "even" | "custom"
+export type BurnInterval = "1h" | "6h" | "24h" | "7d"
+
+export function intervalToMs(interval: BurnInterval): number {
+  switch (interval) {
+    case "1h": return hour
+    case "6h": return 6 * hour
+    case "24h": return 24 * hour
+    case "7d": return 7 * 24 * hour
+  }
+}
+
+export type CombinedTimelineOptions = {
+  lookbackMs?: number
+  scenario?: ProjectionScenario
+  customRatePerHour?: number
+}
+
+export type QuotaPoint = { time: number; left: number }
+export type ResetEvent = { time: number; accountLabel: string; delta: number }
+
 export function evenPaceLeft(period: string, reset: number, now: number) {
   const duration = period === "5h" ? shortWindow : period === "weekly" ? weekWindow : undefined
   if (!duration || !Number.isFinite(reset) || reset <= now) return undefined
@@ -11,7 +32,7 @@ export function evenPaceLeft(period: string, reset: number, now: number) {
 }
 
 type Period = "short" | "week"
-type Point = { time: number; left: number }
+type Point = QuotaPoint
 type Crossing = { level: number; earliest: number; latest: number; time: number }
 
 export function paceTimeline(last: Reading, now: number, weeklyScale?: number) {
@@ -191,34 +212,65 @@ function warmHistory(history: Reading[]) {
   return { rows: history.slice(Math.max(0, first - 1)), percent: Math.round(100 * cached / input) }
 }
 
-export function combinedTimeline(history: Reading[], now: number) {
+export function combinedTimeline(history: Reading[], now: number, opts?: CombinedTimelineOptions) {
   const last = history.at(-1)!
-  const warm = warmHistory(history)
-  const baselineShort = estimateUsage(history, "short", shortWindow)
-  const baselineWeek = estimateUsage(history, "week", weekWindow)
+  const lookbackMs = opts?.lookbackMs && opts.lookbackMs > 0 ? opts.lookbackMs : shortWindow
+  const scenario: ProjectionScenario = opts?.scenario ?? "current"
+  const windowForLookback = opts?.lookbackMs ? lookbackMs : shortWindow
+  const warm = scenario === "current" || scenario === "recent" ? warmHistory(history) : undefined
+  const baselineShort = estimateUsage(history, "short", windowForLookback)
+  const baselineWeek = estimateUsage(history, "week", Math.max(weekWindow, windowForLookback))
   const warmShort = warm && estimateUsage(warm.rows, "short", shortWindow)
   const warmWeek = warm && estimateUsage(warm.rows, "week", weekWindow)
-  const short = warmShort && warm
+  let short = warmShort && warm
     ? warmShort.crossings ? warmShort : {
         ...warmShort,
         rate: Math.min(baselineShort.rate, 1 / Math.max(1, last.time - warm.rows[0].time)),
       }
     : baselineShort
-  const week = warmWeek?.crossings ? warmWeek : baselineWeek
+  let week = warmWeek?.crossings ? warmWeek : baselineWeek
   const cachePercent = warm?.percent
   const { scale: weeklyScale, crossings: weeklyCrossings } = estimateWeeklyScale(history)
-  const weeklyRate = weeklyScale ? short.rate / weeklyScale : week.rate
+  let weeklyRate = weeklyScale ? short.rate / weeklyScale : week.rate
   const sparseWeekly = weeklyCrossings <= 2
+
+  if (scenario === "recent") {
+    const recentSpan = Math.max(30 * minute, Math.min(lookbackMs, 2 * hour))
+    const recentRows = history.filter(r => r.time >= last.time - recentSpan)
+    if (recentRows.length >= 2) {
+      const rShort = estimateUsage(recentRows, "short", recentSpan)
+      const rWeek = estimateUsage(recentRows, "week", recentSpan)
+      if (rShort.crossings > 0) short = rShort
+      if (rWeek.crossings > 0) weeklyRate = weeklyScale ? short.rate / weeklyScale : rWeek.rate
+    }
+  } else if (scenario === "idle") {
+    short = { balance: last.short, rate: 0, crossings: short.crossings }
+    week = { balance: last.week, rate: 0, crossings: week.crossings }
+    weeklyRate = 0
+  } else if (scenario === "even") {
+    const shortRemMs = Math.max(1, last.short_reset - last.time)
+    const weekRemMs = Math.max(1, last.week_reset - last.time)
+    short = { balance: last.short, rate: last.short_reset > last.time ? last.short / shortRemMs : 0, crossings: short.crossings }
+    week = { balance: last.week, rate: last.week_reset > last.time ? last.week / weekRemMs : 0, crossings: week.crossings }
+    weeklyRate = week.rate
+  } else if (scenario === "custom") {
+    const customPerMs = Math.max(0, opts?.customRatePerHour ?? 0) / hour
+    short = { balance: last.short, rate: customPerMs, crossings: short.crossings }
+    week = { balance: last.week, rate: week.rate, crossings: week.crossings }
+    weeklyRate = weeklyScale ? customPerMs / weeklyScale : customPerMs * (shortWindow / weekWindow)
+  }
+
   // Convert weekly balance to the amount of five-hour quota that the same usage would consume.
   const available = (shortLeft: number, weekLeft: number) => weekLeft <= 0
     ? 0
     : Math.min(shortLeft, weeklyScale === undefined ? Infinity : weekLeft * weeklyScale)
-  const observed = history.filter(r => r.time >= last.time - shortWindow).map(r => ({
+  const observed = history.filter(r => r.time >= last.time - lookbackMs).map(r => ({
     time: r.time, left: available(r.short, r.week),
   }))
   const forecast: Point[] = []
   let firstLimitKind: "5h" | "weekly" | undefined
-  if ((!baselineShort.crossings && !baselineWeek.crossings && last.short > 0 && last.week > 0)
+  const forceForecast = scenario === "idle" || scenario === "even" || scenario === "custom"
+  if ((!forceForecast && !baselineShort.crossings && !baselineWeek.crossings && last.short > 0 && last.week > 0)
     || now >= Math.min(last.short_reset, last.week_reset)) {
     return { observed, forecast, firstLimitKind, sparseWeekly, weeklyScale, cachePercent }
   }
@@ -230,7 +282,8 @@ export function combinedTimeline(history: Reading[], now: number) {
   let weekLeft = week.balance
   if (weekLeft <= 0) firstLimitKind = "weekly"
   else if (shortLeft <= 0) firstLimitKind = "5h"
-  forecast.push(observed.at(-1)!)
+  const startPoint = observed.at(-1) ?? { time: last.time, left: available(last.short, last.week) }
+  forecast.push(startPoint)
   // Advance from one limit or reset event to the next.
   while (time < end) {
     if (weekLeft <= 0) {
@@ -358,4 +411,517 @@ export function agyPlanBadge(
   if (hasClaude || hasProGemini || hasPaidBucket) return "Paid plan"
   if (models.length > 0 || buckets.some(b => b.window === "weekly")) return "Starter"
   return undefined
+}
+
+export type QuotaBucketLike = {
+  id?: string
+  window: string
+  remaining_fraction?: number
+  reset_time?: string
+  disabled?: boolean
+  history: [number, number][]
+}
+
+export type QuotaGroupLike = {
+  name: string
+  description?: string | null
+  buckets: QuotaBucketLike[]
+}
+
+export type QuotaAccountLike = {
+  id: string
+  label: string
+  provider?: string
+  readings: Reading[]
+}
+
+export type CooldownLike = {
+  targetId: string
+  cooldownUntil: number
+}
+
+function groupMatchesModel(group: QuotaGroupLike, modelFilter?: string): boolean {
+  if (!modelFilter || modelFilter === "all") return true
+  const needle = modelFilter.toLowerCase()
+  if (group.name.toLowerCase() === needle) return true
+  const models = agyModels(group.description)
+  return models.some(m => m.toLowerCase() === needle)
+}
+
+function pickBucketForAccount(groups: QuotaGroupLike[], modelFilter?: string): QuotaBucketLike | undefined {
+  const matched = groups.filter(g => groupMatchesModel(g, modelFilter))
+  const candidates = (matched.length ? matched : []).flatMap(g =>
+    g.buckets.filter(b => !b.disabled && b.remaining_fraction != null),
+  )
+  if (!candidates.length) return undefined
+  return [...candidates].sort((a, b) => {
+    const la = a.remaining_fraction ?? 1
+    const lb = b.remaining_fraction ?? 1
+    if (la !== lb) return la - lb
+    return (a.window === "5h" ? 0 : 1) - (b.window === "5h" ? 0 : 1)
+  })[0]
+}
+
+function accountEffectiveRemaining(
+  account: QuotaAccountLike,
+  groups: QuotaGroupLike[],
+  modelFilter?: string,
+): number {
+  if (groups.length > 0) {
+    const bucket = pickBucketForAccount(groups, modelFilter)
+    if (!bucket || bucket.remaining_fraction == null) return 0
+    return Math.round(Math.min(100, Math.max(0, bucket.remaining_fraction * 100)))
+  }
+  const last = account.readings.at(-1)
+  if (!last) return 0
+  if (last.week <= 0) return 0
+  return Math.round(Math.min(100, Math.max(0, Math.min(last.short, last.week))))
+}
+
+function estimateBucketDrainRatePerMs(
+  samples: [number, number][],
+  window: string,
+  reset: number,
+  scenario: ProjectionScenario,
+  lookbackMs: number,
+  customRatePerHour?: number,
+): number {
+  if (scenario === "idle") return 0
+  if (scenario === "custom") return Math.max(0, customRatePerHour ?? 0) / hour
+  const last = samples.at(-1)
+  if (!last) return 0
+  const lastLeft = Math.min(100, Math.max(0, last[1] * 100))
+  if (scenario === "even") {
+    return Number.isFinite(reset) && reset > last[0] ? lastLeft / (reset - last[0]) : 0
+  }
+  const span = scenario === "recent" ? Math.max(30 * minute, Math.min(lookbackMs, 2 * hour)) : lookbackMs
+  const filtered = samples.filter(([t]) => t >= last[0] - span)
+  const use = filtered.length >= 2 ? filtered : samples
+  if (use.length < 2) return 0
+  let drop = 0
+  let dt = 0
+  for (let i = 1; i < use.length; i++) {
+    const [t0, v0] = use[i - 1]
+    const [t1, v1] = use[i]
+    if (t1 <= t0) continue
+    const left0 = Math.min(100, Math.max(0, v0 * 100))
+    const left1 = Math.min(100, Math.max(0, v1 * 100))
+    if (left1 > left0 + 0.5) continue
+    drop += Math.max(0, left0 - left1)
+    dt += t1 - t0
+  }
+  void window
+  return dt > 0 ? drop / dt : 0
+}
+
+function estimateReadingsDrainRatePerMs(
+  history: Reading[],
+  scenario: ProjectionScenario,
+  lookbackMs: number,
+  customRatePerHour?: number,
+): number {
+  if (scenario === "idle") return 0
+  if (scenario === "custom") return Math.max(0, customRatePerHour ?? 0) / hour
+  const last = history.at(-1)
+  if (!last) return 0
+  if (scenario === "even") {
+    const remMs = Math.max(1, last.short_reset - last.time)
+    return last.short_reset > last.time ? Math.min(last.short, last.week) / remMs : 0
+  }
+  const span = scenario === "recent" ? Math.max(30 * minute, Math.min(lookbackMs, 2 * hour)) : lookbackMs
+  const filtered = history.filter(r => r.time >= last.time - span)
+  const use = filtered.length >= 2 ? filtered : history
+  if (use.length < 2) return 0
+  const est = estimateUsage(use, "short", span)
+  if (est.crossings > 0 && est.rate > 0) return est.rate
+  const wEst = estimateUsage(use, "week", Math.max(span, weekWindow))
+  return wEst.crossings > 0 ? wEst.rate : 0
+}
+
+export function aggregateProviderQuotas(
+  accounts: QuotaAccountLike[],
+  groupsMap: Record<string, QuotaGroupLike[]> | undefined,
+  cooldowns: CooldownLike[] | undefined,
+  now: number,
+  modelFilter?: string,
+) {
+  const activeCooldownIds = new Set(
+    (cooldowns ?? []).filter(cd => cd.cooldownUntil > now).map(cd => cd.targetId),
+  )
+  let totalRemaining = 0
+  let readyCount = 0
+  let coolingCount = 0
+  let exhaustedCount = 0
+  let hourlyDrainRate = 0
+  let limitingLabel: string | null = null
+  let limitingPct = Infinity
+
+  for (const account of accounts) {
+    const groups = groupsMap?.[account.id] ?? []
+    const remaining = accountEffectiveRemaining(account, groups, modelFilter)
+    totalRemaining += remaining
+
+    if (activeCooldownIds.has(account.id)) {
+      coolingCount++
+    } else if (remaining <= 0) {
+      exhaustedCount++
+    } else {
+      readyCount++
+    }
+
+    if (remaining < limitingPct) {
+      limitingPct = remaining
+      limitingLabel = account.label
+    }
+
+    if (groups.length > 0) {
+      const bucket = pickBucketForAccount(groups, modelFilter)
+      if (bucket && bucket.history.length >= 2) {
+        const reset = Date.parse(bucket.reset_time ?? "")
+        hourlyDrainRate +=
+          estimateBucketDrainRatePerMs(bucket.history, bucket.window, reset, "current", 6 * hour) * hour
+      }
+    } else if (account.readings.length >= 2) {
+      hourlyDrainRate +=
+        estimateReadingsDrainRatePerMs(account.readings, "current", 6 * hour) * hour
+    }
+  }
+
+  const accountCount = accounts.length
+  const totalCapacity = accountCount * 100
+  const remainingPercent = totalCapacity > 0 ? (totalRemaining / totalCapacity) * 100 : 0
+
+  return {
+    totalRemaining: Math.round(totalRemaining * 10) / 10,
+    totalCapacity,
+    remainingPercent: Math.round(remainingPercent * 10) / 10,
+    accountCount,
+    readyCount,
+    coolingCount,
+    exhaustedCount,
+    hourlyDrainRate: Math.round(hourlyDrainRate * 10) / 10,
+    limitingLabel,
+  }
+}
+
+function sampleSeriesClamped(points: Point[], time: number): number {
+  if (!points.length) return 0
+  if (time <= points[0].time) return points[0].left
+  const last = points.at(-1)!
+  if (time >= last.time) return last.left
+  // Walk right-to-left or binary search? Handle exact step resets cleanly by picking last point at time.
+  let lo = 0
+  let hi = points.length - 1
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if (points[mid].time <= time) lo = mid
+    else hi = mid - 1
+  }
+  const a = points[lo]
+  if (a.time === time || lo === points.length - 1) return a.left
+  const b = points[lo + 1]
+  if (b.time <= a.time) return b.left
+  return a.left + (b.left - a.left) * ((time - a.time) / (b.time - a.time))
+}
+
+function sampleForecastRightLimit(points: Point[], time: number, side: "left" | "right"): number {
+  if (!points.length) return 0
+  if (time < points[0].time) return points[0].left
+  const last = points.at(-1)!
+  if (time > last.time) return last.left
+  // Handle duplicate timestamps created by step resets.
+  if (side === "left") {
+    const exactIdx = points.findIndex(p => p.time === time)
+    if (exactIdx >= 0) return points[exactIdx].left
+  } else {
+    let lastExact = -1
+    for (let i = 0; i < points.length; i++) {
+      if (points[i].time === time) lastExact = i
+      else if (points[i].time > time) break
+    }
+    if (lastExact >= 0) return points[lastExact].left
+  }
+  return sampleSeriesClamped(points, time)
+}
+
+export function computeDrainRateSeries(points: QuotaPoint[], intervalMs: number): QuotaPoint[] {
+  if (points.length < 2) return []
+  const win = intervalMs > 0 ? intervalMs : hour
+  const segments: { t0: number; t1: number; drop: number; dt: number }[] = []
+  let prev = points[0]
+  for (let i = 1; i < points.length; i++) {
+    const curr = points[i]
+    const dt = curr.time - prev.time
+    if (dt <= 0 || !Number.isFinite(dt)) continue
+    // Ignore upward reset jumps so resets never produce negative burn spikes.
+    const drop = curr.left > prev.left + 0.5 ? 0 : Math.max(0, prev.left - curr.left)
+    segments.push({ t0: prev.time, t1: curr.time, drop, dt })
+    prev = curr
+  }
+  if (!segments.length) return []
+
+  const result: QuotaPoint[] = []
+  for (const seg of segments) {
+    const endT = seg.t1
+    const startT = endT - win
+    let totalDrop = 0
+    let totalDt = 0
+    for (const s of segments) {
+      if (s.t1 <= startT) continue
+      if (s.t0 >= endT) break
+      const overlapStart = Math.max(s.t0, startT)
+      const overlapEnd = Math.min(s.t1, endT)
+      const overlapDt = overlapEnd - overlapStart
+      if (overlapDt <= 0) continue
+      totalDrop += s.drop * (overlapDt / s.dt)
+      totalDt += overlapDt
+    }
+    const rate = totalDt > 0 ? (totalDrop / totalDt) * hour : 0
+    result.push({
+      time: endT,
+      left: Number.isFinite(rate) ? Math.max(0, Math.round(rate * 100) / 100) : 0,
+    })
+  }
+  return result
+}
+
+export type AggregateTimelineOptions = {
+  lookbackMs?: number
+  intervalMs?: number
+  scenario?: ProjectionScenario
+  customRatePerHour?: number
+  modelFilter?: string
+}
+
+export function aggregateTimeline(
+  accounts: QuotaAccountLike[],
+  groupsMap: Record<string, QuotaGroupLike[]> | undefined,
+  now: number,
+  opts?: AggregateTimelineOptions,
+): {
+  observed: QuotaPoint[]
+  forecast: QuotaPoint[]
+  maxCapacity: number
+  resetEvents: ResetEvent[]
+  hourlyDrainRate: number
+} {
+  const maxCapacity = accounts.length * 100
+  if (!accounts.length) {
+    return { observed: [], forecast: [], maxCapacity: 0, resetEvents: [], hourlyDrainRate: 0 }
+  }
+
+  const lookbackMs = opts?.lookbackMs && opts.lookbackMs > 0 ? opts.lookbackMs : 6 * hour
+  const scenario: ProjectionScenario = opts?.scenario ?? "current"
+  const customRatePerHour = opts?.customRatePerHour
+  const modelFilter = opts?.modelFilter
+
+  const perAccountObserved: Point[][] = []
+  const perAccountForecast: Point[][] = []
+  const resetEvents: ResetEvent[] = []
+  let hourlyDrainRate = 0
+
+  for (const account of accounts) {
+    const groups = groupsMap?.[account.id] ?? []
+    let obs: Point[] = []
+    let fc: Point[] = []
+    let ratePerMs = 0
+
+    if (groups.length > 0) {
+      const bucket = pickBucketForAccount(groups, modelFilter)
+      if (bucket && bucket.history.length > 0) {
+        const last = bucket.history.at(-1)!
+        const reset = Date.parse(bucket.reset_time ?? "")
+        const cutoff = now - lookbackMs
+        obs = bucket.history
+          .filter(([t]) => t >= cutoff)
+          .map(([t, v]) => ({ time: t, left: Math.min(100, Math.max(0, v * 100)) }))
+        if (!obs.length) {
+          obs = [{ time: last[0], left: Math.min(100, Math.max(0, last[1] * 100)) }]
+        }
+        const curLeft =
+          bucket.remaining_fraction != null
+            ? Math.min(100, Math.max(0, bucket.remaining_fraction * 100))
+            : obs.at(-1)!.left
+        if (obs.at(-1)!.time < now) obs.push({ time: now, left: curLeft })
+        else obs[obs.length - 1] = { time: now, left: curLeft }
+
+        ratePerMs = estimateBucketDrainRatePerMs(
+          bucket.history,
+          bucket.window,
+          reset,
+          scenario,
+          lookbackMs,
+          customRatePerHour,
+        )
+        const duration = bucket.window === "5h" ? shortWindow : weekWindow
+        const horizonEnd = now + Math.max(lookbackMs, shortWindow)
+        if (Number.isFinite(reset) && reset > now) {
+          const endT = Math.min(Math.max(reset, horizonEnd), now + weekWindow)
+          fc.push({ time: now, left: curLeft })
+          if (ratePerMs > 0) {
+            const untilEmpty = curLeft / ratePerMs
+            if (now + untilEmpty < reset) {
+              fc.push({ time: now + untilEmpty, left: 0 })
+              fc.push({ time: reset, left: 0 })
+            } else {
+              fc.push({ time: reset, left: Math.max(0, curLeft - (reset - now) * ratePerMs) })
+            }
+          } else {
+            fc.push({ time: reset, left: curLeft })
+          }
+          // After reset, bucket refills to 100%.
+          const preReset = fc.at(-1)!.left
+          if (100 - preReset >= 1) {
+            fc.push({ time: reset, left: 100 })
+            resetEvents.push({
+              time: reset,
+              accountLabel: account.label,
+              delta: Math.round(100 - preReset),
+            })
+          }
+          if (endT > reset) {
+            const rem = endT - reset
+            const afterLeft = ratePerMs > 0 ? Math.max(0, 100 - rem * ratePerMs) : 100
+            fc.push({ time: endT, left: afterLeft })
+            // Handle additional short resets if within horizon.
+            let nextReset = reset + duration
+            while (nextReset <= endT && duration === shortWindow) {
+              const pLeft = fc.at(-1)!.left
+              if (100 - pLeft >= 5) {
+                resetEvents.push({
+                  time: nextReset,
+                  accountLabel: account.label,
+                  delta: Math.round(100 - pLeft),
+                })
+              }
+              nextReset += duration
+            }
+          }
+        } else {
+          fc = [{ time: now, left: curLeft }]
+        }
+      } else {
+        const rem = accountEffectiveRemaining(account, groups, modelFilter)
+        obs = [{ time: now, left: rem }]
+        fc = [{ time: now, left: rem }]
+      }
+    } else if (account.readings.length > 0) {
+      const last = account.readings.at(-1)!
+      const cutoff = now - lookbackMs
+      const tl = combinedTimeline(account.readings, now, {
+        lookbackMs,
+        scenario,
+        customRatePerHour,
+      })
+      obs = tl.observed.filter(p => p.time >= cutoff)
+      if (!obs.length) {
+        const val = last.week <= 0 ? 0 : Math.min(last.short, last.week)
+        obs = [{ time: last.time, left: Math.max(0, Math.min(100, val)) }]
+      }
+      const curLeft = obs.at(-1)!.left
+      if (obs.at(-1)!.time < now) obs.push({ time: now, left: curLeft })
+
+      ratePerMs = estimateReadingsDrainRatePerMs(
+        account.readings,
+        scenario,
+        lookbackMs,
+        customRatePerHour,
+      )
+
+      if (tl.forecast.length >= 2) {
+        fc = tl.forecast.map(p => ({ time: p.time, left: Math.max(0, Math.min(100, p.left)) }))
+        // Ensure forecast anchors at `now`
+        if (fc[0].time < now) {
+          const valAtNow = sampleSeriesClamped(fc, now)
+          fc = [{ time: now, left: valAtNow }, ...fc.filter(p => p.time > now)]
+        }
+      } else if (last.short_reset > now && ratePerMs === 0) {
+        // Idle with zero historical crossings still shows flat line + reset step
+        fc = [
+          { time: now, left: curLeft },
+          { time: last.short_reset, left: curLeft },
+        ]
+        if (last.week > 0 && curLeft < 99) {
+          const target = Math.min(100, last.week)
+          if (target > curLeft) {
+            fc.push({ time: last.short_reset, left: target })
+          }
+        }
+      } else {
+        fc = [{ time: now, left: curLeft }]
+      }
+
+      // Detect upward reset jumps in this account's forecast.
+      for (let i = 1; i < fc.length; i++) {
+        const prev = fc[i - 1]
+        const curr = fc[i]
+        const jump = curr.left - prev.left
+        if (jump >= 5) {
+          resetEvents.push({
+            time: curr.time,
+            accountLabel: account.label,
+            delta: Math.round(jump),
+          })
+        }
+      }
+    } else {
+      obs = [{ time: now, left: 0 }]
+      fc = [{ time: now, left: 0 }]
+    }
+
+    hourlyDrainRate += ratePerMs * hour
+    perAccountObserved.push(obs)
+    perAccountForecast.push(fc)
+  }
+
+  // Merge observed timestamps
+  const obsTimeSet = new Set<number>()
+  for (const series of perAccountObserved) {
+    for (const p of series) obsTimeSet.add(p.time)
+  }
+  const obsTimes = [...obsTimeSet].sort((a, b) => a - b)
+  const observed: QuotaPoint[] = obsTimes.map(t => {
+    let sum = 0
+    for (const series of perAccountObserved) sum += sampleSeriesClamped(series, t)
+    return { time: t, left: Math.max(0, Math.min(maxCapacity, Math.round(sum * 10) / 10)) }
+  })
+
+  // Merge forecast timestamps; preserve duplicate times where any account has a step reset!
+  const fcTimeSet = new Set<number>()
+  let maxFcTime = now
+  for (const series of perAccountForecast) {
+    for (const p of series) {
+      if (p.time >= now) {
+        fcTimeSet.add(p.time)
+        if (p.time > maxFcTime) maxFcTime = p.time
+      }
+    }
+  }
+  const fcTimes = [...fcTimeSet].sort((a, b) => a - b)
+  const forecast: QuotaPoint[] = []
+  if (fcTimes.length > 0 && maxFcTime > now) {
+    for (const t of fcTimes) {
+      let sumLeft = 0
+      let sumRight = 0
+      for (const series of perAccountForecast) {
+        sumLeft += sampleForecastRightLimit(series, t, "left")
+        sumRight += sampleForecastRightLimit(series, t, "right")
+      }
+      const leftVal = Math.max(0, Math.min(maxCapacity, Math.round(sumLeft * 10) / 10))
+      const rightVal = Math.max(0, Math.min(maxCapacity, Math.round(sumRight * 10) / 10))
+      forecast.push({ time: t, left: leftVal })
+      if (Math.abs(rightVal - leftVal) >= 0.5) {
+        forecast.push({ time: t, left: rightVal })
+      }
+    }
+  }
+
+  resetEvents.sort((a, b) => a.time - b.time)
+  return {
+    observed,
+    forecast,
+    maxCapacity,
+    resetEvents,
+    hourlyDrainRate: Math.round(hourlyDrainRate * 10) / 10,
+  }
 }

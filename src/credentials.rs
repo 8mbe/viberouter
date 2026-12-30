@@ -31,8 +31,18 @@ fn environments(
         .map(|c| (c.id.as_str(), &c.acp_env))
 }
 
+fn client_key_secrets(config: &Config) -> impl Iterator<Item = (&str, &str)> {
+    config
+        .client_keys
+        .iter()
+        .filter(|k| !k.secret.is_empty())
+        .map(|k| (k.id.as_str(), k.secret.as_str()))
+}
+
 pub fn changed(current: &Config, next: &Config) -> bool {
-    current.api_keys != next.api_keys || environments(current).ne(environments(next))
+    current.api_keys != next.api_keys
+        || environments(current).ne(environments(next))
+        || client_key_secrets(current).ne(client_key_secrets(next))
 }
 
 pub fn unlock(config: &mut Config) -> io::Result<()> {
@@ -47,6 +57,11 @@ pub fn unlock(config: &mut Config) -> io::Result<()> {
                 connection.acp_env = serde_json::from_str(&encoded)?;
             }
         }
+        for key in &mut config.client_keys {
+            if let Some(secret) = config.api_keys.remove(&format!("client-key:{}", key.id)) {
+                key.secret = secret;
+            }
+        }
     }
     Ok(())
 }
@@ -55,6 +70,9 @@ pub fn protect(config: &mut Config) -> io::Result<()> {
     let mut keys = config.api_keys.clone();
     for (id, env) in environments(config) {
         keys.insert(format!("acp-env:{id}"), serde_json::to_string(env)?);
+    }
+    for (id, secret) in client_key_secrets(config) {
+        keys.insert(format!("client-key:{id}"), secret.to_owned());
     }
     if keys.is_empty() {
         config.encrypted_keys.clear();

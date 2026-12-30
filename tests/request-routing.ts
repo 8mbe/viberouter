@@ -61,7 +61,7 @@ const mock=Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req){
  ])
  return new Response(null,{status:404})
 }})
-const child=Bun.spawn(["target/release/viberouter"],{env:{...process.env,VIBEROUTER_HOME:root,VIBEROUTER_PORT:String(port)},stdout:"pipe",stderr:"inherit"})
+const child=Bun.spawn([process.env.VR_BIN ?? "target/release/viberouter"],{env:{...process.env,CODEX_HOME:root,CLAUDE_CONFIG_DIR:root,VIBEROUTER_HOME:root,VIBEROUTER_PORT:String(port)},stdout:"pipe",stderr:"inherit"})
 const check=(condition:unknown,message:string)=>{if(!condition)throw Error(message)}
 const edit=async(body:object)=>{
  const result=await fetch(host+"/api/edit",{method:"POST",headers:admin,body:JSON.stringify(body)})
@@ -135,15 +135,22 @@ try {
   return {result,text,attempts:seen.slice(offset)}
  }
  for(const spelling of ["shared-1.0","shared-1-0"]){
+  for(const label of ["Primary","Secondary"]){
+   await fetch(host+"/api/cooldowns/"+byLabel(label),{method:"DELETE",headers:admin})
+  }
   const {result,text,attempts}=await shared(spelling)
   check(result.ok && text.includes("Anthropic text"),"Did not fall back after two provider failures")
   check(attempts.map(a=>a.path).join(",")==="/primary/v1/responses,/secondary/v1/responses,/anthropic/v1/messages","Alias changed the provider order")
   check(attempts.map(a=>a.model).join(",")==="shared-1.0,shared-1-0,shared-1-0","Upstream did not receive its own spelling")
  }
+ for(const label of ["Primary","Secondary"]){
+  await fetch(host+"/api/cooldowns/"+byLabel(label),{method:"DELETE",headers:admin})
+ }
  await setDisabled("Primary","shared-1-0",true)
  let checkShared=await shared("shared-1.0")
  check(checkShared.result.ok && checkShared.attempts.length===2 && checkShared.attempts[0].path.startsWith("/secondary/"),"Disabled API model was tried")
  await setDisabled("Native","shared-1-0",true)
+ await fetch(host+"/api/cooldowns/"+byLabel("Secondary"),{method:"DELETE",headers:admin})
  checkShared=await shared("shared-1.0")
  check(checkShared.result.status===503 && checkShared.attempts.length===1,"Failed to return the last provider error")
  await setDisabled("Secondary","shared-1-0",true)

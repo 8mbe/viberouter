@@ -35,6 +35,8 @@ pub struct ApiKey {
     pub note: String,
     pub prefix: String,
     pub hash: String,
+    #[serde(default, skip_serializing)]
+    pub secret: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -86,6 +88,7 @@ pub struct ApiKeyView {
     pub name: String,
     pub note: String,
     pub prefix: String,
+    pub has_secret: bool,
     pub enabled: bool,
     pub created_at: u64,
     pub updated_at: u64,
@@ -163,6 +166,7 @@ impl ApiKey {
             name: self.name.clone(),
             note: self.note.clone(),
             prefix: self.prefix.clone(),
+            has_secret: !self.secret.is_empty(),
             enabled: self.enabled,
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -866,6 +870,7 @@ pub async fn manage(
                 note,
                 prefix,
                 hash,
+                secret: secret.clone(),
                 enabled: input.enabled.unwrap_or(true),
                 created_at: now_ms,
                 updated_at: now_ms,
@@ -890,6 +895,7 @@ pub async fn manage(
             };
             let view = key.view(now_ms);
             cfg.client_keys.push(key);
+            cfg = protect_credentials(cfg).await?;
             save(&s, Arc::new(cfg)).await?;
             Ok((Code::CREATED, Json(json!({ "key": view, "secret": secret }))).into_response())
         }
@@ -1014,17 +1020,33 @@ pub async fn manage(
             let secret = generate_secret()?;
             key.prefix = secret_prefix(&secret);
             key.hash = hash_secret(&secret);
+            key.secret = secret.clone();
             key.updated_at = now_ms;
             let reset = input.reset_usage == Some(true);
             if reset {
                 key.reset_usage(now_ms);
             }
             let view = key.view(now_ms);
+            cfg = protect_credentials(cfg).await?;
             save(&s, Arc::new(cfg)).await?;
             if reset {
                 s.key_rate_limits.lock().unwrap().clear(&input.id);
             }
             Ok((Code::OK, Json(json!({ "key": view, "secret": secret }))).into_response())
+        }
+        "reveal" => {
+            let key = cfg
+                .client_keys
+                .iter()
+                .find(|k| k.id == input.id)
+                .ok_or_else(|| fail(Code::NOT_FOUND, "API key not found."))?;
+            if key.secret.is_empty() {
+                return Err(fail(
+                    Code::NOT_FOUND,
+                    "Secret is unavailable for this key. Rotate it to generate a copyable secret.",
+                ));
+            }
+            Ok((Code::OK, Json(json!({ "secret": key.secret }))).into_response())
         }
         "reset-usage" => {
             let key = cfg
@@ -1046,6 +1068,7 @@ pub async fn manage(
                 .position(|k| k.id == input.id)
                 .ok_or_else(|| fail(Code::NOT_FOUND, "API key not found."))?;
             let id = cfg.client_keys.remove(idx).id;
+            cfg = protect_credentials(cfg).await?;
             save(&s, Arc::new(cfg)).await?;
             s.key_rate_limits.lock().unwrap().clear(&id);
             Ok((Code::OK, Json(json!({ "deleted": id }))).into_response())
@@ -1081,6 +1104,7 @@ mod tests {
             note: String::new(),
             prefix: secret_prefix(&secret),
             hash: hash_secret(&secret),
+            secret,
             enabled: true,
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_000_000,
@@ -1127,6 +1151,8 @@ mod tests {
         let key = mk_key("key-1", "Test");
         let view_json = serde_json::to_value(key.view(1_700_000_000_000)).unwrap();
         assert!(view_json.get("hash").is_none());
+        assert!(view_json.get("secret").is_none());
+        assert_eq!(view_json["hasSecret"], true);
         assert_eq!(view_json["status"], "active");
     }
 

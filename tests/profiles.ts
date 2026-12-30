@@ -1,8 +1,8 @@
 const root = (await Bun.$`mktemp -d`.text()).trim()
-const bin = process.cwd() + "/target/release/viberouter"
-const env = { HOME: root, VIBEROUTER_HOME: root, PATH: root + ":/usr/bin:/bin", VIBEROUTER_PORT: "18739" }
+const bin = process.env.VR_BIN ?? "target/release/viberouter"
+const env = { HOME: root, VIBEROUTER_HOME: root, PATH: root + ":/usr/bin:/bin", VIBEROUTER_PORT: "18738" }
 const headers = { "x-viberouter": "dashboard", "content-type": "application/json" }
-const host = "http://127.0.0.1:18739/api/"
+const host = "http://127.0.0.1:18738/api/"
 const state = async () => (await fetch(host + "state", { headers })).json()
 function check(ok: unknown, message: string) { if (!ok) throw Error(message) }
 async function edit(body: object, expected = 204) {

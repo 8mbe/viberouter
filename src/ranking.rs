@@ -35,6 +35,10 @@ pub struct EndpointRankView {
     pub consecutive_failures: u32,
     pub success_rate: Option<f64>,
     pub degraded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cooldown_until: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_failure_reason: Option<String>,
 }
 
 impl EndpointMetrics {
@@ -154,16 +158,24 @@ pub fn snapshot_views(
     for (i, endpoint) in ordered.into_iter().enumerate() {
         api_order.push(endpoint.id.clone());
         let view = match metrics.get(&endpoint.id) {
-            Some(m) => EndpointRankView {
-                rank: i + 1,
-                ewma_ms: m.ewma_ms.map(round1),
-                last_ms: m.last_ms.map(round1),
-                successes: m.successes,
-                failures: m.failures,
-                consecutive_failures: m.consecutive_failures,
-                success_rate: m.success_rate,
-                degraded: m.is_degraded(now_ms),
-            },
+            Some(m) => {
+                let degraded = m.is_degraded(now_ms);
+                let cooldown_until = degraded
+                    .then(|| m.last_failure_at.saturating_add(COOLDOWN_MS))
+                    .filter(|&u| u > now_ms);
+                EndpointRankView {
+                    rank: i + 1,
+                    ewma_ms: m.ewma_ms.map(round1),
+                    last_ms: m.last_ms.map(round1),
+                    successes: m.successes,
+                    failures: m.failures,
+                    consecutive_failures: m.consecutive_failures,
+                    success_rate: m.success_rate,
+                    degraded,
+                    cooldown_until,
+                    last_failure_reason: None,
+                }
+            }
             None => EndpointRankView {
                 rank: i + 1,
                 ewma_ms: None,
@@ -173,6 +185,8 @@ pub fn snapshot_views(
                 consecutive_failures: 0,
                 success_rate: None,
                 degraded: false,
+                cooldown_until: None,
+                last_failure_reason: None,
             },
         };
         api_metrics.insert(endpoint.id.clone(), view);
@@ -225,6 +239,7 @@ mod tests {
             active: false,
             favorite,
             billing: Default::default(),
+            keys: vec![],
             acp_args: vec![],
             acp_env: Default::default(),
             readings: vec![],
@@ -239,6 +254,7 @@ mod tests {
             priorities: Default::default(),
             auto_start_limits: Default::default(),
             auto_rank,
+            scheduler: Default::default(),
             rules: vec![],
             log_settings: Default::default(),
             model_test_settings: Default::default(),

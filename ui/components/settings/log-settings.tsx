@@ -311,24 +311,63 @@ export function LogSettingsPanel({
         <CardContent className="flex flex-col gap-4">
           {renderSectionError("general")}
 
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex min-w-0 flex-col gap-0.5">
-              <span className="text-sm font-medium">Request logging</span>
+              <span className="text-sm font-medium">Logging detail</span>
               <span className="text-xs text-muted-foreground">
-                {settings.enabled
-                  ? "New requests matching your filters are recorded in memory."
-                  : "Paused — existing entries remain visible until cleared."}
+                {!settings.enabled
+                  ? "Paused — no new requests are recorded."
+                  : settings.detailLevel === "minimal"
+                    ? "Minimal info — time, provider, model, path, status, and latency only."
+                    : "All info — includes TTFT, TPS, token usage, cost, and latency breakdown."}
               </span>
             </div>
-            <Switch
-              checked={settings.enabled}
-              disabled={!!pendingKey}
-              aria-label="Request logging"
-              onCheckedChange={checked => {
-                if (settings.enabled === checked) return
-                void apply("enabled:" + String(checked), "general", { ...settings, enabled: checked })
+            <ToggleGroup
+              type="single"
+              variant="outline"
+              spacing={0}
+              size="sm"
+              aria-label="Logging detail"
+              value={!settings.enabled ? "off" : settings.detailLevel}
+              onValueChange={v => {
+                if (v === "off") {
+                  if (!settings.enabled) return
+                  void apply("mode:off", "general", { ...settings, enabled: false })
+                } else if (v === "minimal" || v === "detailed") {
+                  if (settings.enabled && settings.detailLevel === v) return
+                  void apply("mode:" + v, "general", {
+                    ...settings,
+                    enabled: true,
+                    detailLevel: v,
+                  })
+                }
               }}
-            />
+            >
+              <ToggleGroupItem
+                value="off"
+                disabled={!!pendingKey}
+                aria-busy={pendingKey === "mode:off" || undefined}
+              >
+                {pendingKey === "mode:off" && <Spinner data-icon="inline-start" />}
+                No logs
+              </ToggleGroupItem>
+              <ToggleGroupItem
+                value="minimal"
+                disabled={!!pendingKey}
+                aria-busy={pendingKey === "mode:minimal" || undefined}
+              >
+                {pendingKey === "mode:minimal" && <Spinner data-icon="inline-start" />}
+                Minimal info
+              </ToggleGroupItem>
+              <ToggleGroupItem
+                value="detailed"
+                disabled={!!pendingKey}
+                aria-busy={pendingKey === "mode:detailed" || undefined}
+              >
+                {pendingKey === "mode:detailed" && <Spinner data-icon="inline-start" />}
+                All info
+              </ToggleGroupItem>
+            </ToggleGroup>
           </div>
 
           <Separator />

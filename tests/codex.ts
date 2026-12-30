@@ -57,7 +57,7 @@ const server=Bun.serve({hostname:"127.0.0.1",port:0,websocket: {
  seen=new URL(req.url).pathname==="/v1/responses"&&req.headers.get("authorization")==="Bearer test-upstream"&&!req.headers.has("x-viberouter-token")
  return new Response(reply("r1").map(e=>"data: "+JSON.stringify(e)+"\n\n").join(""),{headers:{"content-type":"text/event-stream"}})
 }})
-const bin=process.cwd()+"/target/release/viberouter"
+const bin=process.env.VR_BIN ?? process.cwd()+"/target/release/viberouter"
 const child=Bun.spawn([bin],{env,stdout:"pipe",stderr:"inherit"})
 try{
  await child.stdout.getReader().read()

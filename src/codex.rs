@@ -12,6 +12,171 @@ pub struct SubscriptionAuth {
     pub label: String,
     pub access_token: String,
     pub account_id: String,
+    /// Normalized model slugs from this profile's `models_cache.json` (`visibility != "hide"`).
+    /// Empty means the profile's model cache has not been populated yet.
+    pub models: HashSet<String>,
+    pub refresh_token: Option<String>,
+    /// JWT `exp` claim in Unix seconds, parsed from `access_token` (or `id_token` fallback).
+    pub expires_at: Option<u64>,
+    pub email: Option<String>,
+}
+
+fn decode_base64url(input: &str) -> Option<Vec<u8>> {
+    let bytes = input.trim_end_matches('=').as_bytes();
+    let mut out = Vec::with_capacity((bytes.len() * 3) / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for &b in bytes {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'-' => 62,
+            b'_' => 63,
+            _ => return None,
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn jwt_payload(token: &str) -> Option<Value> {
+    let mut parts = token.split('.');
+    let _header = parts.next()?;
+    let payload = parts.next()?;
+    let decoded = decode_base64url(payload)?;
+    serde_json::from_slice(&decoded).ok()
+}
+
+fn jwt_email(token: &str) -> Option<String> {
+    jwt_payload(token)?
+        .get("email")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn jwt_exp(token: &str) -> Option<u64> {
+    jwt_payload(token)?.get("exp").and_then(Value::as_u64)
+}
+
+fn email_from_auth_json(auth: &Value) -> Option<String> {
+    auth.pointer("/tokens/id_token")
+        .and_then(Value::as_str)
+        .and_then(jwt_email)
+        .or_else(|| {
+            auth.get("email")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
+}
+
+pub fn extract_email(profile_id: &str) -> Option<String> {
+    let dir = profile_dir(profile_id)?;
+    let bytes = fs::read(dir.join("auth.json")).ok()?;
+    let auth: Value = serde_json::from_slice(&bytes).ok()?;
+    email_from_auth_json(&auth)
+}
+
+fn read_profile_models(dir: &std::path::Path) -> HashSet<String> {
+    let Ok(bytes) = fs::read(dir.join("models_cache.json")) else {
+        return HashSet::new();
+    };
+    let Ok(mut cache) = serde_json::from_slice::<Value>(&bytes) else {
+        return HashSet::new();
+    };
+    if !cache.is_object() {
+        return HashSet::new();
+    }
+    filter_hidden_models(&mut cache);
+    cache
+        .get("models")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry["slug"].as_str())
+        .map(routing::normalized)
+        .collect()
+}
+
+pub fn matches_account_model(auth: &SubscriptionAuth, requested: &str) -> bool {
+    if auth.models.is_empty() {
+        return true;
+    }
+    auth.models.contains(&routing::normalized(requested))
+}
+
+fn profile_write_lock(id: &str) -> Arc<Mutex<()>> {
+    use std::sync::OnceLock;
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let mut map = LOCKS.get_or_init(Default::default).lock().unwrap();
+    map.entry(id.to_owned())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+fn write_subscription_tokens_in(
+    dir: &std::path::Path,
+    access_token: &str,
+    refresh_token: Option<&str>,
+) -> Result<(), String> {
+    use std::io::Write;
+    fs::create_dir_all(dir).map_err(|e| format!("Could not create profile directory: {e}"))?;
+    let auth_path = dir.join("auth.json");
+    let mut auth: Value = match fs::read(&auth_path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|e| format!("Could not parse auth.json: {e}"))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
+        Err(e) => return Err(format!("Could not read auth.json: {e}")),
+    };
+    let root = auth
+        .as_object_mut()
+        .ok_or_else(|| "auth.json must be a JSON object.".to_owned())?;
+    let tokens = root
+        .entry("tokens")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or_else(|| "auth.json tokens field must be an object.".to_owned())?;
+    tokens.insert("access_token".into(), json!(access_token));
+    if let Some(rt) = refresh_token {
+        tokens.insert("refresh_token".into(), json!(rt));
+    }
+    let payload = serde_json::to_vec_pretty(&auth)
+        .map_err(|e| format!("Could not serialize auth.json: {e}"))?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)
+        .map_err(|e| format!("Could not create temporary auth.json: {e}"))?;
+    temp.write_all(&payload)
+        .and_then(|()| temp.write_all(b"\n"))
+        .map_err(|e| format!("Could not write auth.json: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        temp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("Could not set auth.json permissions: {e}"))?;
+    }
+    temp.persist(&auth_path)
+        .map_err(|e| format!("Could not save auth.json: {}", e.error))?;
+    Ok(())
+}
+
+pub fn write_subscription_tokens(
+    id: &str,
+    access_token: &str,
+    refresh_token: Option<&str>,
+) -> Result<(), String> {
+    let dir = profile_dir(id).ok_or_else(|| "Could not locate profile directory.".to_owned())?;
+    let lock = profile_write_lock(id);
+    let _guard = lock.lock().unwrap();
+    write_subscription_tokens_in(&dir, access_token, refresh_token)
 }
 
 pub fn profile_dir(id: &str) -> Option<PathBuf> {
@@ -26,8 +191,7 @@ pub fn profile_dir(id: &str) -> Option<PathBuf> {
     }
 }
 
-fn read_subscription_auth(c: &Connection) -> Option<SubscriptionAuth> {
-    let dir = profile_dir(&c.id)?;
+fn read_subscription_auth_from(dir: &std::path::Path, c: &Connection) -> Option<SubscriptionAuth> {
     let bytes = fs::read(dir.join("auth.json")).ok()?;
     let auth: Value = serde_json::from_slice(&bytes).ok()?;
     if let Some(mode) = auth.get("auth_mode").and_then(Value::as_str) {
@@ -45,12 +209,33 @@ fn read_subscription_auth(c: &Connection) -> Option<SubscriptionAuth> {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())?
         .to_owned();
+    let refresh_token = auth
+        .pointer("/tokens/refresh_token")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let expires_at = jwt_exp(&access_token).or_else(|| {
+        auth.pointer("/tokens/id_token")
+            .and_then(Value::as_str)
+            .and_then(jwt_exp)
+    });
+    let email = email_from_auth_json(&auth);
+    let models = read_profile_models(dir);
     Some(SubscriptionAuth {
         id: c.id.clone(),
         label: c.label.clone(),
         access_token,
         account_id,
+        models,
+        refresh_token,
+        expires_at,
+        email,
     })
+}
+
+fn read_subscription_auth(c: &Connection) -> Option<SubscriptionAuth> {
+    let dir = profile_dir(&c.id)?;
+    read_subscription_auth_from(&dir, c)
 }
 
 pub fn subscription_accounts(cfg: &Config) -> Vec<SubscriptionAuth> {
@@ -489,6 +674,7 @@ mod tests {
             favorite: false,
             readings: vec![],
             billing: Default::default(),
+            keys: vec![],
             acp_args: vec![],
             acp_env: Default::default(),
         };
@@ -522,6 +708,169 @@ mod tests {
             env::set_var("CODEX_HOME", val);
         } else {
             env::remove_var("CODEX_HOME");
+        }
+    }
+
+    fn encode_b64url(input: &[u8]) -> String {
+        const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut out = String::new();
+        for chunk in input.chunks(3) {
+            let b0 = u32::from(chunk[0]);
+            let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+            let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((n >> 18) & 63) as usize] as char);
+            out.push(TABLE[((n >> 12) & 63) as usize] as char);
+            if chunk.len() > 1 {
+                out.push(TABLE[((n >> 6) & 63) as usize] as char);
+            }
+            if chunk.len() > 2 {
+                out.push(TABLE[(n & 63) as usize] as char);
+            }
+        }
+        out
+    }
+
+    fn fake_jwt(payload: Value) -> String {
+        let header = encode_b64url(br#"{"alg":"none","typ":"JWT"}"#);
+        let body = encode_b64url(payload.to_string().as_bytes());
+        format!("{header}.{body}.sig")
+    }
+
+    fn sample_conn() -> Connection {
+        Connection {
+            id: "codex-work".into(),
+            provider: "codex".into(),
+            label: "Work".into(),
+            url: String::new(),
+            favicon: String::new(),
+            active: true,
+            favorite: false,
+            readings: vec![],
+            billing: Default::default(),
+            keys: vec![],
+            acp_args: vec![],
+            acp_env: Default::default(),
+        }
+    }
+
+    #[test]
+    fn subscription_auth_parses_email_refresh_exp_and_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let access_jwt = fake_jwt(json!({"exp": 1_900_000_000u64}));
+        let id_jwt = fake_jwt(json!({"email": "dev@example.com", "exp": 1_800_000_000u64}));
+        fs::write(
+            dir.path().join("auth.json"),
+            json!({
+                "auth_mode": "chatgpt",
+                "tokens": {
+                    "access_token": access_jwt,
+                    "refresh_token": "rt_secret",
+                    "id_token": id_jwt,
+                    "account_id": "acc_1"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("models_cache.json"),
+            json!({
+                "models": [
+                    {"slug": "gpt-6.3-astra", "visibility": "list"},
+                    {"slug": "gpt-hidden", "visibility": "hide"},
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let parsed = read_subscription_auth_from(dir.path(), &sample_conn()).unwrap();
+        assert_eq!(parsed.refresh_token.as_deref(), Some("rt_secret"));
+        assert_eq!(parsed.expires_at, Some(1_900_000_000));
+        assert_eq!(parsed.email.as_deref(), Some("dev@example.com"));
+        assert!(matches_account_model(&parsed, "gpt-6.3-astra"));
+        assert!(matches_account_model(&parsed, "gpt-6-3-astra"));
+        assert!(!matches_account_model(&parsed, "gpt-hidden"));
+        assert!(!matches_account_model(&parsed, "gpt-other"));
+    }
+
+    #[test]
+    fn matches_account_model_allows_any_when_cache_empty() {
+        let auth = SubscriptionAuth {
+            id: "codex".into(),
+            label: "Default".into(),
+            access_token: "tok".into(),
+            account_id: "acc".into(),
+            models: HashSet::new(),
+            refresh_token: None,
+            expires_at: None,
+            email: None,
+        };
+        assert!(matches_account_model(&auth, "gpt-anything"));
+    }
+
+    #[test]
+    fn email_fallback_and_exp_fallback_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let id_jwt = fake_jwt(json!({"exp": 1_850_000_000u64}));
+        fs::write(
+            dir.path().join("auth.json"),
+            json!({
+                "auth_mode": "chatgpt",
+                "email": "fallback@example.com",
+                "tokens": {
+                    "access_token": "opaque-token",
+                    "id_token": id_jwt,
+                    "account_id": "acc_2"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let parsed = read_subscription_auth_from(dir.path(), &sample_conn()).unwrap();
+        assert_eq!(parsed.email.as_deref(), Some("fallback@example.com"));
+        assert_eq!(parsed.expires_at, Some(1_850_000_000));
+        assert!(parsed.refresh_token.is_none());
+        assert!(jwt_email("not-a-jwt").is_none());
+    }
+
+    #[test]
+    fn write_subscription_tokens_preserves_fields_and_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        fs::write(
+            &path,
+            json!({
+                "auth_mode": "chatgpt",
+                "extra": "keep-me",
+                "tokens": {
+                    "access_token": "old_access",
+                    "refresh_token": "old_refresh",
+                    "account_id": "acc_9"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        write_subscription_tokens_in(dir.path(), "new_access", Some("new_refresh")).unwrap();
+        let updated: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(updated["extra"], "keep-me");
+        assert_eq!(updated["tokens"]["account_id"], "acc_9");
+        assert_eq!(updated["tokens"]["access_token"], "new_access");
+        assert_eq!(updated["tokens"]["refresh_token"], "new_refresh");
+
+        write_subscription_tokens_in(dir.path(), "newer_access", None).unwrap();
+        let updated2: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(updated2["tokens"]["access_token"], "newer_access");
+        assert_eq!(updated2["tokens"]["refresh_token"], "new_refresh");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
         }
     }
 }

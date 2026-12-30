@@ -1,15 +1,17 @@
 import React, { useEffect, useRef, useState } from "react"
 import { Eye, EyeOff, Plus } from "lucide-react"
 import {
+  buildAccountAliases,
   formatError,
   names,
   proxyMode,
   validateProxyUrl,
   type Connection,
+  type EmailDisplay,
   type SavedProxy,
   type Snapshot,
 } from "@/lib/types"
-import { ProviderIcon } from "@/components/brand-icons"
+import { AccountName, ProviderIcon } from "@/components/brand-icons"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -44,13 +46,16 @@ export function ProxySettings({
   data,
   accounts,
   endpoints,
+  emailDisplay = "no",
   save,
 }: {
   data: Snapshot
   accounts: Connection[]
   endpoints: Connection[]
+  emailDisplay?: EmailDisplay
   save: (body: object) => Promise<void>
 }) {
+  const cliAliases = buildAccountAliases(accounts)
   const [editing, setEditing] = useState<string>()
   const [label, setLabel] = useState("")
   const [url, setUrl] = useState("")
@@ -284,7 +289,13 @@ export function ProxySettings({
                     {connections.map((connection, idx) => (
                       <React.Fragment key={connection.id}>
                         {idx > 0 && <Separator />}
-                        <ProxyRow connection={connection} data={data} save={save} />
+                        <ProxyRow
+                          connection={connection}
+                          alias={cliAliases[connection.id]}
+                          emailDisplay={emailDisplay}
+                          data={data}
+                          save={save}
+                        />
                       </React.Fragment>
                     ))}
                   </div>
@@ -300,10 +311,14 @@ export function ProxySettings({
 
 function ProxyRow({
   connection,
+  alias,
+  emailDisplay = "no",
   data,
   save,
 }: {
   connection?: Connection
+  alias?: string
+  emailDisplay?: EmailDisplay
   data: Snapshot
   save: (body: object) => Promise<void>
 }) {
@@ -357,7 +372,20 @@ function ProxyRow({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="flex min-w-0 items-center gap-2.5">
           {connection && <ProviderIcon p={connection.provider} />}
-          <span className="truncate text-sm font-medium">{title}</span>
+          <span className="truncate text-sm font-medium">
+            {connection ? (
+              <>
+                {names[connection.provider]} ·{" "}
+                {alias ? (
+                  <AccountName label={connection.label} alias={alias} display={emailDisplay} />
+                ) : (
+                  connection.label
+                )}
+              </>
+            ) : (
+              "Global proxy"
+            )}
+          </span>
           {savedOk && (
             <Badge variant="success" role="status">
               Saved

@@ -864,7 +864,7 @@ curl ${baseUrl}/v1/messages \\
   return (
     <Dialog open onOpenChange={open => { if (!open) onClose() }}>
       <DialogContent
-        className="max-h-[90vh] overflow-y-auto sm:max-w-xl"
+        className="max-h-[90vh] overflow-x-hidden overflow-y-auto sm:max-w-xl"
         onEscapeKeyDown={e => e.preventDefault()}
         onInteractOutside={e => e.preventDefault()}
       >
@@ -876,36 +876,37 @@ curl ${baseUrl}/v1/messages \\
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex flex-col gap-4">
+        <div className="flex min-w-0 flex-col gap-4">
           <Alert className="border-warning/40 bg-warning/10 text-warning-foreground *:data-[slot=alert-description]:text-warning-foreground/90">
             <AlertTriangle />
             <AlertTitle>Save this key now</AlertTitle>
             <AlertDescription>
-              For security, this secret is shown only once and cannot be retrieved later. If you
-              lose it, rotate the key to generate a new one.
+              Copy this secret to configure your client. It is stored encrypted and can be copied
+              again anytime from the Keys table.
             </AlertDescription>
           </Alert>
 
-          <div className="flex items-center gap-2 rounded-2xl border bg-muted/50 p-3">
-            <code className="min-w-0 flex-1 overflow-x-auto font-mono text-xs text-foreground select-all">
+          <div className="flex min-w-0 items-center gap-2 rounded-2xl border bg-muted/50 p-3">
+            <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-xs text-foreground select-all">
               {revealed ? secret : masked}
             </code>
             <Button
               type="button"
               variant="ghost"
               size="icon-sm"
+              className="shrink-0"
               aria-label={revealed ? "Mask API key" : "Reveal API key"}
               title={revealed ? "Mask API key" : "Reveal API key"}
               onClick={() => setRevealed(v => !v)}
             >
               {revealed ? <EyeOff /> : <Eye />}
             </Button>
-            <CopyButton text={secret} label="Copy key" variant="secondary" size="xs" />
+            <CopyButton text={secret} label="Copy key" variant="secondary" size="xs" className="shrink-0" />
           </div>
 
-          <div className="flex flex-col gap-2">
+          <div className="flex min-w-0 flex-col gap-2">
             <h4 className="text-sm font-medium text-foreground">Quick setup</h4>
-            <Tabs defaultValue="openai" className="gap-3">
+            <Tabs defaultValue="openai" className="min-w-0 gap-3">
               <TabsList>
                 <TabsTrigger value="openai" className="px-3">
                   OpenAI / Codex
@@ -914,10 +915,10 @@ curl ${baseUrl}/v1/messages \\
                   Anthropic / Claude
                 </TabsTrigger>
               </TabsList>
-              <TabsContent value="openai">
+              <TabsContent value="openai" className="min-w-0">
                 <CodeBlock code={openaiSnippet} />
               </TabsContent>
-              <TabsContent value="anthropic">
+              <TabsContent value="anthropic" className="min-w-0">
                 <CodeBlock code={anthropicSnippet} />
               </TabsContent>
             </Tabs>

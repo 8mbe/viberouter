@@ -36,7 +36,7 @@ const mock = Bun.serve({
 })
 function start() {
   return Bun.spawn([process.env.VR_BIN ?? "target/release/viberouter"],{
-    env:{...process.env,VIBEROUTER_HOME:home,VIBEROUTER_PORT:String(port),VIBEROUTER_PRICES_URL:mockPrices.url.origin+"/api/v1/models"},stdout:"pipe",stderr:"inherit"
+    env:{...process.env,CODEX_HOME:home,CLAUDE_CONFIG_DIR:home,VIBEROUTER_HOME:home,VIBEROUTER_PORT:String(port),VIBEROUTER_PRICES_URL:mockPrices.url.origin+"/api/v1/models"},stdout:"pipe",stderr:"inherit"
   })
 }
 async function post(path:string,body:object) {

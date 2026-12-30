@@ -14,6 +14,7 @@ import { ApiUsage, type Price } from "@/billing"
 import {
   formatLatency,
   formatSuccessRate,
+  formatUsd,
   modelCache,
   names,
   type AccountGroup,
@@ -215,9 +216,12 @@ export function ApisView({
               const canMoveUp = idx > 0 && !!orderedEndpoints[idx - 1].favorite === isFav
               const canMoveDown =
                 idx < orderedEndpoints.length - 1 && !!orderedEndpoints[idx + 1].favorite === isFav
+              const keyEntries = c.apiKeyEntries ?? []
+              const savedKeyCount = c.apiKeyCount ?? (c.hasKey ? 1 : 0)
+              const hasMultiKeySummary = keyEntries.length > 1
               const showUsage = c.provider !== "acp" || c.billing.balance != null
               const showModels = catalog === c.id
-              const showBody = !!cardError || showUsage || showModels
+              const showBody = !!cardError || hasMultiKeySummary || showUsage || showModels
 
               return (
                 <Card key={c.id} size="sm">
@@ -260,7 +264,11 @@ export function ApisView({
                             {isAcp
                               ? `ACP agent${data.codex[c.id] ? ` · ${data.codex[c.id]}` : ""}`
                               : `${names[c.provider]} compatible · ${
-                                  c.hasKey ? "Key saved" : "No saved key"
+                                  savedKeyCount > 1
+                                    ? `${savedKeyCount} keys saved`
+                                    : savedKeyCount === 1
+                                      ? "Key saved"
+                                      : "No saved key"
                                 }`}
                           </span>
 
@@ -422,6 +430,35 @@ export function ApisView({
                           <AlertCircle />
                           <AlertDescription>{cardError}</AlertDescription>
                         </Alert>
+                      )}
+
+                      {hasMultiKeySummary && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {keyEntries.map((k, kIdx) => {
+                            const keyLabel = k.label.trim() || `Key ${kIdx + 1}`
+                            const rem = k.balance != null ? k.balance - k.spent : null
+                            const exhausted = rem != null && rem <= 0
+                            return (
+                              <Badge
+                                key={k.id}
+                                variant={exhausted ? "warning" : "secondary"}
+                                className="tabular-nums"
+                                title={
+                                  rem != null
+                                    ? `${keyLabel}: ${formatUsd(k.spent)} spent of ${formatUsd(k.balance!)}`
+                                    : `${keyLabel}: ${k.hasKey ? "Key saved" : "No key"}`
+                                }
+                              >
+                                {keyLabel}
+                                {rem != null
+                                  ? ` · ${formatUsd(Math.max(0, rem))} left${k.missingPrices ? " *" : ""}`
+                                  : k.hasKey
+                                    ? ""
+                                    : " · No key"}
+                              </Badge>
+                            )
+                          })}
+                        </div>
                       )}
 
                       {showUsage && (

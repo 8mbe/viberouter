@@ -40,7 +40,7 @@ fn connection(s: &App, id: &str) -> Result<(Connection, Option<String>, reqwest:
         .ok_or_else(|| fail(Code::NOT_FOUND, "API endpoint not found"))?;
     Ok((
         c.clone(),
-        config.api_keys.get(id).cloned(),
+        first_api_key(&config, c).map(str::to_owned),
         proxy::client(s, &config, id)?,
     ))
 }
@@ -64,6 +64,10 @@ async fn fetch(
         .as_ref()
         .map(|_| Code::OK)
         .unwrap_or_else(|(code, _)| *code);
+    let error = result
+        .as_ref()
+        .err()
+        .map(|(_, msg)| logs::truncate_error(msg));
     record_log(
         s,
         logs::LogMeta {
@@ -74,9 +78,16 @@ async fn fetch(
             kind: logs::Kind::Models,
             path: "/v1/models",
             status: status.as_u16(),
+            ..Default::default()
         },
         log_label,
         None,
+        logs::LogDetail {
+            protocol: Some("models"),
+            subscription: Some(false),
+            error,
+            ..Default::default()
+        },
         start,
     );
     result
@@ -226,7 +237,7 @@ pub async fn refresh_catalogs(s: App) {
                 _ => continue,
             };
             if !catalog_enabled(&snapshot, client)
-                || (c.provider != "acp" && !snapshot.api_keys.contains_key(&c.id))
+                || (c.provider != "acp" && !has_endpoint_key(&snapshot, c))
             {
                 continue;
             }
@@ -235,7 +246,7 @@ pub async fn refresh_catalogs(s: App) {
             let url = c.url.clone();
             let acp_args = c.acp_args.clone();
             let acp_env = c.acp_env.clone();
-            let key = snapshot.api_keys.get(&c.id).cloned();
+            let key = first_api_key(&snapshot, c).map(str::to_owned);
             set.spawn(async move {
                 let mut headers = HeaderMap::new();
                 headers.insert("x-viberouter", "dashboard".parse().unwrap());
@@ -260,11 +271,9 @@ pub async fn refresh_catalogs(s: App) {
                     a.id == id && a.url == url && a.acp_args == acp_args && a.acp_env == acp_env
                 })
             } else {
-                current.api_keys.get(&id) == saved_key.as_ref()
-                    && current
-                        .connections
-                        .iter()
-                        .any(|a| a.id == id && a.url == url)
+                current.connections.iter().any(|a| {
+                    a.id == id && a.url == url && first_api_key(&current, a) == saved_key.as_deref()
+                })
             };
             if !catalog_enabled(&current, client) || !unchanged {
                 continue;
@@ -341,7 +350,7 @@ pub async fn discover_missing(s: &App, cfg: &mut Config) {
             });
             continue;
         }
-        let Some(key) = cfg.api_keys.get(&endpoint.id).cloned() else {
+        let Some(key) = first_api_key(cfg, endpoint).map(str::to_owned) else {
             continue;
         };
         let Ok(client) = proxy::client(s, cfg, &endpoint.id) else {

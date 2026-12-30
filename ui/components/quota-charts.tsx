@@ -1,6 +1,20 @@
 import React, { useState } from "react"
 import { AlertTriangle, CheckCircle2 } from "lucide-react"
-import { bucketForecast, combinedTimeline, evenPaceLeft, hour, nearestQuotaLine, paceTimeline, quotaAt } from "@/quota"
+import {
+  bucketForecast,
+  combinedTimeline,
+  computeDrainRateSeries,
+  evenPaceLeft,
+  hour,
+  intervalToMs,
+  nearestQuotaLine,
+  paceTimeline,
+  quotaAt,
+  type BurnInterval,
+  type ProjectionScenario,
+  type QuotaPoint,
+  type ResetEvent,
+} from "@/quota"
 import { providerColorVar, time, when, type Bucket, type Connection, type Provider } from "@/lib/types"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 
@@ -103,7 +117,7 @@ export function pickLimitingBucket(buckets: Bucket[]): Bucket | undefined {
   })[0]
 }
 
-export function QuotaChart({ account }: { account: Connection }) {
+export function QuotaChart({ account, hideMeters = false }: { account: Connection; hideMeters?: boolean }) {
   const [zoom, setZoom] = useState(6)
   const [hover, setHover] = useState<{ x: number; y: number; width: number; height: number }>()
   const last = account.readings.at(-1)
@@ -170,10 +184,12 @@ export function QuotaChart({ account }: { account: Connection }) {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <QuotaMeter period="5h" left={last.short} reset={last.short_reset} provider={account.provider} />
-        <QuotaMeter period="weekly" left={last.week} reset={last.week_reset} provider={account.provider} />
-      </div>
+      {!hideMeters && (
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <QuotaMeter period="5h" left={last.short} reset={last.short_reset} provider={account.provider} />
+          <QuotaMeter period="weekly" left={last.week} reset={last.week_reset} provider={account.provider} />
+        </div>
+      )}
 
       <div className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -316,7 +332,7 @@ export function QuotaChart({ account }: { account: Connection }) {
                 >
                   {forecast.length > 0 && (
                     <span className="absolute top-1 left-1.5 rounded bg-background/90 px-1 text-[10px] font-medium text-foreground/80">
-                      Latest
+                      Now
                     </span>
                   )}
                 </div>
@@ -660,7 +676,7 @@ export function BucketGraph({ bucket, provider }: { bucket: Bucket; provider?: P
               >
                 {forecast.length > 0 && (
                   <span className="absolute top-1 left-1.5 rounded bg-background/90 px-1 text-[10px] font-medium text-foreground/80">
-                    Latest
+                    Now
                   </span>
                 )}
               </div>
@@ -739,6 +755,373 @@ export function BucketGraph({ bucket, provider }: { bucket: Bucket; provider?: P
             <span key={step}>{(span >= 24 * hour ? when : time)(start + (span * step) / 3)}</span>
           ))}
         </div>
+      </div>
+    </div>
+  )
+}
+
+export interface CombinedProviderChartProps {
+  provider: Provider
+  observed: QuotaPoint[]
+  forecast: QuotaPoint[]
+  maxCapacity: number
+  now: number
+  mode: "remaining" | "drain"
+  interval: BurnInterval
+  scenario: ProjectionScenario
+  resetEvents?: ResetEvent[]
+  className?: string
+}
+
+function niceCeil(value: number, minVal = 10): number {
+  if (!Number.isFinite(value) || value <= 0) return minVal
+  const padded = Math.max(minVal, value * 1.15)
+  const exp = 10 ** Math.floor(Math.log10(padded))
+  const frac = padded / exp
+  if (frac <= 1) return exp
+  if (frac <= 2) return 2 * exp
+  if (frac <= 2.5) return 2.5 * exp
+  if (frac <= 5) return 5 * exp
+  return 10 * exp
+}
+
+function sampleChartAt(points: QuotaPoint[], t: number): number | undefined {
+  if (!points.length || t < points[0].time || t > points.at(-1)!.time) return undefined
+  let lo = 0
+  let hi = points.length - 1
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if (points[mid].time <= t) lo = mid
+    else hi = mid - 1
+  }
+  const a = points[lo]
+  if (a.time === t || lo === points.length - 1) return a.left
+  const b = points[lo + 1]
+  if (b.time <= a.time) return a.left
+  return a.left + (b.left - a.left) * ((t - a.time) / (b.time - a.time))
+}
+
+function clipSeries(points: QuotaPoint[], minT: number, maxT: number): QuotaPoint[] {
+  if (!points.length || maxT < minT) return []
+  const out: QuotaPoint[] = []
+  if (points[0].time < minT && points.at(-1)!.time >= minT) {
+    const v = sampleChartAt(points, minT)
+    if (v !== undefined) out.push({ time: minT, left: v })
+  }
+  for (const p of points) {
+    if (p.time < minT || p.time > maxT) continue
+    if (p.time === minT && out.length > 0 && out.at(-1)!.time === minT) continue
+    out.push(p)
+  }
+  if (points[0].time <= maxT && points.at(-1)!.time > maxT) {
+    const v = sampleChartAt(points, maxT)
+    if (v !== undefined && (!out.length || out.at(-1)!.time < maxT)) {
+      out.push({ time: maxT, left: v })
+    }
+  }
+  return out
+}
+
+const SCENARIO_LABELS: Record<ProjectionScenario, string> = {
+  current: "Current pace",
+  recent: "Recent pace",
+  even: "Even pace",
+  idle: "Idle",
+  custom: "Custom pace",
+}
+
+export function CombinedProviderChart({
+  provider,
+  observed,
+  forecast,
+  maxCapacity,
+  now,
+  mode,
+  interval,
+  scenario,
+  resetEvents = [],
+  className,
+}: CombinedProviderChartProps) {
+  const [hover, setHover] = useState<{ x: number; y: number; width: number; height: number }>()
+  const intervalMs = intervalToMs(interval)
+  const seriesColor = providerColorVar(provider)
+  const gradId = React.useId().replace(/:/g, "")
+
+  const rawObserved =
+    mode === "drain" ? computeDrainRateSeries(observed, intervalMs) : observed
+  const rawForecast =
+    mode === "drain"
+      ? forecast.length > 1
+        ? computeDrainRateSeries(forecast, intervalMs)
+        : []
+      : forecast
+
+  // Keep the visible timeline proportional to the selected interval:
+  // lookback `intervalMs` on the left of "Now", forecast `intervalMs` on the right of "Now".
+  const start = now - intervalMs
+  const end = now + intervalMs
+  const span = Math.max(1, end - start)
+
+  const plotObserved = clipSeries(rawObserved, start, now)
+  const plotForecast = clipSeries(rawForecast, now, end)
+
+  const hasData = plotObserved.length > 0 || plotForecast.length > 0
+
+  if (!hasData) {
+    return (
+      <div
+        className={`flex h-44 items-center justify-center rounded-2xl border border-dashed bg-muted/20 px-4 text-center text-xs text-muted-foreground ${className ?? ""}`}
+      >
+        {mode === "drain"
+          ? "Not enough quota samples yet to calculate burn rate."
+          : "No quota history recorded in this window yet."}
+      </div>
+    )
+  }
+
+  const maxObservedVal = Math.max(0, ...plotObserved.map(p => p.left))
+  const maxForecastVal = Math.max(0, ...plotForecast.map(p => p.left))
+  const yMax =
+    mode === "remaining"
+      ? Math.max(100, Math.ceil(Math.max(maxCapacity, maxObservedVal, maxForecastVal) / 10) * 10)
+      : niceCeil(Math.max(maxObservedVal, maxForecastVal), 10)
+
+  const yTicks = [yMax, Math.round((yMax / 2) * 10) / 10, 0]
+  const ySuffix = mode === "drain" ? "%/h" : "%"
+  const formatVal = (v: number) =>
+    mode === "drain" ? `${v >= 100 ? Math.round(v) : v.toFixed(1)}%/h` : `${Math.round(v)}%`
+
+  const x = (t: number) => Math.max(0, Math.min(100, (100 * (t - start)) / span))
+  const yPct = (val: number) => Math.max(0, Math.min(100, 100 - (val / Math.max(1, yMax)) * 100))
+
+  const buildPath = (pts: QuotaPoint[]) =>
+    pts.map((p, i) => `${i ? "L" : "M"}${x(p.time).toFixed(3)} ${yPct(p.left).toFixed(3)}`).join(" ")
+
+  const buildAreaPath = (pts: QuotaPoint[]) => {
+    if (pts.length < 2) return ""
+    const first = pts[0]
+    const last = pts.at(-1)!
+    return `${buildPath(pts)} L${x(last.time).toFixed(3)} 100 L${x(first.time).toFixed(3)} 100 Z`
+  }
+
+  const nowPoint =
+    plotObserved.at(-1) ??
+    (plotForecast.length ? plotForecast[0] : undefined)
+
+  const visibleResets =
+    mode === "remaining"
+      ? resetEvents.filter(ev => ev.time >= now && ev.time <= end)
+      : []
+
+  // Group resets within 2% of chart width so labels don't overlap.
+  const groupedResets: { time: number; events: ResetEvent[] }[] = []
+  for (const ev of visibleResets) {
+    const prev = groupedResets.at(-1)
+    if (prev && Math.abs(x(ev.time) - x(prev.time)) < 2.2) {
+      prev.events.push(ev)
+    } else {
+      groupedResets.push({ time: ev.time, events: [ev] })
+    }
+  }
+
+  function updateHover(e: React.PointerEvent<HTMLDivElement>) {
+    const r = e.currentTarget.getBoundingClientRect()
+    const pad = 12
+    const innerH = Math.max(1, r.height - pad * 2)
+    setHover({
+      x: Math.max(0, Math.min(r.width, e.clientX - r.left)),
+      y: Math.max(0, Math.min(innerH, e.clientY - r.top - pad)),
+      width: r.width,
+      height: innerH,
+    })
+  }
+
+  const hoverTime =
+    hover && hover.width > 0 ? start + (span * hover.x) / hover.width : undefined
+  const isForecastHover = hoverTime !== undefined && hoverTime > now
+  const activeSeries = isForecastHover ? plotForecast : plotObserved
+  const hoverValue =
+    hoverTime !== undefined ? sampleChartAt(activeSeries, hoverTime) : undefined
+  const nearbyReset =
+    hoverTime !== undefined
+      ? groupedResets.find(g => Math.abs(x(g.time) - x(hoverTime)) < 3)
+      : undefined
+
+  return (
+    <div className={`flex flex-col gap-1.5 ${className ?? ""}`}>
+      <div className="flex items-stretch gap-2">
+        <div className="relative w-12 shrink-0 py-3 select-none" aria-hidden="true">
+          <div className="relative size-full">
+            {yTicks.map(v => (
+              <span
+                key={v}
+                className="absolute right-0 -translate-y-1/2 text-[11px] font-medium tabular-nums text-foreground/75 whitespace-nowrap"
+                style={{ top: `${yPct(v)}%` }}
+              >
+                {Math.round(v)}{ySuffix}
+              </span>
+            ))}
+          </div>
+        </div>
+
+        <div
+          className="relative h-44 min-w-0 flex-1 cursor-crosshair overflow-hidden rounded-2xl border bg-muted/20 py-3 touch-none select-none"
+          role="img"
+          aria-label={`Combined ${provider} ${mode === "drain" ? "drain rate" : "remaining quota"} chart`}
+          onPointerDown={updateHover}
+          onPointerMove={updateHover}
+          onPointerLeave={() => setHover(undefined)}
+          onPointerCancel={() => setHover(undefined)}
+        >
+          <div className="relative size-full">
+            {yTicks.map(v => (
+              <div
+                key={v}
+                className="pointer-events-none absolute inset-x-0 border-t border-dashed border-border/75"
+                style={{ top: `${yPct(v)}%` }}
+              />
+            ))}
+
+            <svg
+              className="absolute inset-0 size-full overflow-visible"
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+            >
+              <defs>
+                <linearGradient id={`vr-area-${gradId}`} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor={seriesColor} stopOpacity="0.22" />
+                  <stop offset="100%" stopColor={seriesColor} stopOpacity="0.01" />
+                </linearGradient>
+                <linearGradient id={`vr-fc-${gradId}`} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor={seriesColor} stopOpacity="0.09" />
+                  <stop offset="100%" stopColor={seriesColor} stopOpacity="0" />
+                </linearGradient>
+              </defs>
+
+              {plotObserved.length >= 2 && (
+                <path d={buildAreaPath(plotObserved)} fill={`url(#vr-area-${gradId})`} />
+              )}
+              {plotForecast.length >= 2 && (
+                <path d={buildAreaPath(plotForecast)} fill={`url(#vr-fc-${gradId})`} />
+              )}
+
+              {groupedResets.map((g, idx) => (
+                <line
+                  key={idx}
+                  x1={x(g.time)}
+                  x2={x(g.time)}
+                  y1={0}
+                  y2={100}
+                  stroke={seriesColor}
+                  strokeOpacity={0.28}
+                  strokeWidth={1}
+                  strokeDasharray="2 3"
+                  vectorEffect="non-scaling-stroke"
+                />
+              ))}
+
+              {plotObserved.length >= 2 && (
+                <path
+                  d={buildPath(plotObserved)}
+                  fill="none"
+                  stroke={seriesColor}
+                  strokeWidth={2.25}
+                  vectorEffect="non-scaling-stroke"
+                />
+              )}
+
+              {plotForecast.length >= 2 && (
+                <path
+                  d={buildPath(plotForecast)}
+                  fill="none"
+                  stroke={seriesColor}
+                  strokeOpacity={0.8}
+                  strokeWidth={2}
+                  strokeDasharray="5 4"
+                  vectorEffect="non-scaling-stroke"
+                />
+              )}
+            </svg>
+
+            {groupedResets.map((g, idx) => (
+              <div
+                key={idx}
+                className="pointer-events-none absolute bottom-1 -translate-x-1/2 rounded bg-background/90 px-1 text-[9px] font-medium tabular-nums text-foreground/75 ring-1 ring-border/70"
+                style={{ left: `${Math.min(95, Math.max(5, x(g.time)))}%` }}
+                title={g.events.map(e => `${e.accountLabel}: +${e.delta}%`).join(", ")}
+              >
+                ↻{g.events.length > 1 ? ` ×${g.events.length}` : ""}
+              </div>
+            ))}
+
+            <div
+              className="pointer-events-none absolute inset-y-0 border-l border-dashed border-foreground/50"
+              style={{ left: `${x(now)}%` }}
+            >
+              <span className="absolute top-1 left-1.5 rounded bg-background/90 px-1 text-[10px] font-medium text-foreground/85 ring-1 ring-border/50">
+                Now
+              </span>
+            </div>
+
+            {nowPoint && (
+              <div
+                className="pointer-events-none absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-background shadow-xs"
+                style={{
+                  left: `${x(nowPoint.time)}%`,
+                  top: `${yPct(nowPoint.left)}%`,
+                  backgroundColor: seriesColor,
+                }}
+              />
+            )}
+
+            {hoverTime !== undefined && (
+              <div
+                className="pointer-events-none absolute inset-y-0 border-l border-foreground/40"
+                style={{ left: `${x(hoverTime)}%` }}
+              />
+            )}
+
+            {hoverTime !== undefined && hoverValue !== undefined && (
+              <div
+                className="pointer-events-none absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-background ring-2 ring-foreground/25"
+                style={{
+                  left: `${x(hoverTime)}%`,
+                  top: `${yPct(hoverValue)}%`,
+                  backgroundColor: seriesColor,
+                }}
+              />
+            )}
+
+            {hoverTime !== undefined && (hoverValue !== undefined || nearbyReset) && (
+              <div
+                className="pointer-events-none absolute top-2 z-10 rounded-xl border bg-popover/95 px-2.5 py-1.5 text-xs text-popover-foreground shadow-md backdrop-blur-sm"
+                style={{
+                  left: `${Math.min(96, Math.max(4, x(hoverTime)))}%`,
+                  transform: x(hoverTime) > 58 ? "translateX(-100%)" : undefined,
+                }}
+              >
+                <div className="text-[11px] text-muted-foreground tabular-nums">{when(hoverTime)}</div>
+                {hoverValue !== undefined && (
+                  <div className="font-medium tabular-nums">
+                    {isForecastHover ? `Projected (${SCENARIO_LABELS[scenario]})` : "Observed"} ·{" "}
+                    {formatVal(hoverValue)}
+                  </div>
+                )}
+                {nearbyReset && (
+                  <div className="mt-0.5 text-[11px] text-foreground/80">
+                    Reset: {nearbyReset.events.map(e => `${e.accountLabel} (+${e.delta}%)`).join(", ")}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between pl-14 pr-0.5 text-xs tabular-nums text-foreground/75">
+        {[0, 1, 2, 3].map(step => (
+          <span key={step}>{(span >= 24 * hour ? when : time)(start + (span * step) / 3)}</span>
+        ))}
       </div>
     </div>
   )

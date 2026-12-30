@@ -6,6 +6,7 @@ pub const MIN_MAX_ENTRIES: usize = 10;
 pub const MAX_MAX_ENTRIES: usize = 2000;
 pub const MAX_IGNORED_PATHS: usize = 50;
 pub const MAX_PATH_LEN: usize = 200;
+pub const MAX_ERROR_LEN: usize = 500;
 pub const LOG_PROVIDERS: [&str; 5] = ["claude", "codex", "openai", "anthropic", "acp"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -17,10 +18,19 @@ pub enum StatusFilter {
     Success,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DetailLevel {
+    Minimal,
+    #[default]
+    Detailed,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub enabled: bool,
+    pub detail_level: DetailLevel,
     pub max_entries: usize,
     pub log_requests: bool,
     pub log_count_tokens: bool,
@@ -36,6 +46,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: true,
+            detail_level: DetailLevel::Detailed,
             max_entries: DEFAULT_MAX_ENTRIES,
             log_requests: true,
             log_count_tokens: true,
@@ -49,13 +60,15 @@ impl Default for Settings {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Kind {
+    #[default]
     Request,
     CountTokens,
     Models,
 }
 
+#[derive(Default)]
 pub struct LogMeta<'a> {
     pub provider: &'static str,
     pub source_provider: &'a str,
@@ -64,6 +77,135 @@ pub struct LogMeta<'a> {
     pub kind: Kind,
     pub path: &'a str,
     pub status: u16,
+    pub account_id: Option<&'a str>,
+    pub strategy: Option<&'a str>,
+    pub reason: Option<&'a str>,
+    pub fallback_from: Option<&'a str>,
+    pub shadow_selected_id: Option<&'a str>,
+    pub shadow_reason: Option<&'a str>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LogDetail {
+    pub requested_model: Option<String>,
+    pub protocol: Option<&'static str>,
+    pub stream: Option<bool>,
+    pub streaming: Option<bool>,
+    pub subscription: Option<bool>,
+    pub bridged: Option<bool>,
+    pub attempt: Option<u32>,
+    pub ttfb_ms: Option<f64>,
+    pub error: Option<String>,
+    pub request_id: Option<String>,
+    pub api_key_id: Option<String>,
+    pub client_key_id: Option<String>,
+    pub affinity_hit: Option<bool>,
+    pub session_key: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LogFinalize {
+    pub status: Option<u16>,
+    pub ms: f64,
+    pub model: Option<String>,
+    pub ttft_ms: Option<f64>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cached_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
+    pub reasoning_tokens: Option<u64>,
+    pub cost_usd: Option<f64>,
+    pub finish_reason: Option<String>,
+    pub error: Option<String>,
+    pub chunks: Option<u32>,
+    pub response_bytes: Option<u64>,
+}
+
+pub fn kind_label(kind: Kind, is_websocket: bool) -> &'static str {
+    if is_websocket {
+        "websocket"
+    } else {
+        match kind {
+            Kind::Request => "request",
+            Kind::CountTokens => "count_tokens",
+            Kind::Models => "models",
+        }
+    }
+}
+
+pub fn compute_timing_metrics(
+    total_ms: f64,
+    ttft_ms: Option<f64>,
+    output_tokens: Option<u64>,
+) -> (Option<f64>, Option<f64>, Option<f64>) {
+    let total_ms = if total_ms.is_finite() && total_ms >= 0.0 {
+        total_ms
+    } else {
+        0.0
+    };
+    let ttft_clamped = ttft_ms
+        .filter(|t| t.is_finite())
+        .map(|t| t.clamp(0.0, total_ms));
+    let gen_ms = ttft_clamped.map(|t| (total_ms - t).max(0.0));
+    let (tps, itl_ms) = match output_tokens {
+        Some(out) if out > 0 => {
+            let dur_ms = gen_ms
+                .filter(|&g| g >= 0.05 && (out > 1 || g >= 1.0))
+                .or_else(|| (total_ms >= 0.05).then_some(total_ms));
+            match dur_ms {
+                Some(d) => {
+                    let tps = (out as f64) / (d / 1000.0);
+                    let itl = d / (out as f64);
+                    (
+                        tps.is_finite().then_some(tps),
+                        itl.is_finite().then_some(itl),
+                    )
+                }
+                None => (None, None),
+            }
+        }
+        _ => (None, None),
+    };
+    (gen_ms, tps, itl_ms)
+}
+
+pub fn truncate_error(msg: &str) -> String {
+    let collapsed = msg.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.chars().count() <= MAX_ERROR_LEN {
+        return collapsed;
+    }
+    let mut out: String = collapsed.chars().take(MAX_ERROR_LEN - 1).collect();
+    out.push('…');
+    out
+}
+
+pub fn extract_error_message(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return None;
+    }
+    if let Ok(value) = serde_json::from_slice::<Value>(bytes) {
+        let candidate = value
+            .pointer("/error/message")
+            .or_else(|| value.pointer("/error/detail"))
+            .or_else(|| value.pointer("/response/error/message"))
+            .or_else(|| value.get("message"))
+            .or_else(|| value.get("detail"))
+            .or_else(|| value.get("error"))
+            .and_then(Value::as_str);
+        if let Some(msg) = candidate {
+            let truncated = truncate_error(msg);
+            if !truncated.is_empty() {
+                return Some(truncated);
+            }
+        }
+    }
+    let text = String::from_utf8_lossy(bytes);
+    let truncated = truncate_error(&text);
+    if truncated.is_empty() {
+        None
+    } else {
+        Some(truncated)
+    }
 }
 
 fn path_matches(pattern: &str, candidate: &str) -> bool {
@@ -207,6 +349,7 @@ mod tests {
             kind,
             path,
             status,
+            ..Default::default()
         }
     }
 
@@ -218,6 +361,7 @@ mod tests {
             priorities: Default::default(),
             auto_start_limits: Default::default(),
             auto_rank: true,
+            scheduler: Default::default(),
             rules: vec![],
             log_settings: Default::default(),
             model_test_settings: Default::default(),
@@ -236,6 +380,7 @@ mod tests {
                     active: true,
                     favorite: false,
                     billing: Default::default(),
+                    keys: vec![],
                     acp_args: vec![],
                     acp_env: Default::default(),
                     readings: vec![],
@@ -249,6 +394,7 @@ mod tests {
                     active: true,
                     favorite: false,
                     billing: Default::default(),
+                    keys: vec![],
                     acp_args: vec![],
                     acp_env: Default::default(),
                     readings: vec![],
@@ -262,6 +408,7 @@ mod tests {
                     active: true,
                     favorite: false,
                     billing: Default::default(),
+                    keys: vec![],
                     acp_args: vec![],
                     acp_env: Default::default(),
                     readings: vec![],
@@ -655,5 +802,97 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(validate(&mut s, &cfg).unwrap_err().0, Code::BAD_REQUEST);
+    }
+
+    #[test]
+    fn compute_timing_metrics_cases() {
+        // Streaming with TTFT and multiple output tokens uses generation duration
+        let (gen_ms, tps, itl) = compute_timing_metrics(1200.0, Some(200.0), Some(50));
+        assert!((gen_ms.unwrap() - 1000.0).abs() < 1e-6);
+        assert!((tps.unwrap() - 50.0).abs() < 1e-6);
+        assert!((itl.unwrap() - 20.0).abs() < 1e-6);
+
+        // Non-streaming (no TTFT) falls back to total_ms
+        let (gen_ms, tps, itl) = compute_timing_metrics(500.0, None, Some(25));
+        assert!(gen_ms.is_none());
+        assert!((tps.unwrap() - 50.0).abs() < 1e-6);
+        assert!((itl.unwrap() - 20.0).abs() < 1e-6);
+
+        // TTFT clamped to [0, total_ms]
+        let (gen_ms, tps, itl) = compute_timing_metrics(100.0, Some(250.0), Some(10));
+        assert_eq!(gen_ms, Some(0.0));
+        // gen_ms < 0.05 falls back to total_ms
+        assert!((tps.unwrap() - 100.0).abs() < 1e-6);
+        assert!((itl.unwrap() - 10.0).abs() < 1e-6);
+
+        // Single token with tiny gen_ms (<1ms) falls back to total_ms
+        let (gen_ms, tps, itl) = compute_timing_metrics(200.0, Some(199.5), Some(1));
+        assert!((gen_ms.unwrap() - 0.5).abs() < 1e-6);
+        assert!((tps.unwrap() - 5.0).abs() < 1e-6);
+        assert!((itl.unwrap() - 200.0).abs() < 1e-6);
+
+        // Zero or missing output tokens yields no TPS/ITL
+        assert_eq!(
+            compute_timing_metrics(500.0, Some(100.0), Some(0)),
+            (Some(400.0), None, None)
+        );
+        assert_eq!(
+            compute_timing_metrics(500.0, Some(100.0), None),
+            (Some(400.0), None, None)
+        );
+
+        // Very short total duration (<0.05ms) yields no TPS/ITL
+        assert_eq!(
+            compute_timing_metrics(0.01, None, Some(5)),
+            (None, None, None)
+        );
+    }
+
+    #[test]
+    fn truncate_error_collapses_and_respects_char_boundaries() {
+        assert_eq!(truncate_error("  hello \n\t  world  "), "hello world");
+        let long_ascii = "a".repeat(MAX_ERROR_LEN + 25);
+        let truncated = truncate_error(&long_ascii);
+        assert_eq!(truncated.chars().count(), MAX_ERROR_LEN);
+        assert!(truncated.ends_with('…'));
+
+        let long_unicode = "错误".repeat(MAX_ERROR_LEN);
+        let truncated_u = truncate_error(&long_unicode);
+        assert_eq!(truncated_u.chars().count(), MAX_ERROR_LEN);
+        assert!(truncated_u.ends_with('…'));
+    }
+
+    #[test]
+    fn extract_error_message_parses_json_and_text() {
+        assert_eq!(extract_error_message(b""), None);
+        assert_eq!(extract_error_message(b"   \n  "), None);
+        assert_eq!(
+            extract_error_message(br#"{"error":{"message":"rate limit exceeded"}}"#),
+            Some("rate limit exceeded".into())
+        );
+        assert_eq!(
+            extract_error_message(br#"{"error":{"detail":"quota exhausted"}}"#),
+            Some("quota exhausted".into())
+        );
+        assert_eq!(
+            extract_error_message(br#"{"message":"bad request"}"#),
+            Some("bad request".into())
+        );
+        assert_eq!(
+            extract_error_message(br#"{"detail":"not found"}"#),
+            Some("not found".into())
+        );
+        assert_eq!(
+            extract_error_message(br#"{"error":"simple string error"}"#),
+            Some("simple string error".into())
+        );
+        assert_eq!(
+            extract_error_message(br#"{"response":{"error":{"message":"upstream failed"}}}"#),
+            Some("upstream failed".into())
+        );
+        assert_eq!(
+            extract_error_message(b"502 Bad Gateway\nupstream closed"),
+            Some("502 Bad Gateway upstream closed".into())
+        );
     }
 }

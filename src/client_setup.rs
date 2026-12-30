@@ -12,6 +12,8 @@ pub struct Setup {
     claude_api_only: bool,
     #[serde(default)]
     codex_api_only: bool,
+    #[serde(default)]
+    codex_passthrough: bool,
 }
 
 pub async fn apply(
@@ -39,7 +41,8 @@ pub async fn apply(
     } else {
         input.claude_api_only
     };
-    tokio::task::spawn_blocking(move || update(&input.client, &base, &s.token, api_only))
+    let passthrough = input.client == "codex" && input.codex_passthrough;
+    tokio::task::spawn_blocking(move || update(&input.client, &base, &s.token, api_only, passthrough))
         .await
         .map_err(|_| {
             fail(
@@ -94,7 +97,13 @@ fn fs_failure(action: &str, err: io::Error) -> Failure {
     }
 }
 
-fn update(client: &str, base: &str, token: &str, api_only: bool) -> Result<Json<Value>, Failure> {
+fn update(
+    client: &str,
+    base: &str,
+    token: &str,
+    api_only: bool,
+    passthrough: bool,
+) -> Result<Json<Value>, Failure> {
     let (env_name, dir, file) = if client == "codex" {
         ("CODEX_HOME", ".codex", "config.toml")
     } else {
@@ -125,7 +134,13 @@ fn update(client: &str, base: &str, token: &str, api_only: bool) -> Result<Json<
     };
     let old = original.as_ref().map(|(bytes, _)| bytes.as_str());
     let updated = if client == "codex" {
-        codex_config(old.unwrap_or(""), base, !token.is_empty(), api_only)?
+        codex_config_with_mode(
+            old.unwrap_or(""),
+            base,
+            !token.is_empty(),
+            api_only,
+            passthrough,
+        )?
     } else {
         claude_config(old.unwrap_or("{}"), base, token, api_only)?
     };
@@ -173,11 +188,22 @@ fn invalid_config() -> Failure {
     )
 }
 
+#[allow(dead_code)]
 fn codex_config(
     old: &str,
     base: &str,
     token_required: bool,
     api_only: bool,
+) -> Result<String, Failure> {
+    codex_config_with_mode(old, base, token_required, api_only, false)
+}
+
+pub fn codex_config_with_mode(
+    old: &str,
+    base: &str,
+    token_required: bool,
+    api_only: bool,
+    passthrough: bool,
 ) -> Result<String, Failure> {
     let mut config = old.parse::<DocumentMut>().map_err(|_| invalid_config())?;
     let providers = config
@@ -190,8 +216,12 @@ fn codex_config(
     provider["wire_api"] = value("responses");
     if api_only {
         provider["env_key"] = value("OPENAI_API_KEY");
-    } else {
+    } else if passthrough {
         provider["requires_openai_auth"] = value(true);
+    } else {
+        // Pooled subscription mode: route through VibeRouter's managed Codex account pool
+        // instead of forcing Codex CLI to attach a single profile's auth.json token.
+        provider["experimental_bearer_token"] = value("viberouter-local");
     }
     provider["supports_websockets"] = value(true);
     if token_required {
@@ -243,4 +273,27 @@ fn claude_config(old: &str, base: &str, token: &str, api_only: bool) -> Result<S
         vars.insert("ANTHROPIC_CUSTOM_HEADERS".into(), json!(headers.join("\n")));
     }
     Ok(serde_json::to_string_pretty(&config).unwrap() + "\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codex_config_modes() {
+        let pooled = codex_config("", "http://127.0.0.1:8317", false, false).unwrap();
+        assert!(!pooled.contains("requires_openai_auth"));
+        assert!(pooled.contains("experimental_bearer_token = \"viberouter-local\""));
+
+        let passthrough =
+            codex_config_with_mode("", "http://127.0.0.1:8317", false, false, true).unwrap();
+        assert!(passthrough.contains("requires_openai_auth = true"));
+        assert!(!passthrough.contains("experimental_bearer_token"));
+
+        let api_only =
+            codex_config_with_mode("", "http://127.0.0.1:8317", true, true, false).unwrap();
+        assert!(api_only.contains("env_key = \"OPENAI_API_KEY\""));
+        assert!(!api_only.contains("requires_openai_auth"));
+        assert!(api_only.contains("X-VibeRouter-Token = \"VIBEROUTER_TOKEN\""));
+    }
 }

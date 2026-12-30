@@ -61,8 +61,8 @@ const check = (condition: unknown, message: string): asserts condition => {
 }
 
 const spawnServer = async () => {
-  const proc = Bun.spawn(["target/release/viberouter"], {
-    env: { ...process.env, VIBEROUTER_HOME: root, VIBEROUTER_PORT: String(port) },
+  const proc = Bun.spawn([process.env.VR_BIN ?? "target/release/viberouter"], {
+    env: { ...process.env, CODEX_HOME: root, CLAUDE_CONFIG_DIR: root, VIBEROUTER_HOME: root, VIBEROUTER_PORT: String(port) },
     stdout: "pipe",
     stderr: "inherit",
   })
@@ -195,11 +195,15 @@ try {
     `Expected failover from favorited Slow to Fast, got status=${res.res.status} attempts=${JSON.stringify(pathIds(res.attempts))}`,
   )
 
-  // Unfavorite Slow, restore Slow to 200, make Fast return 503.
+  // Unfavorite Slow, restore Slow to 200, clear Slow's transient cooldown, make Fast return 503.
   await edit({ action: "favorite", id: slowId, favorite: false })
   slowStatus = 200
   fastStatus = 503
+  await fetch(`${host}/api/cooldowns/${slowId}`, { method: "DELETE", headers: admin })
   for (let i = 1; i <= 3; i++) {
+    if (i > 1) {
+      await fetch(`${host}/api/cooldowns/${fastId}`, { method: "DELETE", headers: admin })
+    }
     res = await chat("shared-1.0")
     check(
       res.res.ok &&
@@ -226,8 +230,9 @@ try {
     `Expected healthy Slow first with 1 attempt, got ${JSON.stringify(pathIds(res.attempts))}`,
   )
 
-  // Restore Fast to 200, disable auto-rank, verify manual reorder and favorite override.
+  // Restore Fast to 200, clear Fast's cooldown, disable auto-rank, verify manual reorder and favorite override.
   fastStatus = 200
+  await fetch(`${host}/api/cooldowns/${fastId}`, { method: "DELETE", headers: admin })
   await edit({ action: "auto-rank", auto_rank: false })
   s = await state()
   check(s.autoRank === false, "Expected autoRank === false")
@@ -292,6 +297,9 @@ try {
   await edit({ action: "auto-rank", auto_rank: true })
   const before = await state()
   const metricsFile = join(root, "api-metrics.json")
+  for (let i = 0; i < 40 && !(await Bun.file(metricsFile).exists()); i++) {
+    await Bun.sleep(50)
+  }
   check(await Bun.file(metricsFile).exists(), "Expected api-metrics.json to exist on disk")
 
   child.kill()

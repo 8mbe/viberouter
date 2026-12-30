@@ -22,7 +22,7 @@ const old = Array.from({ length: 10080 }, (_, i) => reading(1000 + i))
 await Bun.write(config, JSON.stringify({ connections: [{ id: "codex", provider: "codex", label: "Default", url: "", active: true, readings: old }] }))
 const env = { HOME: dir, PATH: dir + "/bin:/usr/bin:/bin", VIBEROUTER_HOME: dir, VIBEROUTER_PORT: "18733" }
 const host = "http://127.0.0.1:18733", headers = { "x-viberouter": "dashboard", "content-type": "application/json" }
-const spawn = (stderr: "inherit" | "ignore" = "inherit") => Bun.spawn(["target/release/viberouter"], { env, stdout: "pipe", stderr })
+const spawn = (stderr: "inherit" | "ignore" = "inherit") => Bun.spawn([process.env.VR_BIN ?? "target/release/viberouter"], { env, stdout: "pipe", stderr })
 async function start() {
   const child = spawn()
   check(!(await child.stdout.getReader().read()).done, "Server startup")

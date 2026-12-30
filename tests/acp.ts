@@ -22,7 +22,7 @@ const env = {
   VIBEROUTER_PRICES_URL: "",
   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
 };
-const bin = join(import.meta.dir, "../target/release/viberouter");
+const bin = process.env.VR_BIN ?? join(import.meta.dir, "../target/release/viberouter");
 const models = { claude: "example-claude", codex: "example-codex" };
 const requests: { model: string; key: string | null; leakedToken: boolean }[] = [];
 

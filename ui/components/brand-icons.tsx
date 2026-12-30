@@ -6,7 +6,7 @@ import agy from "@lobehub/icons-static-svg/icons/antigravity-color.svg"
 import openai from "@lobehub/icons-static-svg/icons/openai.svg"
 import anthropic from "@lobehub/icons-static-svg/icons/anthropic.svg"
 import { cn } from "@/lib/utils"
-import { formatError, official, type Connection, type Provider } from "@/lib/types"
+import { formatError, official, type Connection, type EmailDisplay, type Provider } from "@/lib/types"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 
@@ -56,6 +56,21 @@ export function EndpointIcon({ endpoint, className }: { endpoint: Connection; cl
   )
 }
 
+export async function copyToClipboard(text: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text)
+    return
+  }
+  const el = document.createElement("textarea")
+  el.value = text
+  el.style.position = "fixed"
+  el.style.opacity = "0"
+  document.body.appendChild(el)
+  el.select()
+  document.execCommand("copy")
+  document.body.removeChild(el)
+}
+
 export function CopyButton({
   text,
   label = "Copy",
@@ -76,18 +91,7 @@ export function CopyButton({
 
   async function onCopy() {
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text)
-      } else {
-        const el = document.createElement("textarea")
-        el.value = text
-        el.style.position = "fixed"
-        el.style.opacity = "0"
-        document.body.appendChild(el)
-        el.select()
-        document.execCommand("copy")
-        document.body.removeChild(el)
-      }
+      await copyToClipboard(text)
       setCopied("ok")
     } catch {
       setCopied("fail")
@@ -111,13 +115,32 @@ export function CopyButton({
   )
 }
 
+export function AccountName({
+  label,
+  alias,
+  display,
+  className,
+}: {
+  label: string
+  alias: string
+  display: EmailDisplay
+  className?: string
+}) {
+  if (display === "no") return <span className={className}>{alias}</span>
+  return (
+    <span className={cn(display === "blurred" && "blur-[4px] select-none", className)}>
+      {label}
+    </span>
+  )
+}
+
 export function CodeBlock({ code, className }: { code: string; className?: string }) {
   return (
-    <div className={cn("relative rounded-2xl border bg-muted/50 p-3.5 pr-20", className)}>
+    <div className={cn("relative min-w-0 max-w-full rounded-2xl border bg-muted/50 p-3.5 pr-20", className)}>
       <div className="absolute top-2.5 right-2.5">
         <CopyButton text={code} variant="secondary" size="xs" />
       </div>
-      <pre className="overflow-x-auto font-mono text-xs leading-relaxed text-foreground">{code}</pre>
+      <pre className="max-w-full overflow-x-auto font-mono text-xs leading-relaxed text-foreground">{code}</pre>
     </div>
   )
 }

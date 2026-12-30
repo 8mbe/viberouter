@@ -34,12 +34,82 @@ pub fn handshake(
         "sec-websocket-key",
         "sec-websocket-extensions",
         "sec-websocket-protocol",
+        "session-id",
+        "session_id",
+        "x-session-id",
+        "thread-id",
+        "thread_id",
+        "x-codex-turn-state",
+        "x-codex-parent-thread-id",
+        "traceparent",
+        "tracestate",
     ] {
         if let Some(value) = headers.get(name) {
             out = out.header(name, value);
         }
     }
     Ok(out)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResponseCreateHint {
+    pub model: Option<String>,
+    pub previous_response_id: Option<String>,
+    pub session_id: Option<String>,
+}
+
+/// Inspects an initial client WebSocket JSON text frame for `response.create`
+/// routing metadata (model, previous_response_id, session/conversation ID).
+pub fn parse_response_create_hint(payload: &str) -> Option<ResponseCreateHint> {
+    let val: Value = serde_json::from_str(payload).ok()?;
+    let obj = val.as_object()?;
+    if obj.get("type").and_then(Value::as_str) != Some("response.create") {
+        return None;
+    }
+    let clean = |s: Option<&str>| {
+        s.map(str::trim)
+            .filter(|v| !v.is_empty() && v.len() <= 256)
+            .map(str::to_owned)
+    };
+    let model = clean(obj.get("model").and_then(Value::as_str))
+        .or_else(|| clean(val.pointer("/response/model").and_then(Value::as_str)));
+    let previous_response_id = clean(obj.get("previous_response_id").and_then(Value::as_str))
+        .or_else(|| {
+            clean(
+                val.pointer("/response/previous_response_id")
+                    .and_then(Value::as_str),
+            )
+        });
+    let session_id = clean(obj.get("session_id").and_then(Value::as_str)).or_else(|| {
+        clean(
+            obj.get("conversation")
+                .and_then(|c| c.as_str().or_else(|| c.get("id").and_then(Value::as_str))),
+        )
+    });
+    Some(ResponseCreateHint {
+        model,
+        previous_response_id,
+        session_id,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_response_create_hint_from_ws_json() {
+        let hint = parse_response_create_hint(
+            r#"{"type":"response.create","model":"gpt-5-codex","previous_response_id":"resp_abc","conversation":"conv_1"}"#,
+        )
+        .unwrap();
+        assert_eq!(hint.model.as_deref(), Some("gpt-5-codex"));
+        assert_eq!(hint.previous_response_id.as_deref(), Some("resp_abc"));
+        assert_eq!(hint.session_id.as_deref(), Some("conv_1"));
+
+        assert!(parse_response_create_hint(r#"{"type":"ping"}"#).is_none());
+        assert!(parse_response_create_hint("not-json").is_none());
+    }
 }
 
 pub async fn tunnel(

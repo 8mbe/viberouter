@@ -1,14 +1,16 @@
 import React, { useEffect, useRef, useState } from "react"
 import { Gauge } from "lucide-react"
 import {
+  buildAccountAliases,
   formatError,
   formatLastPing,
   names,
   when,
   type Connection,
+  type EmailDisplay,
   type Snapshot,
 } from "@/lib/types"
-import { ProviderIcon } from "@/components/brand-icons"
+import { AccountName, ProviderIcon } from "@/components/brand-icons"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -29,14 +31,17 @@ type StatusState = { text: string; kind: "ok" | "error" | "saving" }
 export function LimitsSettings({
   data,
   accounts,
+  emailDisplay = "no",
   updated,
   save,
 }: {
   data: Snapshot
   accounts: Connection[]
+  emailDisplay?: EmailDisplay
   updated: number
   save: (autoStartLimits: Record<string, boolean>) => Promise<void>
 }) {
+  const aliases = buildAccountAliases(accounts)
   const saved = data.autoStartLimits ?? {}
   const runtimeMap = data.autoStartStatus ?? {}
   const [pendingId, setPendingId] = useState<string>()
@@ -225,7 +230,12 @@ export function LimitsSettings({
                         <div className="flex flex-wrap items-center gap-2">
                           <ProviderIcon p={account.provider} />
                           <span className="truncate font-medium">
-                            {names[account.provider]} · {account.label}
+                            {names[account.provider]} ·{" "}
+                            <AccountName
+                              label={account.label}
+                              alias={aliases[account.id] ?? account.label}
+                              display={emailDisplay}
+                            />
                           </span>
                           {state?.kind === "ok" && (
                             <Badge variant="success" role="status">

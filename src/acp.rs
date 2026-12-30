@@ -132,18 +132,16 @@ fn configure_claude(
     }
 }
 
-fn configure_codex(
-    cmd: &mut Command,
+fn build_codex_config(
+    existing_raw: Option<&str>,
     base: &str,
     token_required: bool,
-    api_only: bool,
     model: Option<&str>,
-) -> Result<(), String> {
-    let mut config = match env::var("CODEX_CONFIG") {
-        Ok(raw) => serde_json::from_str::<Value>(&raw)
-            .map_err(|_| "CODEX_CONFIG must be a JSON object.")?,
-        Err(env::VarError::NotPresent) => json!({}),
-        Err(_) => return Err("CODEX_CONFIG must be a JSON object.".into()),
+) -> Result<Value, String> {
+    let mut config = match existing_raw {
+        Some(raw) => serde_json::from_str::<Value>(raw)
+            .map_err(|_| "CODEX_CONFIG must be a JSON object.".to_owned())?,
+        None => json!({}),
     };
     let config = config
         .as_object_mut()
@@ -158,12 +156,8 @@ fn configure_codex(
         "base_url": format!("{base}/v1"),
         "wire_api": "responses",
         "supports_websockets": false,
-        "requires_openai_auth": !api_only,
+        "env_key": "VIBEROUTER_ACP_API_KEY",
     });
-    if api_only {
-        cmd.env("VIBEROUTER_ACP_API_KEY", "viberouter-local");
-        provider["env_key"] = json!("VIBEROUTER_ACP_API_KEY");
-    }
     if token_required {
         provider["env_http_headers"] = json!({"X-VibeRouter-Token": "VIBEROUTER_TOKEN"});
     }
@@ -172,7 +166,45 @@ fn configure_codex(
     if let Some(model) = model {
         config.insert("model".into(), json!(model));
     }
-    cmd.env("MODEL_PROVIDER", "viberouter")
-        .env("CODEX_CONFIG", json!(config).to_string());
+    Ok(json!(config))
+}
+
+fn configure_codex(
+    cmd: &mut Command,
+    base: &str,
+    token_required: bool,
+    _api_only: bool,
+    model: Option<&str>,
+) -> Result<(), String> {
+    let existing = match env::var("CODEX_CONFIG") {
+        Ok(raw) => Some(raw),
+        Err(env::VarError::NotPresent) => None,
+        Err(_) => return Err("CODEX_CONFIG must be a JSON object.".into()),
+    };
+    let config = build_codex_config(existing.as_deref(), base, token_required, model)?;
+    // Use a managed local placeholder key in both pooled subscription and API-only modes
+    // so ACP Codex routes through VibeRouter's account pool instead of binding to one profile.
+    cmd.env("VIBEROUTER_ACP_API_KEY", "viberouter-local")
+        .env("MODEL_PROVIDER", "viberouter")
+        .env("CODEX_CONFIG", config.to_string());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_codex_config_uses_pooled_managed_auth() {
+        let cfg = build_codex_config(None, "http://127.0.0.1:8317", true, Some("gpt-6")).unwrap();
+        let provider = &cfg["model_providers"]["viberouter"];
+        assert!(provider.get("requires_openai_auth").is_none());
+        assert_eq!(provider["env_key"], "VIBEROUTER_ACP_API_KEY");
+        assert_eq!(
+            provider["env_http_headers"]["X-VibeRouter-Token"],
+            "VIBEROUTER_TOKEN"
+        );
+        assert_eq!(cfg["model_provider"], "viberouter");
+        assert_eq!(cfg["model"], "gpt-6");
+    }
 }

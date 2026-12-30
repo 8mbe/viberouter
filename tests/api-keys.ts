@@ -119,6 +119,8 @@ function start() {
   return Bun.spawn([process.env.VR_BIN ?? "target/release/viberouter"], {
     env: {
       ...process.env,
+      CODEX_HOME: home,
+      CLAUDE_CONFIG_DIR: home,
       VIBEROUTER_HOME: home,
       VIBEROUTER_PORT: String(port),
       VIBEROUTER_PRICES_URL: `${mockPrices.url.origin}/api/v1/models`,
@@ -243,13 +245,24 @@ try {
   assert.equal(created.key.maxTokensPerRequest, 500)
   assert.equal("secret" in created.key, false)
   assert.equal("hash" in created.key, false)
+  assert.equal(created.key.hasSecret, true)
 
   const stateWithKey = await getState()
   const stateKey = stateWithKey.apiKeys.find((k: any) => k.id === devId)
   assert.ok(stateKey, "GET /api/state must include apiKeys entry")
   assert.equal("secret" in stateKey, false)
   assert.equal("hash" in stateKey, false)
+  assert.equal(stateKey.hasSecret, true)
   assert.equal(JSON.stringify(stateWithKey).includes(devSecret), false, "Secret must not appear in /api/state")
+
+  const revealed = await manageKeys({ action: "reveal", id: devId })
+  assert.equal(revealed.secret, devSecret, "reveal action must return encrypted secret")
+  const missingReveal = await fetch(`${host}/api/keys`, {
+    method: "POST",
+    headers: admin,
+    body: JSON.stringify({ action: "reveal", id: "key-missing" }),
+  })
+  assert.equal(missingReveal.status, 404)
 
   const diskRaw = await Bun.file(`${home}/config.json`).text()
   const diskConfig = JSON.parse(diskRaw)
@@ -458,6 +471,7 @@ try {
   const secret2: string = rotated.secret
   assert.ok(secret2.startsWith("vr_") && secret2.length === 51)
   assert.notEqual(secret2, devSecret)
+  assert.equal((await manageKeys({ action: "reveal", id: devId })).secret, secret2)
   assert.equal((await chat("gpt-5-mini", { authorization: `Bearer ${devSecret}` })).status, 401)
   assert.equal((await chat("gpt-5-mini", { authorization: `Bearer ${secret2}` })).status, 200)
 
@@ -522,7 +536,9 @@ try {
   assert.equal(persistedKey.name, "Persist Key")
   assert.equal(persistedKey.note, "Survives restart")
   assert.equal(persistedKey.requests, 1)
+  assert.equal(persistedKey.hasSecret, true)
   assert.equal(JSON.stringify(afterRestartState).includes(persistSecret), false)
+  assert.equal((await manageKeys({ action: "reveal", id: persistId })).secret, persistSecret)
   assert.equal((await chat("gpt-5-mini", { authorization: `Bearer ${persistSecret}` })).status, 200)
   assert.equal((await chat("o3-pro", { authorization: `Bearer ${persistSecret}` })).status, 403)
   assert.equal((await chat("gpt-5-mini", { authorization: "Bearer random-key" })).status, 401)

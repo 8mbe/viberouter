@@ -1,6 +1,8 @@
-import React, { useMemo, useState } from "react"
+import React, { useEffect, useMemo, useRef, useState } from "react"
 import {
   AlertCircle,
+  Check,
+  Copy,
   KeyRound,
   Pencil,
   Plus,
@@ -19,6 +21,8 @@ import {
   type Connection,
 } from "@/lib/types"
 import { cn } from "@/lib/utils"
+import { copyToClipboard } from "@/components/brand-icons"
+import { toast } from "sonner"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import {
   AlertDialog,
@@ -124,6 +128,7 @@ export interface KeysViewProps {
   rowErrors: Record<string, string>
   onCreate: () => void
   onEdit: (key: ApiKey) => void
+  onCopy: (key: ApiKey) => Promise<string>
   onToggle: (key: ApiKey, enabled: boolean) => Promise<void>
   onRotate: (key: ApiKey, resetUsage: boolean) => Promise<void>
   onResetUsage: (key: ApiKey) => Promise<void>
@@ -140,6 +145,7 @@ export function KeysView({
   rowErrors,
   onCreate,
   onEdit,
+  onCopy,
   onToggle,
   onRotate,
   onResetUsage,
@@ -152,6 +158,23 @@ export function KeysView({
   const [rotateResetUsage, setRotateResetUsage] = useState(false)
   const [confirmError, setConfirmError] = useState("")
   const [confirmBusy, setConfirmBusy] = useState(false)
+  const [copiedId, setCopiedId] = useState<string | null>(null)
+  const copyTimer = useRef<number | undefined>(undefined)
+
+  useEffect(() => () => window.clearTimeout(copyTimer.current), [])
+
+  async function handleCopyKey(k: ApiKey) {
+    try {
+      const secret = await onCopy(k)
+      await copyToClipboard(secret)
+      setCopiedId(k.id)
+      window.clearTimeout(copyTimer.current)
+      copyTimer.current = window.setTimeout(() => setCopiedId(null), 2000)
+      toast.success(`API key "${k.name}" copied`)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Could not copy API key.")
+    }
+  }
 
   const endpointLabels = useMemo(
     () => new Map(endpoints.map(ep => [ep.id, ep.label])),
@@ -408,11 +431,14 @@ export function KeysView({
                       const spendPct = isLimited
                         ? Math.min(100, (k.effectivePeriodSpentUsd / k.spendLimitUsd!) * 100)
                         : 0
+                      const isCopying = !!pending["key-copy:" + k.id]
                       const isToggling = !!pending["key-toggle:" + k.id]
                       const isRotating = !!pending["key-rotate:" + k.id]
                       const isResetting = !!pending["key-reset:" + k.id]
                       const isDeleting = !!pending["key-delete:" + k.id]
                       const rowBusy = isToggling || isRotating || isResetting || isDeleting
+                      const canCopy = k.hasSecret !== false
+                      const isCopied = copiedId === k.id
 
                       const windowLabel =
                         k.spendWindow === "daily"
@@ -431,6 +457,40 @@ export function KeysView({
                               </div>
                               <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                                 <code className="font-mono text-[11px]">{k.prefix}…</code>
+                                <Tooltip>
+                                  <TooltipTrigger asChild>
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="icon-xs"
+                                      disabled={!canCopy || isCopying || isRotating || isDeleting}
+                                      aria-label={
+                                        !canCopy
+                                          ? `Secret unavailable for ${k.name}`
+                                          : isCopied
+                                            ? `Copied ${k.name}`
+                                            : `Copy ${k.name}`
+                                      }
+                                      onClick={() => void handleCopyKey(k)}
+                                      className="size-5 text-muted-foreground hover:text-foreground"
+                                    >
+                                      {isCopying ? (
+                                        <Spinner className="size-3" />
+                                      ) : isCopied ? (
+                                        <Check className="size-3 text-success" />
+                                      ) : (
+                                        <Copy className="size-3" />
+                                      )}
+                                    </Button>
+                                  </TooltipTrigger>
+                                  <TooltipContent>
+                                    {!canCopy
+                                      ? "Secret unavailable — rotate key to enable copying"
+                                      : isCopied
+                                        ? "Copied"
+                                        : "Copy key"}
+                                  </TooltipContent>
+                                </Tooltip>
                                 {k.note && (
                                   <span className="max-w-52 truncate" title={k.note}>
                                     · {k.note}
@@ -726,7 +786,7 @@ export function KeysView({
                 <AlertDialogDescription>
                   This immediately invalidates the current secret for{" "}
                   <strong className="font-medium text-foreground">{confirm.key.name}</strong> and
-                  generates a new one shown once.
+                  generates a new one.
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <label

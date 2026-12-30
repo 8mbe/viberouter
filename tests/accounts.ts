@@ -16,7 +16,7 @@ check(warm.cachePercent === 90, "Warm input share")
 check(warm.forecast[1].time > normal.forecast[1].time, "Cold start does not dominate warm forecast")
 check(warm.observed[1].left === 75, "Recorded cold cost remains visible")
 
-const bin = process.cwd() + "/target/release/viberouter"
+const bin = process.env.VR_BIN ?? "target/release/viberouter"
 const env = { HOME: root, VIBEROUTER_HOME: root, PATH: root + ":/usr/bin:/bin", VIBEROUTER_PORT: "18734" }
 const host = "http://127.0.0.1:18734/api/"
 const headers = { "x-viberouter": "dashboard", "content-type": "application/json" }

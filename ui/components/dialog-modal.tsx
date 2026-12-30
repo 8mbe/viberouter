@@ -1,9 +1,10 @@
-import React, { useState } from "react"
-import { AlertCircle, ChevronRight } from "lucide-react"
+import React, { useRef, useState } from "react"
+import { AlertCircle, ChevronRight, Plus, Trash2 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { remaining } from "@/billing"
 import { hour } from "@/quota"
 import {
+  formatUsd,
   names,
   official,
   parseAcpEnv,
@@ -55,6 +56,51 @@ import {
 import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
 
+type KeyRow = {
+  rowId: number
+  id: string
+  label: string
+  hasKey: boolean
+  apiKey: string
+  remove: boolean
+  balance: string
+  balanceEdited: boolean
+  spent: number
+}
+
+function initialKeyRows(current?: Connection): KeyRow[] {
+  if (current?.apiKeyEntries?.length) {
+    return current.apiKeyEntries.map((entry, idx) => {
+      const rem = entry.balance != null ? entry.balance - entry.spent : undefined
+      return {
+        rowId: idx + 1,
+        id: entry.id,
+        label: entry.label,
+        hasKey: entry.hasKey,
+        apiKey: "",
+        remove: false,
+        balance: rem == null ? "" : String(Number(rem.toFixed(8))),
+        balanceEdited: false,
+        spent: entry.spent,
+      }
+    })
+  }
+  const rem = current && remaining(current.billing)
+  return [
+    {
+      rowId: 1,
+      id: current?.hasKey ? "legacy" : "",
+      label: "",
+      hasKey: !!current?.hasKey,
+      apiKey: "",
+      remove: false,
+      balance: rem == null ? "" : String(Number(rem.toFixed(8))),
+      balanceEdited: false,
+      spent: 0,
+    },
+  ]
+}
+
 export function DialogModal({
   dialog,
   current,
@@ -104,11 +150,8 @@ export function DialogModal({
   const commandChanged = !!current && (
     url.trim() !== current.url || JSON.stringify(acpArgs) !== JSON.stringify(current.acp_args ?? [])
   )
-  const [balance, setBalance] = useState(() => {
-    const value = current && remaining(current.billing)
-    return value == null ? "" : String(Number(value.toFixed(8)))
-  })
-  const [balanceEdited, setBalanceEdited] = useState(false)
+  const [keyRows, setKeyRows] = useState<KeyRow[]>(() => initialKeyRows(current))
+  const nextRowId = useRef(keyRows.length + 1)
   const [favicon, setFavicon] = useState(current?.favicon ?? "")
   const [proxy, setProxy] = useState(proxyMode(currentProxy, true))
   const [apiKey, setApiKey] = useState("")
@@ -142,14 +185,22 @@ export function DialogModal({
     !isOfficial && (dialog.action === "add" || dialog.action === "update")
       ? validateOptionalUrl(favicon)
       : ""
+  const activeKeyRows = keyRows.filter((r) => !r.remove)
   const balanceError =
     !isOfficial &&
     !isAcp &&
     (dialog.action === "add" || dialog.action === "update") &&
-    balanceEdited &&
-    balance !== "" &&
-    !(Number(balance) >= 0 && Number(balance) <= 1e12)
+    activeKeyRows.some(
+      (r) => r.balanceEdited && r.balance !== "" && !(Number(r.balance) >= 0 && Number(r.balance) <= 1e12),
+    )
       ? "Enter a nonnegative balance up to one trillion."
+      : ""
+  const keyLabelError =
+    !isOfficial &&
+    !isAcp &&
+    (dialog.action === "add" || dialog.action === "update") &&
+    activeKeyRows.some((r) => r.label.trim().length > 80)
+      ? "Keep each API key label to 80 characters or fewer."
       : ""
 
   const shortCheck = dialog.action === "reading" ? parsePercentInput(shortStr) : { value: 0, error: "" }
@@ -167,6 +218,7 @@ export function DialogModal({
   } else if (dialog.action !== "delete") {
     if (nameError) formMissingHint = "Enter a name to continue."
     else if (balanceError) formMissingHint = balanceError
+    else if (keyLabelError) formMissingHint = keyLabelError
     else if (isAcp && commandError) formMissingHint = "Enter a valid command to continue."
     else if (isAcp && envCheck.error) formMissingHint = envCheck.error
     else if (!isAcp && urlCheck.error) formMissingHint = "Enter a valid base URL to continue."
@@ -210,14 +262,45 @@ export function DialogModal({
             proxy: proxy === "custom" ? undefined : proxy,
           }
         : !isOfficial
-          ? {
-              ...(balanceEdited ? { balance: balance === "" ? null : Number(balance), reset_balance: true } : {}),
-              url: urlCheck.normalized,
-              favicon: favicon.trim(),
-              api_key: removeKey ? "" : apiKey,
-              remove_key: removeKey,
-              proxy: proxy === "custom" ? undefined : proxy,
-            }
+          ? (() => {
+              const useMultiKeys =
+                !!current?.apiKeyEntries?.length ||
+                keyRows.length > 1 ||
+                keyRows.some((r) => r.label.trim() !== "" || r.remove)
+              if (useMultiKeys) {
+                return {
+                  url: urlCheck.normalized,
+                  favicon: favicon.trim(),
+                  keys: keyRows.map((r) => ({
+                    id: r.id || undefined,
+                    label: r.label.trim(),
+                    api_key: r.remove ? "" : r.apiKey,
+                    remove: r.remove,
+                    ...(r.balanceEdited
+                      ? {
+                          balance: r.balance === "" ? null : Number(r.balance),
+                          reset_balance: true,
+                        }
+                      : {}),
+                  })),
+                  proxy: proxy === "custom" ? undefined : proxy,
+                }
+              }
+              const only = keyRows[0]
+              return {
+                ...(only?.balanceEdited
+                  ? {
+                      balance: only.balance === "" ? null : Number(only.balance),
+                      reset_balance: true,
+                    }
+                  : {}),
+                url: urlCheck.normalized,
+                favicon: favicon.trim(),
+                api_key: removeKey ? "" : (only?.apiKey ?? apiKey),
+                remove_key: removeKey,
+                proxy: proxy === "custom" ? undefined : proxy,
+              }
+            })()
           : {}),
     })
   }
@@ -618,31 +701,6 @@ export function DialogModal({
                 </>
               ) : (
                 <>
-                  <Field data-invalid={balanceInvalid || undefined}>
-                    <FieldLabel htmlFor="dialog-balance">Current balance in USD (optional)</FieldLabel>
-                    <Input
-                      id="dialog-balance"
-                      type="number"
-                      step="any"
-                      min="0"
-                      placeholder="No balance"
-                      value={balance}
-                      aria-invalid={balanceInvalid || undefined}
-                      aria-describedby={balanceInvalid ? "dialog-balance-err" : "dialog-balance-hint"}
-                      onChange={(e) => {
-                        setBalance(e.target.value)
-                        setBalanceEdited(true)
-                      }}
-                    />
-                    {balanceInvalid ? (
-                      <FieldError id="dialog-balance-err">{balanceError}</FieldError>
-                    ) : (
-                      <FieldDescription id="dialog-balance-hint">
-                        Enter a new balance to start counting costs from now. Clear it to hide the balance in T3 Code.
-                      </FieldDescription>
-                    )}
-                  </Field>
-
                   <Field data-invalid={urlInvalid || undefined}>
                     <FieldLabel htmlFor="dialog-url">Base URL</FieldLabel>
                     <Input
@@ -665,32 +723,165 @@ export function DialogModal({
 
                   {proxySelect}
 
-                  <Field>
-                    <FieldLabel htmlFor="dialog-api-key">API key (optional)</FieldLabel>
-                    <Input
-                      id="dialog-api-key"
-                      type="password"
-                      autoComplete="new-password"
-                      name="api_key"
-                      maxLength={8192}
-                      disabled={removeKey}
-                      value={apiKey}
-                      placeholder={
-                        removeKey
-                          ? "Saved key will be removed on save"
-                          : current?.hasKey
-                            ? "Leave blank to keep saved key"
-                            : "Enter an API key"
-                      }
-                      onChange={(e) => {
-                        setApiKey(e.target.value)
-                        if (e.target.value && removeKey) setRemoveKey(false)
-                      }}
-                    />
-                  </Field>
+                  <div className="flex flex-col gap-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <FieldLabel>
+                        {activeKeyRows.length > 1 ? `API keys (${activeKeyRows.length})` : "API key & balance (optional)"}
+                      </FieldLabel>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isBusy}
+                        onClick={() => {
+                          const rowId = nextRowId.current++
+                          setKeyRows((prev) => [
+                            ...prev,
+                            {
+                              rowId,
+                              id: "",
+                              label: "",
+                              hasKey: false,
+                              apiKey: "",
+                              remove: false,
+                              balance: "",
+                              balanceEdited: false,
+                              spent: 0,
+                            },
+                          ])
+                        }}
+                      >
+                        <Plus data-icon="inline-start" />
+                        Add key
+                      </Button>
+                    </div>
 
-                  {current?.hasKey && (
-                    <div className="flex flex-col gap-2">
+                    <div className="flex flex-col gap-2.5">
+                      {activeKeyRows.map((row, idx) => {
+                        const rowBalInvalid =
+                          row.balanceEdited &&
+                          row.balance !== "" &&
+                          !(Number(row.balance) >= 0 && Number(row.balance) <= 1e12)
+                        const showLabelInput = activeKeyRows.length > 1 || row.label !== ""
+                        return (
+                          <div
+                            key={row.rowId}
+                            className="flex flex-col gap-2.5 rounded-xl border bg-muted/25 p-3"
+                          >
+                            {showLabelInput && (
+                              <div className="flex items-center gap-2">
+                                <Input
+                                  id={`dialog-key-label-${row.rowId}`}
+                                  type="text"
+                                  maxLength={80}
+                                  value={row.label}
+                                  placeholder={`Key ${idx + 1} label (optional)`}
+                                  aria-label={`Key ${idx + 1} label`}
+                                  disabled={isBusy}
+                                  onChange={(e) => {
+                                    const val = e.target.value
+                                    setKeyRows((prev) =>
+                                      prev.map((r) => (r.rowId === row.rowId ? { ...r, label: val } : r)),
+                                    )
+                                  }}
+                                />
+                                {activeKeyRows.length > 1 && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    disabled={isBusy}
+                                    aria-label={`Remove key ${row.label || idx + 1}`}
+                                    title="Remove API key"
+                                    onClick={() => {
+                                      setKeyRows((prev) =>
+                                        row.hasKey
+                                          ? prev.map((r) =>
+                                              r.rowId === row.rowId ? { ...r, remove: true, apiKey: "" } : r,
+                                            )
+                                          : prev.filter((r) => r.rowId !== row.rowId),
+                                      )
+                                    }}
+                                  >
+                                    <Trash2 />
+                                  </Button>
+                                )}
+                              </div>
+                            )}
+
+                            <div className="grid gap-2.5 sm:grid-cols-2">
+                              <Field className="gap-1">
+                                <FieldLabel htmlFor={`dialog-api-key-${row.rowId}`} className="text-xs">
+                                  API key
+                                </FieldLabel>
+                                <Input
+                                  id={`dialog-api-key-${row.rowId}`}
+                                  type="password"
+                                  autoComplete="new-password"
+                                  maxLength={8192}
+                                  disabled={isBusy || (activeKeyRows.length === 1 && removeKey)}
+                                  value={row.apiKey}
+                                  placeholder={
+                                    activeKeyRows.length === 1 && removeKey
+                                      ? "Saved key will be removed on save"
+                                      : row.hasKey
+                                        ? "Leave blank to keep saved key"
+                                        : "Enter an API key"
+                                  }
+                                  onChange={(e) => {
+                                    const val = e.target.value
+                                    setKeyRows((prev) =>
+                                      prev.map((r) => (r.rowId === row.rowId ? { ...r, apiKey: val } : r)),
+                                    )
+                                    if (activeKeyRows.length === 1) {
+                                      setApiKey(val)
+                                      if (val && removeKey) setRemoveKey(false)
+                                    }
+                                  }}
+                                />
+                              </Field>
+
+                              <Field className="gap-1" data-invalid={rowBalInvalid || undefined}>
+                                <FieldLabel htmlFor={`dialog-balance-${row.rowId}`} className="text-xs">
+                                  Balance USD
+                                </FieldLabel>
+                                <Input
+                                  id={`dialog-balance-${row.rowId}`}
+                                  type="number"
+                                  step="any"
+                                  min="0"
+                                  disabled={isBusy}
+                                  placeholder="No balance"
+                                  value={row.balance}
+                                  aria-invalid={rowBalInvalid || undefined}
+                                  onChange={(e) => {
+                                    const val = e.target.value
+                                    setKeyRows((prev) =>
+                                      prev.map((r) =>
+                                        r.rowId === row.rowId
+                                          ? { ...r, balance: val, balanceEdited: true }
+                                          : r,
+                                      ),
+                                    )
+                                  }}
+                                />
+                              </Field>
+                            </div>
+
+                            {row.spent > 0 && (
+                              <p className="text-[11px] text-muted-foreground tabular-nums">
+                                {formatUsd(row.spent)} spent in current balance period
+                              </p>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+
+                    {balanceInvalid && <FieldError>{balanceError}</FieldError>}
+                    {keyLabelError && <FieldError>{keyLabelError}</FieldError>}
+
+                    {activeKeyRows.length === 1 && activeKeyRows[0]?.hasKey && !current?.apiKeyEntries?.length && (
                       <Field orientation="horizontal">
                         <Checkbox
                           id="dialog-remove-key"
@@ -698,18 +889,25 @@ export function DialogModal({
                           onCheckedChange={(checked) => {
                             const next = checked === true
                             setRemoveKey(next)
-                            if (next) setApiKey("")
+                            if (next) {
+                              setApiKey("")
+                              setKeyRows((prev) => prev.map((r, i) => (i === 0 ? { ...r, apiKey: "" } : r)))
+                            }
                           }}
                         />
                         <FieldLabel htmlFor="dialog-remove-key" className="font-normal">
                           Remove saved key
                         </FieldLabel>
                       </Field>
-                      <p className="text-xs text-muted-foreground">
-                        Changing the base URL clears the saved key unless you enter a replacement.
-                      </p>
-                    </div>
-                  )}
+                    )}
+
+                    <p className="text-xs text-muted-foreground">
+                      {activeKeyRows.length > 1
+                        ? "Each key tracks its own balance. Requests skip exhausted keys and fail over automatically."
+                        : "Enter a balance to start counting costs from now. Clear it to hide the balance in T3 Code."}
+                      {current?.hasKey && " Changing the base URL clears saved keys unless you enter replacements."}
+                    </p>
+                  </div>
 
                   {advancedSection}
                 </>

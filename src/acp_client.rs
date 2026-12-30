@@ -738,7 +738,7 @@ fn extract_models(session_result: &Value, owner: &str) -> Vec<Value> {
 pub async fn list_models(s: &App, endpoint: &Connection) -> Result<Json<Value>, Failure> {
     let start = Instant::now();
     let cfg = s.config.lock().unwrap().clone();
-    let log_status = |status: u16| {
+    let log_status = |status: u16, error: Option<String>| {
         record_log(
             s,
             logs::LogMeta {
@@ -749,9 +749,16 @@ pub async fn list_models(s: &App, endpoint: &Connection) -> Result<Json<Value>, 
                 kind: logs::Kind::Models,
                 path: "/v1/models",
                 status,
+                ..Default::default()
             },
             endpoint.label.clone(),
             None,
+            logs::LogDetail {
+                protocol: Some("models"),
+                subscription: Some(false),
+                error: error.map(|e| logs::truncate_error(&e)),
+                ..Default::default()
+            },
             start,
         );
     };
@@ -759,7 +766,7 @@ pub async fn list_models(s: &App, endpoint: &Connection) -> Result<Json<Value>, 
     let mut client = match AcpClient::spawn(&cfg, endpoint) {
         Ok(client) => client,
         Err(msg) => {
-            log_status(Code::BAD_GATEWAY.as_u16());
+            log_status(Code::BAD_GATEWAY.as_u16(), Some(msg.clone()));
             return Err(fail(Code::BAD_GATEWAY, msg));
         }
     };
@@ -768,7 +775,7 @@ pub async fn list_models(s: &App, endpoint: &Connection) -> Result<Json<Value>, 
         Ok(result) => result,
         Err(msg) => {
             client.shutdown().await;
-            log_status(Code::BAD_GATEWAY.as_u16());
+            log_status(Code::BAD_GATEWAY.as_u16(), Some(msg.clone()));
             return Err(fail(Code::BAD_GATEWAY, msg));
         }
     };
@@ -778,11 +785,9 @@ pub async fn list_models(s: &App, endpoint: &Connection) -> Result<Json<Value>, 
         Ok(dir) => dir,
         Err(err) => {
             client.shutdown().await;
-            log_status(Code::INTERNAL_SERVER_ERROR.as_u16());
-            return Err(fail(
-                Code::INTERNAL_SERVER_ERROR,
-                format!("Could not create temporary directory for ACP session: {err}"),
-            ));
+            let msg = format!("Could not create temporary directory for ACP session: {err}");
+            log_status(Code::INTERNAL_SERVER_ERROR.as_u16(), Some(msg.clone()));
+            return Err(fail(Code::INTERNAL_SERVER_ERROR, msg));
         }
     };
 
@@ -793,13 +798,13 @@ pub async fn list_models(s: &App, endpoint: &Connection) -> Result<Json<Value>, 
     let (_, session_result) = match session {
         Ok(pair) => pair,
         Err(msg) => {
-            log_status(Code::BAD_GATEWAY.as_u16());
+            log_status(Code::BAD_GATEWAY.as_u16(), Some(msg.clone()));
             return Err(fail(Code::BAD_GATEWAY, msg));
         }
     };
 
     let models = extract_models(&session_result, &endpoint.label);
-    log_status(Code::OK.as_u16());
+    log_status(Code::OK.as_u16(), None);
     Ok(Json(json!({
         "models": models,
         "truncated": false
@@ -1023,6 +1028,8 @@ struct TokenUsage {
     input_tokens: u64,
     output_tokens: u64,
     cached_tokens: u64,
+    cache_write_tokens: u64,
+    reasoning_tokens: u64,
 }
 
 impl TokenUsage {
@@ -1058,6 +1065,12 @@ impl TokenUsage {
                     .and_then(Value::as_u64)
             })
             .unwrap_or(0);
+        let cache_write = value["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+        let reasoning = value
+            .pointer("/output_tokens_details/reasoning_tokens")
+            .or_else(|| value.pointer("/completion_tokens_details/reasoning_tokens"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         let input = value["input_tokens"]
             .as_u64()
             .or_else(|| value["prompt_tokens"].as_u64())
@@ -1069,6 +1082,8 @@ impl TokenUsage {
         self.input_tokens = self.input_tokens.saturating_add(input);
         self.output_tokens = self.output_tokens.saturating_add(output);
         self.cached_tokens = self.cached_tokens.saturating_add(cached);
+        self.cache_write_tokens = self.cache_write_tokens.saturating_add(cache_write);
+        self.reasoning_tokens = self.reasoning_tokens.saturating_add(reasoning);
     }
 
     fn for_anthropic(self) -> Value {
@@ -1096,7 +1111,7 @@ impl TokenUsage {
             "output_tokens": self.output_tokens,
             "total_tokens": total,
             "input_tokens_details": { "cached_tokens": self.cached_tokens },
-            "output_tokens_details": { "reasoning_tokens": 0 }
+            "output_tokens_details": { "reasoning_tokens": self.reasoning_tokens }
         })
     }
 }
@@ -1194,7 +1209,8 @@ impl ResponsesEmitter {
     }
 }
 
-pub async fn relay(
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn relay(
     s: &App,
     cfg: &Config,
     endpoint: &Connection,
@@ -1202,6 +1218,7 @@ pub async fn relay(
     input: &Value,
     upstream_model: &str,
     client_key_id: Option<&str>,
+    route_meta: Option<&RouteLogContext>,
 ) -> Result<Response, Failure> {
     let start = Instant::now();
     let dialect = Dialect::from_path(path);
@@ -1211,23 +1228,54 @@ pub async fn relay(
     let log_path = path_for_log(path).to_owned();
     let prompt = extract_prompt(dialect, input)?;
 
+    let log_meta = |status: u16| logs::LogMeta {
+        provider: "acp",
+        source_provider: "acp",
+        endpoint_id: Some(&endpoint.id),
+        subscription: false,
+        kind: logs::Kind::Request,
+        path: &log_path,
+        status,
+        account_id: route_meta.and_then(|r| r.account_id.as_deref()),
+        strategy: route_meta.and_then(|r| r.strategy.as_deref()),
+        reason: route_meta.and_then(|r| r.reason.as_deref()),
+        fallback_from: route_meta.and_then(|r| r.fallback_from.as_deref()),
+        shadow_selected_id: route_meta.and_then(|r| r.shadow_selected_id.as_deref()),
+        shadow_reason: route_meta.and_then(|r| r.shadow_reason.as_deref()),
+    };
+    let make_detail =
+        |streaming: Option<bool>, ttfb_ms: Option<f64>, error: Option<String>| logs::LogDetail {
+            requested_model: (!requested_model.is_empty()).then(|| requested_model.clone()),
+            protocol: Some("acp"),
+            stream: Some(stream),
+            streaming,
+            subscription: Some(false),
+            bridged: None,
+            attempt: route_meta.and_then(|r| r.attempt),
+            ttfb_ms,
+            error: error.map(|e| logs::truncate_error(&e)),
+            request_id: None,
+            api_key_id: None,
+            client_key_id: client_key_id.map(str::to_owned),
+            affinity_hit: route_meta.map(|r| r.affinity_hit),
+            session_key: route_meta.and_then(|r| r.session_key.clone()),
+        };
+    let default_finish = match dialect {
+        Dialect::AnthropicMessages => "end_turn",
+        Dialect::OpenAiResponses => "completed",
+        Dialect::OpenAiChat => "stop",
+    };
+
     let mut client = match AcpClient::spawn(cfg, endpoint) {
         Ok(client) => client,
         Err(msg) => {
             s.record_api_failure(&endpoint.id).await;
             record_log(
                 s,
-                logs::LogMeta {
-                    provider: "acp",
-                    source_provider: "acp",
-                    endpoint_id: Some(&endpoint.id),
-                    subscription: false,
-                    kind: logs::Kind::Request,
-                    path: &log_path,
-                    status: Code::BAD_GATEWAY.as_u16(),
-                },
+                log_meta(Code::BAD_GATEWAY.as_u16()),
                 endpoint.label.clone(),
                 log_model,
+                make_detail(None, None, Some(msg.clone())),
                 start,
             );
             return Err(fail(Code::BAD_GATEWAY, msg));
@@ -1241,17 +1289,10 @@ pub async fn relay(
             s.record_api_failure(&endpoint.id).await;
             record_log(
                 s,
-                logs::LogMeta {
-                    provider: "acp",
-                    source_provider: "acp",
-                    endpoint_id: Some(&endpoint.id),
-                    subscription: false,
-                    kind: logs::Kind::Request,
-                    path: &log_path,
-                    status: Code::BAD_GATEWAY.as_u16(),
-                },
+                log_meta(Code::BAD_GATEWAY.as_u16()),
                 endpoint.label.clone(),
                 log_model,
+                make_detail(None, None, Some(msg.clone())),
                 start,
             );
             return Err(fail(Code::BAD_GATEWAY, msg));
@@ -1264,10 +1305,16 @@ pub async fn relay(
         Err(err) => {
             client.shutdown().await;
             s.record_api_failure(&endpoint.id).await;
-            return Err(fail(
-                Code::INTERNAL_SERVER_ERROR,
-                format!("Could not create temporary directory for ACP session: {err}"),
-            ));
+            let msg = format!("Could not create temporary directory for ACP session: {err}");
+            record_log(
+                s,
+                log_meta(Code::INTERNAL_SERVER_ERROR.as_u16()),
+                endpoint.label.clone(),
+                log_model,
+                make_detail(None, None, Some(msg.clone())),
+                start,
+            );
+            return Err(fail(Code::INTERNAL_SERVER_ERROR, msg));
         }
     };
 
@@ -1278,17 +1325,10 @@ pub async fn relay(
             s.record_api_failure(&endpoint.id).await;
             record_log(
                 s,
-                logs::LogMeta {
-                    provider: "acp",
-                    source_provider: "acp",
-                    endpoint_id: Some(&endpoint.id),
-                    subscription: false,
-                    kind: logs::Kind::Request,
-                    path: &log_path,
-                    status: Code::BAD_GATEWAY.as_u16(),
-                },
+                log_meta(Code::BAD_GATEWAY.as_u16()),
                 endpoint.label.clone(),
                 log_model,
+                make_detail(None, None, Some(msg.clone())),
                 start,
             );
             return Err(fail(Code::BAD_GATEWAY, msg));
@@ -1301,22 +1341,16 @@ pub async fn relay(
         s.record_api_failure(&endpoint.id).await;
         record_log(
             s,
-            logs::LogMeta {
-                provider: "acp",
-                source_provider: "acp",
-                endpoint_id: Some(&endpoint.id),
-                subscription: false,
-                kind: logs::Kind::Request,
-                path: &log_path,
-                status: Code::BAD_GATEWAY.as_u16(),
-            },
+            log_meta(Code::BAD_GATEWAY.as_u16()),
             endpoint.label.clone(),
             log_model,
+            make_detail(None, None, Some(msg.clone())),
             start,
         );
         return Err(fail(Code::BAD_GATEWAY, msg));
     }
 
+    let ttfb_ms = start.elapsed().as_micros() as f64 / 1000.0;
     let response_id = next_id(match dialect {
         Dialect::AnthropicMessages => "msg_acp",
         Dialect::OpenAiResponses => "resp_acp",
@@ -1325,6 +1359,9 @@ pub async fn relay(
 
     if !stream {
         let mut text = String::new();
+        let mut first_token_ms: Option<f64> = None;
+        let mut chunks: u32 = 0;
+        let mut response_bytes: u64 = 0;
         let prompt_res = client
             .request(
                 "session/prompt",
@@ -1334,6 +1371,13 @@ pub async fn relay(
                 }),
                 PROMPT_TIMEOUT,
                 |chunk| {
+                    if !chunk.is_empty() {
+                        if first_token_ms.is_none() {
+                            first_token_ms = Some(start.elapsed().as_micros() as f64 / 1000.0);
+                        }
+                        chunks = chunks.saturating_add(1);
+                        response_bytes = response_bytes.saturating_add(chunk.len() as u64);
+                    }
                     text.push_str(chunk);
                     async { true }
                 },
@@ -1348,17 +1392,10 @@ pub async fn relay(
                 s.record_api_failure(&endpoint.id).await;
                 record_log(
                     s,
-                    logs::LogMeta {
-                        provider: "acp",
-                        source_provider: "acp",
-                        endpoint_id: Some(&endpoint.id),
-                        subscription: false,
-                        kind: logs::Kind::Request,
-                        path: &log_path,
-                        status: Code::BAD_GATEWAY.as_u16(),
-                    },
+                    log_meta(Code::BAD_GATEWAY.as_u16()),
                     endpoint.label.clone(),
                     log_model,
+                    make_detail(None, Some(ttfb_ms), Some(msg.clone())),
                     start,
                 );
                 return Err(fail(Code::BAD_GATEWAY, msg));
@@ -1366,13 +1403,22 @@ pub async fn relay(
         };
 
         let usage = TokenUsage::from_result(&result);
+        let uncached = usage.input_tokens.saturating_sub(usage.cached_tokens);
+        let price_model = if upstream_model.is_empty() {
+            &requested_model
+        } else {
+            upstream_model
+        };
+        let cost_usd = billing::estimate_cost(
+            Some(&endpoint.billing.prices),
+            price_model,
+            "acp",
+            uncached,
+            usage.output_tokens,
+            usage.cached_tokens,
+            usage.cache_write_tokens,
+        );
         if let Some(kid) = client_key_id {
-            let uncached = usage.input_tokens.saturating_sub(usage.cached_tokens);
-            let price_model = if upstream_model.is_empty() {
-                &requested_model
-            } else {
-                upstream_model
-            };
             api_keys::record_acp_usage(
                 s,
                 kid,
@@ -1381,27 +1427,48 @@ pub async fn relay(
                 uncached,
                 usage.output_tokens,
                 usage.cached_tokens,
-                0,
+                usage.cache_write_tokens,
             )
             .await;
         }
-        s.record_api_success(&endpoint.id, start.elapsed().as_secs_f64() * 1000.0)
-            .await;
-        record_log(
+        let elapsed_ms = start.elapsed().as_micros() as f64 / 1000.0;
+        s.record_api_success(&endpoint.id, elapsed_ms).await;
+        let finish_reason = result["stopReason"]
+            .as_str()
+            .filter(|r| !r.is_empty())
+            .unwrap_or(default_finish)
+            .to_owned();
+        if let Some(log_id) = record_log(
             s,
-            logs::LogMeta {
-                provider: "acp",
-                source_provider: "acp",
-                endpoint_id: Some(&endpoint.id),
-                subscription: false,
-                kind: logs::Kind::Request,
-                path: &log_path,
-                status: Code::OK.as_u16(),
-            },
+            log_meta(Code::OK.as_u16()),
             endpoint.label.clone(),
             log_model,
+            make_detail(None, Some(ttfb_ms), None),
             start,
-        );
+        ) {
+            update_log(
+                s,
+                log_id,
+                logs::LogFinalize {
+                    status: None,
+                    ms: elapsed_ms,
+                    model: None,
+                    ttft_ms: first_token_ms,
+                    input_tokens: Some(uncached),
+                    output_tokens: Some(usage.output_tokens),
+                    cached_tokens: (usage.cached_tokens > 0).then_some(usage.cached_tokens),
+                    cache_write_tokens: (usage.cache_write_tokens > 0)
+                        .then_some(usage.cache_write_tokens),
+                    reasoning_tokens: (usage.reasoning_tokens > 0)
+                        .then_some(usage.reasoning_tokens),
+                    cost_usd,
+                    finish_reason: Some(finish_reason),
+                    error: None,
+                    chunks: (chunks > 0).then_some(chunks),
+                    response_bytes: Some(response_bytes),
+                },
+            );
+        }
         return Ok(Json(non_stream_response(
             dialect,
             &response_id,
@@ -1412,10 +1479,54 @@ pub async fn relay(
         .into_response());
     }
 
+    let stream_log_id = record_log(
+        s,
+        log_meta(Code::OK.as_u16()),
+        endpoint.label.clone(),
+        log_model,
+        make_detail(Some(true), Some(ttfb_ms), None),
+        start,
+    );
+    let endpoint_prices = endpoint.billing.prices.clone();
+
+    struct AcpStreamLogGuard {
+        s: App,
+        log_id: Option<u64>,
+        start: Instant,
+        finalized: bool,
+    }
+    impl AcpStreamLogGuard {
+        fn finish(&mut self, update: logs::LogFinalize) {
+            if self.finalized {
+                return;
+            }
+            self.finalized = true;
+            if let Some(id) = self.log_id {
+                update_log(&self.s, id, update);
+            }
+        }
+    }
+    impl Drop for AcpStreamLogGuard {
+        fn drop(&mut self) {
+            if !self.finalized {
+                if let Some(id) = self.log_id {
+                    update_log(
+                        &self.s,
+                        id,
+                        logs::LogFinalize {
+                            ms: self.start.elapsed().as_micros() as f64 / 1000.0,
+                            finish_reason: Some("cancelled".into()),
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+        }
+    }
+
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::convert::Infallible>>(64);
     let s = s.clone();
     let endpoint_id = endpoint.id.clone();
-    let endpoint_label = endpoint.label.clone();
     let client_key_id = client_key_id.map(str::to_owned);
     let acp_model = if upstream_model.is_empty() {
         requested_model.clone()
@@ -1424,6 +1535,12 @@ pub async fn relay(
     };
 
     tokio::spawn(async move {
+        let mut log_guard = AcpStreamLogGuard {
+            s: s.clone(),
+            log_id: stream_log_id,
+            start,
+            finalized: false,
+        };
         let _temp_dir = temp_dir;
         let mut resp_emitter = ResponsesEmitter::new();
         let item_id = format!("{response_id}_0");
@@ -1518,6 +1635,9 @@ pub async fn relay(
         }
 
         let mut full_text = String::new();
+        let mut first_token_ms: Option<f64> = None;
+        let mut chunks: u32 = 0;
+        let mut response_bytes: u64 = 0;
         let tx_chunk = tx.clone();
         let prompt_res = client
             .request(
@@ -1528,6 +1648,13 @@ pub async fn relay(
                 }),
                 PROMPT_TIMEOUT,
                 |chunk| {
+                    if !chunk.is_empty() {
+                        if first_token_ms.is_none() {
+                            first_token_ms = Some(start.elapsed().as_micros() as f64 / 1000.0);
+                        }
+                        chunks = chunks.saturating_add(1);
+                        response_bytes = response_bytes.saturating_add(chunk.len() as u64);
+                    }
                     full_text.push_str(chunk);
                     let bytes = match dialect {
                         Dialect::AnthropicMessages => format_sse_event(
@@ -1661,10 +1788,19 @@ pub async fn relay(
                         let _ = tx.send(Ok(Bytes::from_static(b"data: [DONE]\n\n"))).await;
                     }
                 }
-                s.record_api_success(&endpoint_id, start.elapsed().as_secs_f64() * 1000.0)
-                    .await;
+                let elapsed_ms = start.elapsed().as_micros() as f64 / 1000.0;
+                s.record_api_success(&endpoint_id, elapsed_ms).await;
+                let uncached = usage.input_tokens.saturating_sub(usage.cached_tokens);
+                let cost_usd = billing::estimate_cost(
+                    Some(&endpoint_prices),
+                    &acp_model,
+                    "acp",
+                    uncached,
+                    usage.output_tokens,
+                    usage.cached_tokens,
+                    usage.cache_write_tokens,
+                );
                 if let Some(kid) = client_key_id.as_deref() {
-                    let uncached = usage.input_tokens.saturating_sub(usage.cached_tokens);
                     api_keys::record_acp_usage(
                         &s,
                         kid,
@@ -1673,25 +1809,33 @@ pub async fn relay(
                         uncached,
                         usage.output_tokens,
                         usage.cached_tokens,
-                        0,
+                        usage.cache_write_tokens,
                     )
                     .await;
                 }
-                record_log(
-                    &s,
-                    logs::LogMeta {
-                        provider: "acp",
-                        source_provider: "acp",
-                        endpoint_id: Some(&endpoint_id),
-                        subscription: false,
-                        kind: logs::Kind::Request,
-                        path: &log_path,
-                        status: Code::OK.as_u16(),
-                    },
-                    endpoint_label,
-                    log_model,
-                    start,
-                );
+                let finish_reason = result["stopReason"]
+                    .as_str()
+                    .filter(|r| !r.is_empty())
+                    .unwrap_or(default_finish)
+                    .to_owned();
+                log_guard.finish(logs::LogFinalize {
+                    status: None,
+                    ms: elapsed_ms,
+                    model: None,
+                    ttft_ms: first_token_ms,
+                    input_tokens: Some(uncached),
+                    output_tokens: Some(usage.output_tokens),
+                    cached_tokens: (usage.cached_tokens > 0).then_some(usage.cached_tokens),
+                    cache_write_tokens: (usage.cache_write_tokens > 0)
+                        .then_some(usage.cache_write_tokens),
+                    reasoning_tokens: (usage.reasoning_tokens > 0)
+                        .then_some(usage.reasoning_tokens),
+                    cost_usd,
+                    finish_reason: Some(finish_reason),
+                    error: None,
+                    chunks: Some(chunks),
+                    response_bytes: Some(response_bytes),
+                });
             }
             Err(msg) => {
                 match dialect {
@@ -1724,21 +1868,16 @@ pub async fn relay(
                     }
                 }
                 s.record_api_failure(&endpoint_id).await;
-                record_log(
-                    &s,
-                    logs::LogMeta {
-                        provider: "acp",
-                        source_provider: "acp",
-                        endpoint_id: Some(&endpoint_id),
-                        subscription: false,
-                        kind: logs::Kind::Request,
-                        path: &log_path,
-                        status: Code::BAD_GATEWAY.as_u16(),
-                    },
-                    endpoint_label,
-                    log_model,
-                    start,
-                );
+                log_guard.finish(logs::LogFinalize {
+                    status: Some(Code::BAD_GATEWAY.as_u16()),
+                    ms: start.elapsed().as_micros() as f64 / 1000.0,
+                    ttft_ms: first_token_ms,
+                    finish_reason: Some("error".into()),
+                    error: Some(logs::truncate_error(&msg)),
+                    chunks: Some(chunks),
+                    response_bytes: Some(response_bytes),
+                    ..Default::default()
+                });
             }
         }
     });

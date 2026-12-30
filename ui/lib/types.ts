@@ -31,16 +31,38 @@ export function providerColorVar(provider?: string): string {
   return "var(--primary)"
 }
 
+export type ApiKeyEntryView = {
+  id: string
+  label: string
+  hasKey: boolean
+  balance: number | null
+  spent: number
+  missingPrices: boolean
+  requests: number
+}
+
+export type EditKeyPayload = {
+  id?: string
+  label?: string
+  api_key?: string
+  remove?: boolean
+  balance?: number | null
+  reset_balance?: boolean
+}
+
 export type Connection = {
   billing: Billing
   id: string
   label: string
+  email?: string | null
   provider: Provider
   url: string
   acp_args?: string[]
   acpEnvNames?: string[]
   favicon: string
   hasKey: boolean
+  apiKeyCount?: number
+  apiKeyEntries?: ApiKeyEntryView[]
   active: boolean
   favorite?: boolean
   readings: Reading[]
@@ -55,6 +77,236 @@ export type ApiMetric = {
   consecutiveFailures: number
   successRate?: number | null
   degraded: boolean
+  cooldownUntil?: number | null
+  lastFailureReason?: string | null
+}
+
+export type SchedulerStrategy =
+  | "fastest"
+  | "manual"
+  | "round_robin"
+  | "weighted"
+  | "fill_first"
+  | "expiring_quota_first"
+  | "priority_tiers"
+
+export const SCHEDULER_STRATEGIES: {
+  value: SchedulerStrategy
+  label: string
+  description: string
+}[] = [
+  {
+    value: "fastest",
+    label: "Fastest",
+    description: "Prefer healthy accounts with the lowest smoothed latency.",
+  },
+  {
+    value: "expiring_quota_first",
+    label: "Expiring Quota First",
+    description: "Burn quota whose reset window is approaching soonest.",
+  },
+  {
+    value: "round_robin",
+    label: "Round Robin",
+    description: "Rotate requests evenly across ready accounts.",
+  },
+  {
+    value: "weighted",
+    label: "Weighted",
+    description: "Distribute traffic proportionally to per-account weights.",
+  },
+  {
+    value: "fill_first",
+    label: "Fill First",
+    description: "Use the primary account until exhausted or cooling, then move on.",
+  },
+  {
+    value: "priority_tiers",
+    label: "Priority Tiers",
+    description: "Drain lower tier numbers first; balance within the same tier.",
+  },
+  {
+    value: "manual",
+    label: "Manual",
+    description: "Always try the preferred account or manual order first.",
+  },
+]
+
+export type AccountPolicy = {
+  tier: number
+  weight: number
+}
+
+export type SchedulerSettings = {
+  strategy: SchedulerStrategy
+  affinity: {
+    enabled: boolean
+    ttlSecs: number
+    breakOnCooldown: boolean
+  }
+  shadow: {
+    enabled: boolean
+    strategy: SchedulerStrategy
+  }
+  cooldown: {
+    rateLimitSecs: number
+    authSecs: number
+    transientSecs: number
+  }
+  policies: Record<string, AccountPolicy>
+}
+
+export const DEFAULT_SCHEDULER_SETTINGS: SchedulerSettings = {
+  strategy: "fastest",
+  affinity: {
+    enabled: true,
+    ttlSecs: 1800,
+    breakOnCooldown: true,
+  },
+  shadow: {
+    enabled: false,
+    strategy: "expiring_quota_first",
+  },
+  cooldown: {
+    rateLimitSecs: 60,
+    authSecs: 300,
+    transientSecs: 30,
+  },
+  policies: {},
+}
+
+export function mergeSchedulerSettings(raw?: Partial<SchedulerSettings>): SchedulerSettings {
+  return {
+    strategy: raw?.strategy ?? DEFAULT_SCHEDULER_SETTINGS.strategy,
+    affinity: {
+      enabled: raw?.affinity?.enabled ?? DEFAULT_SCHEDULER_SETTINGS.affinity.enabled,
+      ttlSecs:
+        typeof raw?.affinity?.ttlSecs === "number" && Number.isFinite(raw.affinity.ttlSecs)
+          ? Math.max(0, Math.round(raw.affinity.ttlSecs))
+          : DEFAULT_SCHEDULER_SETTINGS.affinity.ttlSecs,
+      breakOnCooldown:
+        raw?.affinity?.breakOnCooldown ?? DEFAULT_SCHEDULER_SETTINGS.affinity.breakOnCooldown,
+    },
+    shadow: {
+      enabled: raw?.shadow?.enabled ?? DEFAULT_SCHEDULER_SETTINGS.shadow.enabled,
+      strategy: raw?.shadow?.strategy ?? DEFAULT_SCHEDULER_SETTINGS.shadow.strategy,
+    },
+    cooldown: {
+      rateLimitSecs:
+        typeof raw?.cooldown?.rateLimitSecs === "number" && Number.isFinite(raw.cooldown.rateLimitSecs)
+          ? Math.max(0, Math.round(raw.cooldown.rateLimitSecs))
+          : DEFAULT_SCHEDULER_SETTINGS.cooldown.rateLimitSecs,
+      authSecs:
+        typeof raw?.cooldown?.authSecs === "number" && Number.isFinite(raw.cooldown.authSecs)
+          ? Math.max(0, Math.round(raw.cooldown.authSecs))
+          : DEFAULT_SCHEDULER_SETTINGS.cooldown.authSecs,
+      transientSecs:
+        typeof raw?.cooldown?.transientSecs === "number" && Number.isFinite(raw.cooldown.transientSecs)
+          ? Math.max(0, Math.round(raw.cooldown.transientSecs))
+          : DEFAULT_SCHEDULER_SETTINGS.cooldown.transientSecs,
+    },
+    policies: raw?.policies ? { ...raw.policies } : {},
+  }
+}
+
+export type CooldownView = {
+  targetId: string
+  cooldownUntil: number
+  remainingMs: number
+  reason: string | null
+  class: string | null
+  consecutiveFailures: number
+}
+
+export type SessionAssignment = {
+  sessionKey: string
+  provider: string
+  accountId: string
+  accountLabel: string
+  model: string
+  assignedAt: number
+  lastSeenAt: number
+  parentSession: string | null
+  strictContinuation: boolean
+  hits: number
+}
+
+export type CandidateTrace = {
+  id: string
+  label: string
+  status: string
+  reason: string
+  rank: number | null
+  inFlight: number
+  cooldownUntil: number | null
+}
+
+export type RoutingDecision = {
+  time: number
+  sessionKey: string | null
+  provider: string
+  model: string
+  strategy: string
+  selectedId: string | null
+  selectedLabel: string | null
+  reason: string
+  affinityHit: boolean
+  fallbackFrom: string | null
+  shadowSelectedId: string | null
+  shadowReason: string | null
+  candidates: CandidateTrace[]
+}
+
+export type QuotaHistoryPoint = {
+  time: number
+  totalRemaining: number
+  totalCapacity: number
+  accountCount: number
+  byAccount: Record<string, number>
+}
+
+export type QuotaHistoryResponse = {
+  provider: string
+  windowMs: number
+  stepMs: number
+  nowMs: number
+  series: QuotaHistoryPoint[]
+}
+
+export type EmailDisplay = "no" | "blurred" | "yes"
+
+export function buildAccountAliases(connections: Connection[]): Record<string, string> {
+  const counts: Record<string, number> = {}
+  const map: Record<string, string> = {}
+  for (const c of connections) {
+    if (!cliProviders.includes(c.provider as (typeof cliProviders)[number])) continue
+    const n = (counts[c.provider] ?? 0) + 1
+    counts[c.provider] = n
+    map[c.id] = `Account ${n}`
+  }
+  return map
+}
+
+export function maskEmail(email: string): string {
+  const trimmed = email.trim()
+  const at = trimmed.indexOf("@")
+  if (at <= 0) return trimmed.length <= 2 ? "***" : `${trimmed[0]}***`
+  const local = trimmed.slice(0, at)
+  const domain = trimmed.slice(at + 1)
+  if (local.length <= 1) return `*@${domain}`
+  if (local.length === 2) return `${local[0]}*@${domain}`
+  return `${local[0]}***${local.at(-1)}@${domain}`
+}
+
+export function formatCountdown(ms: number): string {
+  const totalSecs = Math.max(0, Math.ceil(ms / 1000))
+  if (totalSecs < 60) return `${totalSecs}s`
+  const mins = Math.floor(totalSecs / 60)
+  const secs = totalSecs % 60
+  if (mins < 60) return `${mins}m ${String(secs).padStart(2, "0")}s`
+  const hrs = Math.floor(mins / 60)
+  const remMins = mins % 60
+  return `${hrs}h ${String(remMins).padStart(2, "0")}m`
 }
 
 export type Rule = {
@@ -88,9 +340,11 @@ export type Bucket = {
 export type SavedProxy = { id: string; label: string; address: string }
 
 export type LogStatusFilter = "all" | "errors" | "success"
+export type LogDetailLevel = "minimal" | "detailed"
 
 export type LogSettings = {
   enabled: boolean
+  detailLevel: LogDetailLevel
   maxEntries: number
   logRequests: boolean
   logCountTokens: boolean
@@ -104,6 +358,7 @@ export type LogSettings = {
 
 export const DEFAULT_LOG_SETTINGS: LogSettings = {
   enabled: true,
+  detailLevel: "detailed",
   maxEntries: 200,
   logRequests: true,
   logCountTokens: true,
@@ -118,6 +373,7 @@ export const DEFAULT_LOG_SETTINGS: LogSettings = {
 export function mergeLogSettings(raw?: Partial<LogSettings>): LogSettings {
   return {
     enabled: raw?.enabled ?? DEFAULT_LOG_SETTINGS.enabled,
+    detailLevel: raw?.detailLevel === "minimal" ? "minimal" : DEFAULT_LOG_SETTINGS.detailLevel,
     maxEntries: raw?.maxEntries ?? DEFAULT_LOG_SETTINGS.maxEntries,
     logRequests: raw?.logRequests ?? DEFAULT_LOG_SETTINGS.logRequests,
     logCountTokens: raw?.logCountTokens ?? DEFAULT_LOG_SETTINGS.logCountTokens,
@@ -133,6 +389,7 @@ export function mergeLogSettings(raw?: Partial<LogSettings>): LogSettings {
 export function isDefaultLogSettings(s: LogSettings): boolean {
   return (
     s.enabled === DEFAULT_LOG_SETTINGS.enabled &&
+    s.detailLevel === DEFAULT_LOG_SETTINGS.detailLevel &&
     s.maxEntries === DEFAULT_LOG_SETTINGS.maxEntries &&
     s.logRequests === DEFAULT_LOG_SETTINGS.logRequests &&
     s.logCountTokens === DEFAULT_LOG_SETTINGS.logCountTokens &&
@@ -191,6 +448,7 @@ export type ApiKey = {
   name: string
   note: string
   prefix: string
+  hasSecret?: boolean
   enabled: boolean
   createdAt: number
   updatedAt: number
@@ -240,14 +498,53 @@ export function mergeModelTestSettings(raw?: Partial<ModelTestSettings>): ModelT
   }
 }
 
+export type LogKind = "request" | "count_tokens" | "models" | "websocket"
+
 export type LogEntry = {
+  id?: number
   time: number
   provider: Provider
+  sourceProvider?: string
   label?: string
   model?: string
-  status: number
+  requestedModel?: string
   path: string
+  status: number
   ms: number
+  kind?: LogKind
+  protocol?: string
+  stream?: boolean
+  streaming?: boolean
+  subscription?: boolean
+  bridged?: boolean
+  attempt?: number
+  ttfbMs?: number
+  ttftMs?: number
+  genMs?: number
+  tps?: number
+  itlMs?: number
+  inputTokens?: number
+  outputTokens?: number
+  cachedTokens?: number
+  cacheWriteTokens?: number
+  reasoningTokens?: number
+  totalTokens?: number
+  costUsd?: number
+  finishReason?: string
+  error?: string
+  chunks?: number
+  responseBytes?: number
+  requestId?: string
+  accountId?: string
+  apiKeyId?: string
+  clientKeyId?: string
+  strategy?: string
+  reason?: string
+  fallbackFrom?: string
+  shadowSelectedId?: string
+  shadowReason?: string
+  affinityHit?: boolean
+  sessionKey?: string
 }
 
 export type AccountGroup = {
@@ -277,6 +574,10 @@ export type Snapshot = {
   modelTestSettings?: ModelTestSettings
   apiKeys?: ApiKey[]
   apiKeySettings?: ApiKeySettings
+  schedulerSettings?: SchedulerSettings
+  cooldowns?: CooldownView[]
+  activeSessions?: SessionAssignment[]
+  routingDecisions?: RoutingDecision[]
   relayTokenRequired: boolean
   localSetup: boolean
   port: number
@@ -370,6 +671,7 @@ export type ModalPayload = DialogState & {
   favicon?: string
   api_key?: string
   remove_key?: boolean
+  keys?: EditKeyPayload[]
   proxy?: string
   short?: number
   hours?: number
@@ -632,6 +934,39 @@ export function orderEndpoints(endpoints: Connection[], apiOrder?: string[]): Co
 
 export function formatLatency(ms: number): string {
   return ms < 1 ? "<1 ms" : `${Math.round(ms)} ms`
+}
+
+export function formatDurationMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return "—"
+  if (ms < 1) return "<1 ms"
+  if (ms < 10) return `${ms.toFixed(1)} ms`
+  if (ms < 1000) return `${Math.round(ms)} ms`
+  if (ms < 60_000) return `${(ms / 1000).toFixed(2)} s`
+  const totalSecs = Math.round(ms / 1000)
+  const mins = Math.floor(totalSecs / 60)
+  const secs = totalSecs % 60
+  return `${mins}m ${secs}s`
+}
+
+export function formatTps(tps: number): string {
+  if (!Number.isFinite(tps) || tps < 0) return "—"
+  if (tps >= 1000) return `${(tps / 1000).toFixed(1)}k tok/s`
+  if (tps >= 100) return `${Math.round(tps)} tok/s`
+  return `${tps.toFixed(1)} tok/s`
+}
+
+export function formatCompactTokens(n: number): string {
+  if (!Number.isFinite(n) || n < 0) return "—"
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`
+  return n.toLocaleString()
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "—"
+  if (bytes < 1024) return `${Math.round(bytes)} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
 }
 
 export function formatSuccessRate(metric: ApiMetric): number | null {

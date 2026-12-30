@@ -41,12 +41,14 @@ import {
   type Category,
   type Connection,
   type DialogState,
+  type EmailDisplay,
   type LogSettings,
   type MainPage,
   type ModalPayload,
   type ModelTestSettings,
   type Page,
   type Provider,
+  type SchedulerSettings,
   type Snapshot,
 } from "@/lib/types"
 import { ErrorBoundary, ProviderIcon } from "@/components/brand-icons"
@@ -130,6 +132,10 @@ function App() {
   const [setupStatus, setSetupStatus] = useState<{ text: string; ok: boolean }>()
   const [pending, setPending] = useState<Record<string, string>>({})
   const [viewed, view] = useState<Record<string, string>>({})
+  const [emailDisplay, setEmailDisplay] = useState<EmailDisplay>(() => {
+    const saved = readStorage("local", "viberouter.emailDisplay")
+    return saved === "blurred" || saved === "yes" ? saved : "no"
+  })
   const [locked, setLocked] = useState<boolean>()
   const [category, setCategory] = useState<Category>(() => {
     const routed = parseRoute(location.hash)?.category
@@ -454,6 +460,52 @@ function App() {
     }
   }
 
+  function changeEmailDisplay(next: EmailDisplay) {
+    setEmailDisplay(next)
+    writeStorage("local", "viberouter.emailDisplay", next)
+  }
+
+  async function saveSchedulerSettings(settings: SchedulerSettings) {
+    if (!data) return
+    const prev = data.schedulerSettings
+    setData(cur => cur && { ...cur, schedulerSettings: settings })
+    try {
+      await request(
+        "/api/edit",
+        { action: "scheduler-settings", scheduler_settings: settings },
+        undefined,
+        "save scheduler settings",
+      )
+      await refresh()
+      toast.success("Scheduler settings saved")
+    } catch (e) {
+      setData(cur => cur && { ...cur, schedulerSettings: prev })
+      throw e
+    }
+  }
+
+  async function clearCooldown(id: string) {
+    const response = await fetch(`/api/cooldowns/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      headers: {
+        "x-viberouter": "dashboard",
+      },
+      cache: "no-store",
+    })
+    if (response.status === 401) {
+      const payload = await parseJson(response)
+      setLocked(payload?.passkey === true)
+      setData(undefined)
+      stateTag.current = ""
+      throw Error("Sign in required")
+    }
+    if (!response.ok) {
+      throw Error(await readErrorBody(response, "clear cooldown"))
+    }
+    await refresh()
+    toast.success("Cooldown cleared")
+  }
+
   async function saveModelTestSettings(next: ModelTestSettings) {
     if (!data) return
     const prev = data.modelTestSettings
@@ -537,6 +589,24 @@ function App() {
       )
     } finally {
       setScopedPending("key-dialog")
+    }
+  }
+
+  async function copyApiKey(key: ApiKey): Promise<string> {
+    const scope = "key-copy:" + key.id
+    setScopedPending(scope, "Copying…")
+    try {
+      const res = await request(
+        "/api/keys",
+        { action: "reveal", id: key.id },
+        undefined,
+        "copy API key",
+      )
+      const json = await parseJson(res)
+      if (!json?.secret) throw Error("Secret is unavailable for this key.")
+      return json.secret
+    } finally {
+      setScopedPending(scope)
     }
   }
 
@@ -1359,8 +1429,10 @@ function App() {
                 autoRankEnabled={autoRankEnabled}
                 logSettings={logSettings}
                 modelTestSettings={modelTestSettings}
+                emailDisplay={emailDisplay}
                 updated={updated}
                 onSelectCategory={selectCategory}
+                onChangeEmailDisplay={changeEmailDisplay}
                 onAutoRank={enabled => setAutoRank(enabled, true)}
                 onResetMetrics={() => resetMetrics(undefined, true)}
                 onOpenAPIs={() => go("APIs")}
@@ -1387,6 +1459,7 @@ function App() {
                 onSaveLogSettings={saveLogSettings}
                 onClearLogs={() => clearLogs(true)}
                 onSaveModelTestSettings={saveModelTestSettings}
+                onSaveSchedulerSettings={saveSchedulerSettings}
                 onSaveProxy={async body => {
                   await request("/api/edit", body, undefined, "save proxy settings")
                   modelCache.clear()
@@ -1411,6 +1484,8 @@ function App() {
                 rowNotices={rowNotices}
                 viewed={viewed}
                 signingIn={signingIn}
+                cooldowns={data.cooldowns}
+                emailDisplay={emailDisplay}
                 providerNotice={providerNotice}
                 providerError={providerError}
                 detailLoginPending={detailLoginPending}
@@ -1437,6 +1512,8 @@ function App() {
                 rowErrors={rowErrors}
                 rowNotices={rowNotices}
                 signingIn={signingIn}
+                cooldowns={data.cooldowns}
+                emailDisplay={emailDisplay}
                 connections={connections}
                 installed={installed}
                 onGo={go}
@@ -1444,6 +1521,7 @@ function App() {
                 onOpenDialog={openDialog}
                 onSelectConnection={selectConnection}
                 onStartLogin={startLogin}
+                onClearCooldown={clearCooldown}
                 onOpenSetup={client => {
                   setSetupStatus(undefined)
                   setSetup(client)
@@ -1509,6 +1587,7 @@ function App() {
                   setKeyDialogError("")
                   setKeyDialog({ mode: "edit", key })
                 }}
+                onCopy={copyApiKey}
                 onToggle={toggleApiKey}
                 onRotate={rotateApiKey}
                 onResetUsage={resetApiKeyUsage}
@@ -1519,8 +1598,11 @@ function App() {
               <LogsView
                 logs={data.logs}
                 logSettings={logSettings}
+                connections={data.connections}
+                emailDisplay={emailDisplay}
                 pending={pending}
                 rowErrors={rowErrors}
+                onSaveLogSettings={saveLogSettings}
                 onOpenLogSettings={openLogSettings}
                 onClearLogs={() => void clearLogs(false)}
                 onGo={go}

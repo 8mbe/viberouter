@@ -42,12 +42,12 @@ impl Price {
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-struct Tokens {
-    input: u64,
-    output: u64,
-    cached: u64,
-    write: u64,
-    requests: u64,
+pub struct Tokens {
+    pub input: u64,
+    pub output: u64,
+    pub cached: u64,
+    pub write: u64,
+    pub requests: u64,
 }
 
 impl Tokens {
@@ -58,6 +58,55 @@ impl Tokens {
         self.write = self.write.saturating_add(t.write);
         self.requests += 1;
     }
+}
+
+pub fn validate_balance(value: Option<f64>) -> Result<(), Failure> {
+    if value.is_some_and(|v| !(0.0..=1e12).contains(&v)) {
+        return Err(fail(
+            Code::BAD_REQUEST,
+            "Enter a nonnegative USD balance up to one trillion.",
+        ));
+    }
+    Ok(())
+}
+
+pub fn spend_of(period: &HashMap<String, Tokens>, prices: &HashMap<String, Price>) -> f64 {
+    let total: f64 = period
+        .iter()
+        .filter_map(|(id, t)| {
+            let p = prices.get(id)?;
+            Some(p.cost(t.input, t.output, t.cached, t.write))
+        })
+        .sum();
+    if total == 0.0 { 0.0 } else { total }
+}
+
+pub fn missing_prices_of(
+    period: &HashMap<String, Tokens>,
+    prices: &HashMap<String, Price>,
+) -> bool {
+    period.keys().any(|id| !prices.contains_key(id))
+}
+
+pub fn total_requests(totals: &HashMap<String, Tokens>) -> u64 {
+    totals.values().map(|t| t.requests).sum()
+}
+
+pub fn record_into(
+    totals: &mut HashMap<String, Tokens>,
+    period: &mut HashMap<String, Tokens>,
+    days: &mut BTreeMap<u64, HashMap<String, Tokens>>,
+    has_balance: bool,
+    id: String,
+    t: Tokens,
+    day: u64,
+) {
+    totals.entry(id.clone()).or_default().add(&t);
+    if has_balance {
+        period.entry(id.clone()).or_default().add(&t);
+    }
+    days.entry(day).or_default().entry(id).or_default().add(&t);
+    days.retain(|d, _| d.saturating_add(30) > day);
 }
 
 #[derive(Clone, Debug)]
@@ -106,6 +155,19 @@ pub fn resolve_price(
         .try_read()
         .ok()
         .and_then(|cat| cat.resolve(trimmed, provider))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn estimate_cost(
+    endpoint_prices: Option<&HashMap<String, Price>>,
+    model: &str,
+    provider: &str,
+    input: u64,
+    output: u64,
+    cached: u64,
+    write: u64,
+) -> Option<f64> {
+    resolve_price(endpoint_prices, model, provider).map(|p| p.cost(input, output, cached, write))
 }
 
 fn prices_url() -> Option<String> {
@@ -339,12 +401,7 @@ impl PriceCatalog {
 
 impl Billing {
     pub fn reset(&mut self, value: Option<f64>) -> Result<(), Failure> {
-        if value.is_some_and(|v| !(0.0..=1e12).contains(&v)) {
-            return Err(fail(
-                Code::BAD_REQUEST,
-                "Enter a nonnegative USD balance up to one trillion.",
-            ));
-        }
+        validate_balance(value)?;
         self.balance = value;
         self.period.clear();
         Ok(())
@@ -397,29 +454,21 @@ impl Billing {
         updated
     }
     pub fn missing_prices(&self) -> bool {
-        self.period.keys().any(|id| !self.prices.contains_key(id))
+        missing_prices_of(&self.period, &self.prices)
     }
     pub fn spent(&self) -> f64 {
-        self.period
-            .iter()
-            .filter_map(|(id, t)| {
-                let p = self.prices.get(id)?;
-                Some(p.cost(t.input, t.output, t.cached, t.write))
-            })
-            .sum()
+        spend_of(&self.period, &self.prices)
     }
     fn record(&mut self, id: String, t: Tokens, day: u64) {
-        self.totals.entry(id.clone()).or_default().add(&t);
-        if self.balance.is_some() {
-            self.period.entry(id.clone()).or_default().add(&t);
-        }
-        self.days
-            .entry(day)
-            .or_default()
-            .entry(id)
-            .or_default()
-            .add(&t);
-        self.days.retain(|d, _| d.saturating_add(30) > day);
+        record_into(
+            &mut self.totals,
+            &mut self.period,
+            &mut self.days,
+            self.balance.is_some(),
+            id,
+            t,
+            day,
+        );
     }
 }
 
@@ -550,17 +599,88 @@ pub async fn resolve_handler(
     Ok(Json(json!({ "model": model, "price": price })))
 }
 
-#[derive(Default)]
+const MAX_ERROR_BUF: usize = 4096;
+
+pub struct ObserveConfig {
+    pub s: App,
+    pub endpoint_id: Option<String>,
+    pub api_key_id: Option<String>,
+    pub client_key_id: Option<String>,
+    pub provider: String,
+    pub model: String,
+    pub record_billing: bool,
+    pub log_id: Option<u64>,
+    pub start: std::time::Instant,
+    pub is_success: bool,
+    pub is_count_tokens: bool,
+    pub is_stream: bool,
+}
+
 struct Meter {
     model: String,
     tokens: Tokens,
+    reasoning_tokens: u64,
     found: bool,
     terminal: bool,
-    recorded: bool,
+    billing_recorded: bool,
+    log_finalized: bool,
     buffer: Vec<u8>,
     skipping: bool,
+    start: std::time::Instant,
+    first_token_ms: Option<f64>,
+    chunks: u32,
+    response_bytes: u64,
+    finish_reason: Option<String>,
+    error: Option<String>,
+    error_buf: Vec<u8>,
+    is_success: bool,
+    is_count_tokens: bool,
+    is_stream: bool,
 }
+
+impl Default for Meter {
+    fn default() -> Self {
+        Self {
+            model: String::new(),
+            tokens: Tokens::default(),
+            reasoning_tokens: 0,
+            found: false,
+            terminal: false,
+            billing_recorded: false,
+            log_finalized: false,
+            buffer: Vec::new(),
+            skipping: false,
+            start: std::time::Instant::now(),
+            first_token_ms: None,
+            chunks: 0,
+            response_bytes: 0,
+            finish_reason: None,
+            error: None,
+            error_buf: Vec::new(),
+            is_success: true,
+            is_count_tokens: false,
+            is_stream: false,
+        }
+    }
+}
+
 impl Meter {
+    fn record_chunk_delta(&mut self) {
+        if self.first_token_ms.is_none() {
+            self.first_token_ms = Some(self.start.elapsed().as_micros() as f64 / 1000.0);
+        }
+        self.chunks = self.chunks.saturating_add(1);
+    }
+
+    fn set_error(&mut self, msg: &str) {
+        if self.error.is_none() {
+            let truncated = logs::truncate_error(msg);
+            if !truncated.is_empty() {
+                self.error = Some(truncated);
+            }
+        }
+    }
+
     fn parse(&mut self) {
         let raw = self.buffer.strip_prefix(b"data:").unwrap_or(&self.buffer);
         if raw.trim_ascii() == b"[DONE]" {
@@ -570,14 +690,162 @@ impl Meter {
         let Ok(value) = serde_json::from_slice::<Value>(raw) else {
             return;
         };
+        let ev_type = value["type"].as_str();
         self.terminal |= matches!(
-            value["type"].as_str(),
-            Some("message_stop" | "response.completed" | "response.incomplete")
+            ev_type,
+            Some(
+                "message_stop"
+                    | "response.completed"
+                    | "response.incomplete"
+                    | "response.failed"
+                    | "error"
+            )
         );
+        match ev_type {
+            Some("error") => {
+                if self.finish_reason.is_none() {
+                    self.finish_reason = Some("error".into());
+                }
+                if let Some(msg) = value
+                    .pointer("/error/message")
+                    .or_else(|| value.pointer("/error/detail"))
+                    .or_else(|| value.get("message"))
+                    .or_else(|| value.get("error"))
+                    .and_then(Value::as_str)
+                {
+                    self.set_error(msg);
+                }
+            }
+            Some("response.failed") => {
+                if self.finish_reason.is_none() {
+                    self.finish_reason = Some("failed".into());
+                }
+                if let Some(msg) = value
+                    .pointer("/response/error/message")
+                    .or_else(|| value.pointer("/error/message"))
+                    .or_else(|| value.get("message"))
+                    .and_then(Value::as_str)
+                {
+                    self.set_error(msg);
+                }
+            }
+            Some("content_block_delta") => {
+                let d = &value["delta"];
+                let has_delta = ["text", "thinking", "partial_json"]
+                    .iter()
+                    .any(|k| d[*k].as_str().is_some_and(|s| !s.is_empty()));
+                if has_delta {
+                    self.record_chunk_delta();
+                }
+            }
+            Some(
+                "response.output_text.delta"
+                | "response.refusal.delta"
+                | "response.function_call_arguments.delta"
+                | "response.reasoning_text.delta"
+                | "response.reasoning_summary_text.delta"
+                | "response.audio.delta"
+                | "response.audio_transcript.delta",
+            ) => {
+                if value["delta"].as_str().is_some_and(|s| !s.is_empty()) {
+                    self.record_chunk_delta();
+                }
+            }
+            Some("message_delta") => {
+                if let Some(reason) = value
+                    .pointer("/delta/stop_reason")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.finish_reason = Some(reason.into());
+                }
+            }
+            None => {
+                if value.get("error").is_some_and(|e| !e.is_null()) && value["choices"].is_null() {
+                    if let Some(msg) = value
+                        .pointer("/error/message")
+                        .or_else(|| value.get("message"))
+                        .or_else(|| value.get("error"))
+                        .and_then(Value::as_str)
+                    {
+                        self.set_error(msg);
+                    }
+                    if self.is_stream && self.finish_reason.is_none() {
+                        self.finish_reason = Some("error".into());
+                        self.terminal = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        if let Some(choices) = value["choices"].as_array() {
+            let has_delta = choices.iter().any(|c| {
+                let d = &c["delta"];
+                ["content", "refusal", "reasoning", "reasoning_content"]
+                    .iter()
+                    .any(|k| d[*k].as_str().is_some_and(|s| !s.is_empty()))
+                    || d["tool_calls"].as_array().is_some_and(|a| !a.is_empty())
+            });
+            if has_delta {
+                self.record_chunk_delta();
+            }
+            if let Some(reason) = choices
+                .first()
+                .and_then(|c| c["finish_reason"].as_str())
+                .filter(|s| !s.is_empty())
+            {
+                self.finish_reason = Some(reason.into());
+            }
+        }
+
+        if let Some(reason) = value["stop_reason"].as_str().filter(|s| !s.is_empty()) {
+            self.finish_reason = Some(reason.into());
+        }
+
         let data = value
             .get("message")
             .or_else(|| value.get("response"))
             .unwrap_or(&value);
+
+        if matches!(ev_type, Some("response.incomplete" | "response.completed"))
+            || data["object"].as_str() == Some("response")
+        {
+            if let Some(reason) = data
+                .pointer("/incomplete_details/reason")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                self.finish_reason = Some(reason.into());
+            } else if ev_type == Some("response.incomplete") {
+                if self.finish_reason.is_none() {
+                    self.finish_reason = Some("incomplete".into());
+                }
+            } else if data["status"].as_str() == Some("failed") {
+                self.finish_reason = Some("failed".into());
+                if let Some(msg) = data
+                    .pointer("/error/message")
+                    .or_else(|| data.get("error"))
+                    .and_then(Value::as_str)
+                {
+                    self.set_error(msg);
+                }
+            } else if data["output"].as_array().is_some_and(|items| {
+                items.iter().any(|item| {
+                    matches!(
+                        item["type"].as_str(),
+                        Some("function_call" | "custom_tool_call")
+                    )
+                })
+            }) {
+                self.finish_reason = Some("tool_calls".into());
+            } else if let Some(status) = data["status"].as_str().filter(|s| !s.is_empty()) {
+                if self.finish_reason.is_none() || ev_type == Some("response.completed") {
+                    self.finish_reason = Some(status.into());
+                }
+            }
+        }
+
         if self.model.is_empty() {
             if let Some(id) = data["model"].as_str().filter(|s| routing::valid_model(s)) {
                 self.model = id.into();
@@ -585,6 +853,12 @@ impl Meter {
         }
         let u = &data["usage"];
         let t = &mut self.tokens;
+        if self.is_count_tokens && u.is_null() {
+            if let Some(n) = value["input_tokens"].as_u64() {
+                self.found = true;
+                t.input = n;
+            }
+        }
         if let Some(n) = u["input_tokens"]
             .as_u64()
             .or_else(|| u["prompt_tokens"].as_u64())
@@ -606,8 +880,25 @@ impl Meter {
             self.found = true;
             t.output = n;
         }
+        if let Some(r) = u
+            .pointer("/output_tokens_details/reasoning_tokens")
+            .or_else(|| u.pointer("/completion_tokens_details/reasoning_tokens"))
+            .and_then(Value::as_u64)
+        {
+            self.reasoning_tokens = r;
+        }
     }
+
     fn feed(&mut self, bytes: &[u8], sse: bool) {
+        self.response_bytes = self.response_bytes.saturating_add(bytes.len() as u64);
+        if !self.is_success {
+            let remaining = MAX_ERROR_BUF.saturating_sub(self.error_buf.len());
+            if remaining > 0 {
+                let take = bytes.len().min(remaining);
+                self.error_buf.extend_from_slice(&bytes[..take]);
+            }
+            return;
+        }
         for part in bytes.split_inclusive(|b| sse && *b == b'\n') {
             if self.buffer.len() + part.len() > 32 * 1024 * 1024 {
                 self.skipping = true;
@@ -624,143 +915,302 @@ impl Meter {
             }
         }
     }
+
+    fn finish_eof(&mut self) {
+        if !self.is_success {
+            if self.error.is_none() && !self.error_buf.is_empty() {
+                self.error = logs::extract_error_message(&self.error_buf);
+            }
+            return;
+        }
+        if !self.skipping && !self.buffer.is_empty() {
+            self.parse();
+            self.buffer.clear();
+        }
+    }
+
+    fn build_finalize(
+        &mut self,
+        elapsed_ms: f64,
+        cost_usd: Option<f64>,
+        stream_error: Option<String>,
+        dropped: bool,
+    ) -> logs::LogFinalize {
+        if !self.is_success && self.error.is_none() && !self.error_buf.is_empty() {
+            self.error = logs::extract_error_message(&self.error_buf);
+        }
+        let had_stream_error = stream_error.is_some();
+        if self.error.is_none() {
+            self.error = stream_error.map(|e| logs::truncate_error(&e));
+        }
+        let finish_reason = if self.finish_reason.is_some() {
+            self.finish_reason.clone()
+        } else if dropped && self.is_stream && self.is_success && !self.terminal {
+            Some("cancelled".into())
+        } else if had_stream_error {
+            Some("error".into())
+        } else {
+            None
+        };
+        let has_out = self.found && !self.is_count_tokens;
+        logs::LogFinalize {
+            status: None,
+            ms: elapsed_ms,
+            model: (!self.model.is_empty()).then(|| self.model.clone()),
+            ttft_ms: self.first_token_ms,
+            input_tokens: self.found.then_some(self.tokens.input),
+            output_tokens: has_out.then_some(self.tokens.output),
+            cached_tokens: (self.found && self.tokens.cached > 0).then_some(self.tokens.cached),
+            cache_write_tokens: (self.found && self.tokens.write > 0).then_some(self.tokens.write),
+            reasoning_tokens: (self.reasoning_tokens > 0).then_some(self.reasoning_tokens),
+            cost_usd: has_out.then_some(cost_usd).flatten(),
+            finish_reason,
+            error: self.error.clone(),
+            chunks: (self.is_stream || self.chunks > 0).then_some(self.chunks),
+            response_bytes: Some(self.response_bytes),
+        }
+    }
+}
+
+struct ObserverState {
+    meter: Meter,
+    s: App,
+    endpoint_id: Option<String>,
+    api_key_id: Option<String>,
+    client_key_id: Option<String>,
+    provider: String,
+    record_billing: bool,
+    log_id: Option<u64>,
+}
+
+impl ObserverState {
+    fn resolve_cost_sync(&self) -> Option<f64> {
+        if !self.meter.found || self.meter.is_count_tokens || self.meter.model.is_empty() {
+            return None;
+        }
+        let tokens = &self.meter.tokens;
+        let endpoint_price = self.endpoint_id.as_deref().and_then(|eid| {
+            let cfg = self.s.config.try_lock().ok()?;
+            let c = cfg.connections.iter().find(|c| c.id == eid)?;
+            let model = self.meter.model.trim();
+            if let Some(p) = c.billing.prices.get(model) {
+                return Some(p.clone());
+            }
+            let target = norm_key(model);
+            c.billing
+                .prices
+                .iter()
+                .find(|(k, _)| norm_key(k) == target)
+                .map(|(_, p)| p.clone())
+        });
+        let price = endpoint_price.or_else(|| {
+            catalog()
+                .try_read()
+                .ok()
+                .and_then(|cat| cat.resolve(self.meter.model.trim(), &self.provider))
+        })?;
+        Some(price.cost(tokens.input, tokens.output, tokens.cached, tokens.write))
+    }
+
+    fn finalize_log(&mut self, cost_usd: Option<f64>, stream_error: Option<String>, dropped: bool) {
+        if self.meter.log_finalized {
+            return;
+        }
+        self.meter.log_finalized = true;
+        let Some(log_id) = self.log_id else {
+            return;
+        };
+        let elapsed_ms = self.meter.start.elapsed().as_micros() as f64 / 1000.0;
+        let update = self
+            .meter
+            .build_finalize(elapsed_ms, cost_usd, stream_error, dropped);
+        update_log(&self.s, log_id, update);
+    }
+}
+
+impl Drop for ObserverState {
+    fn drop(&mut self) {
+        if !self.meter.log_finalized && self.log_id.is_some() {
+            let cost_usd = self.resolve_cost_sync();
+            self.finalize_log(cost_usd, None, true);
+        }
+    }
 }
 
 // Observe the upstream protocol before either compatibility adapter rewrites usage.
-pub fn observe(
-    s: App,
-    endpoint_id: Option<String>,
-    client_key_id: Option<String>,
-    provider: String,
-    model: String,
-    response: reqwest::Response,
-) -> reqwest::Response {
+pub fn observe(cfg: ObserveConfig, response: reqwest::Response) -> reqwest::Response {
     let sse = response
         .headers()
         .get(header::CONTENT_TYPE)
-        .is_some_and(|v| v.as_bytes().starts_with(b"text/event-stream"));
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
+    let is_stream = cfg.is_stream || sse;
     let response: axum::http::Response<reqwest::Body> = response.into();
     let (parts, body) = response.into_parts();
     let stream = reqwest::Response::from(axum::http::Response::new(body)).bytes_stream();
     let meter = Meter {
-        model,
+        model: cfg.model,
+        start: cfg.start,
+        is_success: cfg.is_success,
+        is_count_tokens: cfg.is_count_tokens,
+        is_stream,
         ..Default::default()
     };
-    let tracked = futures_util::stream::unfold(
-        (stream, meter, s, endpoint_id, client_key_id, provider),
-        move |(mut stream, mut meter, s, endpoint_id, client_key_id, provider)| async move {
+    let state = ObserverState {
+        meter,
+        s: cfg.s,
+        endpoint_id: cfg.endpoint_id,
+        api_key_id: cfg.api_key_id,
+        client_key_id: cfg.client_key_id,
+        provider: cfg.provider,
+        record_billing: cfg.record_billing,
+        log_id: cfg.log_id,
+    };
+    let tracked =
+        futures_util::stream::unfold((stream, state), move |(mut stream, mut state)| async move {
             let chunk = stream.next().await;
-            if let Some(Ok(bytes)) = &chunk {
-                meter.feed(bytes, sse);
-            } else if chunk.is_none() && !meter.skipping && !meter.buffer.is_empty() {
-                meter.parse();
+            let mut stream_error = None;
+            match &chunk {
+                Some(Ok(bytes)) => state.meter.feed(bytes, sse),
+                Some(Err(err)) => {
+                    stream_error = Some(err.to_string());
+                    state.meter.finish_eof();
+                }
+                None => state.meter.finish_eof(),
             }
             // Protocol adapters can stop reading at the final event before HTTP EOF.
-            let should_record = (chunk.is_none() || meter.terminal)
-                && !meter.recorded
-                && (client_key_id.is_some() || (meter.found && !meter.model.is_empty()));
-            if should_record {
-                meter.recorded = true;
-                let auto_price = {
-                    let _guard = s.edit.lock().await;
-                    let mut cfg = Config::clone(&s.config.lock().unwrap());
-                    let mut missing_model = None;
-                    let mut changed = false;
-                    let now_ms = now();
-                    let tokens = std::mem::take(&mut meter.tokens);
-                    let mut resolved_price: Option<Price> = None;
-                    if let Some(ref id) = endpoint_id {
-                        if let Some(c) = cfg.connections.iter_mut().find(|c| c.id == *id) {
-                            if !meter.model.is_empty() {
-                                if let Some(p) = c.billing.prices.get(&meter.model) {
-                                    resolved_price = Some(p.clone());
-                                } else {
-                                    let target = norm_key(&meter.model);
-                                    if let Some((_, p)) = c
-                                        .billing
-                                        .prices
-                                        .iter()
-                                        .find(|(k, _)| norm_key(k) == target)
-                                    {
+            let done = chunk.is_none() || state.meter.terminal || stream_error.is_some();
+            if done {
+                let should_bill = state.record_billing
+                    && !state.meter.billing_recorded
+                    && (state.client_key_id.is_some()
+                        || (state.meter.found && !state.meter.model.is_empty()));
+                let mut resolved_cost = None;
+                if should_bill {
+                    state.meter.billing_recorded = true;
+                    let (auto_price, cost) = {
+                        let _guard = state.s.edit.lock().await;
+                        let mut cfg = Config::clone(&state.s.config.lock().unwrap());
+                        let mut missing_model = None;
+                        let mut changed = false;
+                        let now_ms = now();
+                        let tokens = state.meter.tokens.clone();
+                        let mut resolved_price: Option<Price> = None;
+                        if let Some(ref id) = state.endpoint_id {
+                            if let Some(c) = cfg.connections.iter_mut().find(|c| c.id == *id) {
+                                if !state.meter.model.is_empty() {
+                                    if let Some(p) = c.billing.prices.get(&state.meter.model) {
                                         resolved_price = Some(p.clone());
-                                    } else if let Ok(cat) = catalog().try_read() {
-                                        if let Some(resolved) =
-                                            cat.resolve(&meter.model, &c.provider)
+                                    } else {
+                                        let target = norm_key(&state.meter.model);
+                                        if let Some((_, p)) = c
+                                            .billing
+                                            .prices
+                                            .iter()
+                                            .find(|(k, _)| norm_key(k) == target)
                                         {
-                                            resolved_price = Some(resolved.clone());
-                                            if meter.found {
-                                                c.billing
-                                                    .prices
-                                                    .insert(meter.model.clone(), resolved);
+                                            resolved_price = Some(p.clone());
+                                        } else if let Ok(cat) = catalog().try_read() {
+                                            if let Some(resolved) =
+                                                cat.resolve(&state.meter.model, &c.provider)
+                                            {
+                                                resolved_price = Some(resolved.clone());
+                                                if state.meter.found {
+                                                    c.billing.prices.insert(
+                                                        state.meter.model.clone(),
+                                                        resolved,
+                                                    );
+                                                }
+                                            } else if state.meter.found && cat.entries.is_empty() {
+                                                missing_model = Some(state.meter.model.clone());
                                             }
-                                        } else if meter.found && cat.entries.is_empty() {
-                                            missing_model = Some(meter.model.clone());
                                         }
                                     }
                                 }
-                            }
-                            if meter.found && !meter.model.is_empty() {
-                                c.billing.record(
-                                    meter.model.clone(),
-                                    tokens.clone(),
-                                    now_ms / 86400000,
-                                );
-                                changed = true;
+                                if state.meter.found && !state.meter.model.is_empty() {
+                                    let day = now_ms / 86400000;
+                                    c.billing.record(
+                                        state.meter.model.clone(),
+                                        tokens.clone(),
+                                        day,
+                                    );
+                                    if let Some(ref akid) = state.api_key_id {
+                                        if let Some(entry) =
+                                            c.keys.iter_mut().find(|k| k.id == *akid)
+                                        {
+                                            record_into(
+                                                &mut entry.totals,
+                                                &mut entry.period,
+                                                &mut entry.days,
+                                                entry.balance.is_some(),
+                                                state.meter.model.clone(),
+                                                tokens.clone(),
+                                                day,
+                                            );
+                                        }
+                                    }
+                                    changed = true;
+                                }
                             }
                         }
-                    }
-                    if resolved_price.is_none() && !meter.model.is_empty() {
-                        if let Ok(cat) = catalog().try_read() {
-                            resolved_price = cat.resolve(&meter.model, &provider);
+                        if resolved_price.is_none() && !state.meter.model.is_empty() {
+                            if let Ok(cat) = catalog().try_read() {
+                                resolved_price = cat.resolve(&state.meter.model, &state.provider);
+                            }
                         }
-                    }
-                    if let Some(ref kid) = client_key_id {
-                        let cost_usd = if meter.found {
-                            resolved_price
-                                .as_ref()
-                                .map_or(0.0, |p| p.cost(tokens.input, tokens.output, tokens.cached, tokens.write))
+                        let computed_cost = if state.meter.found {
+                            resolved_price.as_ref().map(|p| {
+                                p.cost(tokens.input, tokens.output, tokens.cached, tokens.write)
+                            })
                         } else {
-                            0.0
+                            None
                         };
-                        if let Some(has_tpm) = api_keys::apply_usage(
-                            &mut cfg.client_keys,
-                            kid,
-                            tokens.input,
-                            tokens.output,
-                            tokens.cached,
-                            tokens.write,
-                            cost_usd,
-                            now_ms,
-                        ) {
-                            changed = true;
-                            if has_tpm {
-                                let total_tokens = tokens
-                                    .input
-                                    .saturating_add(tokens.output)
-                                    .saturating_add(tokens.cached)
-                                    .saturating_add(tokens.write);
-                                s.key_rate_limits
-                                    .lock()
-                                    .unwrap()
-                                    .record_tokens(kid, total_tokens, now_ms);
+                        if let Some(ref kid) = state.client_key_id {
+                            let cost_usd = computed_cost.unwrap_or(0.0);
+                            if let Some(has_tpm) = api_keys::apply_usage(
+                                &mut cfg.client_keys,
+                                kid,
+                                tokens.input,
+                                tokens.output,
+                                tokens.cached,
+                                tokens.write,
+                                cost_usd,
+                                now_ms,
+                            ) {
+                                changed = true;
+                                if has_tpm {
+                                    let total_tokens = tokens
+                                        .input
+                                        .saturating_add(tokens.output)
+                                        .saturating_add(tokens.cached)
+                                        .saturating_add(tokens.write);
+                                    state.s.key_rate_limits.lock().unwrap().record_tokens(
+                                        kid,
+                                        total_tokens,
+                                        now_ms,
+                                    );
+                                }
                             }
                         }
+                        if changed && save(&state.s, Arc::new(cfg)).await.is_err() {
+                            eprintln!("Could not save API usage");
+                        }
+                        (missing_model, computed_cost)
+                    };
+                    resolved_cost = cost;
+                    if auto_price.is_some() {
+                        let app = state.s.clone();
+                        tokio::spawn(async move {
+                            let _ = fetch_and_apply(&app, false, None).await;
+                        });
                     }
-                    if changed && save(&s, Arc::new(cfg)).await.is_err() {
-                        eprintln!("Could not save API usage");
-                    }
-                    missing_model
-                };
-                if auto_price.is_some() {
-                    let app = s.clone();
-                    tokio::spawn(async move {
-                        let _ = fetch_and_apply(&app, false, None).await;
-                    });
+                } else if !state.meter.log_finalized {
+                    resolved_cost = state.resolve_cost_sync();
                 }
+                state.finalize_log(resolved_cost, stream_error, false);
             }
-            chunk.map(|item| (item, (stream, meter, s, endpoint_id, client_key_id, provider)))
-        },
-    );
+            chunk.map(|item| (item, (stream, state)))
+        });
     axum::http::Response::from_parts(parts, reqwest::Body::wrap_stream(tracked)).into()
 }
 
@@ -888,5 +1338,174 @@ mod tests {
             Some("anthropic/claude-3.5-sonnet")
         );
         assert!(billing.prices["claude-3-5-sonnet-20241022"].auto);
+    }
+
+    #[test]
+    fn meter_parses_anthropic_sse() {
+        let mut m = Meter {
+            is_stream: true,
+            ..Default::default()
+        };
+        m.feed(
+            b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-sonnet-4-5\",\"usage\":{\"input_tokens\":120,\"cache_read_input_tokens\":30,\"cache_creation_input_tokens\":10}}}\n\n",
+            true,
+        );
+        assert!(m.first_token_ms.is_none());
+        m.feed(
+            b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"hmm\"}}\n\n",
+            true,
+        );
+        assert!(m.first_token_ms.is_some());
+        assert_eq!(m.chunks, 1);
+        m.feed(
+            b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"\"}}\n\n",
+            true,
+        );
+        assert_eq!(m.chunks, 1);
+        m.feed(
+            b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n",
+            true,
+        );
+        assert_eq!(m.chunks, 2);
+        m.feed(
+            b"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":42}}\n\n",
+            true,
+        );
+        m.feed(
+            b"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+            true,
+        );
+        assert!(m.terminal);
+        assert!(m.found);
+        assert_eq!(m.model, "claude-sonnet-4-5");
+        assert_eq!(m.tokens.input, 120);
+        assert_eq!(m.tokens.cached, 30);
+        assert_eq!(m.tokens.write, 10);
+        assert_eq!(m.tokens.output, 42);
+        assert_eq!(m.finish_reason.as_deref(), Some("end_turn"));
+        assert!(m.response_bytes > 0);
+    }
+
+    #[test]
+    fn meter_parses_openai_chat_sse_and_reasoning() {
+        let mut m = Meter {
+            is_stream: true,
+            ..Default::default()
+        };
+        m.feed(
+            b"data: {\"model\":\"gpt-4o\",\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+            true,
+        );
+        assert!(m.first_token_ms.is_none());
+        m.feed(
+            b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"think\"}}]}\n\n",
+            true,
+        );
+        assert!(m.first_token_ms.is_some());
+        assert_eq!(m.chunks, 1);
+        m.feed(
+            b"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\"}]}}]}\n\n",
+            true,
+        );
+        assert_eq!(m.chunks, 2);
+        m.feed(
+            b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":30,\"prompt_tokens_details\":{\"cached_tokens\":20},\"completion_tokens_details\":{\"reasoning_tokens\":12}}}\n\n",
+            true,
+        );
+        m.feed(b"data: [DONE]\n\n", true);
+        assert!(m.terminal);
+        assert_eq!(m.model, "gpt-4o");
+        assert_eq!(m.tokens.input, 80);
+        assert_eq!(m.tokens.cached, 20);
+        assert_eq!(m.tokens.output, 30);
+        assert_eq!(m.reasoning_tokens, 12);
+        assert_eq!(m.finish_reason.as_deref(), Some("tool_calls"));
+    }
+
+    #[test]
+    fn meter_parses_openai_responses_sse_and_failed() {
+        let mut m = Meter {
+            is_stream: true,
+            ..Default::default()
+        };
+        m.feed(
+            b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n",
+            true,
+        );
+        assert!(m.first_token_ms.is_some());
+        assert_eq!(m.chunks, 1);
+        m.feed(
+            b"data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-5\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\"}],\"usage\":{\"input_tokens\":50,\"output_tokens\":25,\"input_tokens_details\":{\"cached_tokens\":10},\"output_tokens_details\":{\"reasoning_tokens\":5}}}}\n\n",
+            true,
+        );
+        assert!(m.terminal);
+        assert_eq!(m.model, "gpt-5");
+        assert_eq!(m.tokens.input, 40);
+        assert_eq!(m.tokens.cached, 10);
+        assert_eq!(m.tokens.output, 25);
+        assert_eq!(m.reasoning_tokens, 5);
+        assert_eq!(m.finish_reason.as_deref(), Some("tool_calls"));
+
+        let mut fail_m = Meter {
+            is_stream: true,
+            ..Default::default()
+        };
+        fail_m.feed(
+            b"data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"overloaded\"}}}\n\n",
+            true,
+        );
+        assert!(fail_m.terminal);
+        assert_eq!(fail_m.finish_reason.as_deref(), Some("failed"));
+        assert_eq!(fail_m.error.as_deref(), Some("overloaded"));
+
+        let mut err_m = Meter {
+            is_stream: true,
+            ..Default::default()
+        };
+        err_m.feed(
+            b"data: {\"type\":\"error\",\"error\":{\"message\":\"boom\"}}\n\n",
+            true,
+        );
+        assert!(err_m.terminal);
+        assert_eq!(err_m.finish_reason.as_deref(), Some("error"));
+        assert_eq!(err_m.error.as_deref(), Some("boom"));
+    }
+
+    #[test]
+    fn meter_parses_non_stream_json_and_count_tokens() {
+        let mut m = Meter::default();
+        let body = br#"{"model":"claude-3-5-sonnet","stop_reason":"max_tokens","usage":{"input_tokens":80,"output_tokens":128,"cache_read_input_tokens":40}}"#;
+        m.feed(body, false);
+        m.finish_eof();
+        assert!(m.found);
+        assert_eq!(m.model, "claude-3-5-sonnet");
+        assert_eq!(m.tokens.input, 80);
+        assert_eq!(m.tokens.cached, 40);
+        assert_eq!(m.tokens.output, 128);
+        assert_eq!(m.finish_reason.as_deref(), Some("max_tokens"));
+        assert_eq!(m.response_bytes, body.len() as u64);
+
+        let mut ct = Meter {
+            is_count_tokens: true,
+            ..Default::default()
+        };
+        ct.feed(br#"{"input_tokens":42}"#, false);
+        ct.finish_eof();
+        assert!(ct.found);
+        assert_eq!(ct.tokens.input, 42);
+        let fin = ct.build_finalize(12.0, None, None, false);
+        assert_eq!(fin.input_tokens, Some(42));
+        assert_eq!(fin.output_tokens, None);
+        assert_eq!(fin.cost_usd, None);
+
+        let mut err_body = Meter {
+            is_success: false,
+            ..Default::default()
+        };
+        err_body.feed(br#"{"error":{"message":"invalid api key"}}"#, false);
+        err_body.finish_eof();
+        let fin = err_body.build_finalize(15.0, None, None, false);
+        assert_eq!(fin.error.as_deref(), Some("invalid api key"));
+        assert!(fin.input_tokens.is_none());
     }
 }

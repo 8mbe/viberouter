@@ -21,7 +21,7 @@ fn extract_credential(headers: &HeaderMap) -> Option<&str> {
         .or_else(|| non_empty_header(headers, "x-viberouter-token"))
 }
 
-fn authorize(
+pub fn authorize(
     configured_token: &str,
     headers: &HeaderMap,
     require_nonempty_when_unset: bool,
@@ -324,6 +324,52 @@ pub fn build_http_quota(
             }
         }
         if !CLIS.contains(&provider) {
+            if !connection.keys.is_empty() {
+                let mut emitted = false;
+                for (idx, entry) in connection.keys.iter().enumerate() {
+                    if let Some(start) = entry.balance {
+                        emitted = true;
+                        let spent =
+                            billing::spend_of(&entry.period, &connection.billing.prices);
+                        let key_label = if entry.label.trim().is_empty() {
+                            format!("Key {}", idx + 1)
+                        } else {
+                            entry.label.trim().to_owned()
+                        };
+                        accounts_out.push(HttpQuotaAccount {
+                            id: format!("{id}:{}", entry.id),
+                            label: format!(
+                                "{} · {} · ${:.2} left",
+                                connection.label,
+                                key_label,
+                                start - spent
+                            ),
+                            windows: vec![HttpQuotaWindow {
+                                id: "balance".into(),
+                                kind: "other",
+                                label: if billing::missing_prices_of(
+                                    &entry.period,
+                                    &connection.billing.prices,
+                                ) {
+                                    "API balance · Missing prices"
+                                } else {
+                                    "API balance"
+                                }
+                                .into(),
+                                used_percent: if start > 0. {
+                                    (100. * spent / start).min(100.)
+                                } else {
+                                    100.
+                                },
+                                resets_at: None,
+                            }],
+                        });
+                    }
+                }
+                if emitted {
+                    continue;
+                }
+            }
             if let Some(start) = connection.billing.balance {
                 let spent = connection.billing.spent();
                 accounts_out.push(HttpQuotaAccount {
@@ -615,6 +661,7 @@ mod tests {
             priorities: Default::default(),
             auto_start_limits: Default::default(),
             auto_rank: true,
+            scheduler: Default::default(),
             rules: vec![],
             log_settings: Default::default(),
             model_test_settings: Default::default(),
@@ -637,6 +684,7 @@ mod tests {
             active: false,
             favorite: false,
             billing: Default::default(),
+            keys: vec![],
             acp_args: vec![],
             acp_env: Default::default(),
             readings,

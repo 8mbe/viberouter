@@ -591,6 +591,7 @@ mod tests {
             active: false,
             favorite: false,
             billing: Default::default(),
+            keys: vec![],
             readings: vec![],
         };
         let cfg = Config {
@@ -600,6 +601,7 @@ mod tests {
             priorities: Default::default(),
             auto_start_limits: Default::default(),
             auto_rank: false,
+            scheduler: Default::default(),
             rules: vec![
                 catalog("codex", "ep-1".into(), vec!["gpt-6.3-astra".into()]),
                 catalog(

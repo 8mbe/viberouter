@@ -99,7 +99,7 @@ const env = {
 }
 const dashHeaders = { "x-viberouter": "dashboard", "content-type": "application/json" }
 
-const child = Bun.spawn(["target/release/viberouter"], { env, stdout: "pipe", stderr: "inherit" })
+const child = Bun.spawn([process.env.VR_BIN ?? "target/release/viberouter"], { env, stdout: "pipe", stderr: "inherit" })
 try {
   const reader = child.stdout.getReader()
   const { done } = await reader.read()

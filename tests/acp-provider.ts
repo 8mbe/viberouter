@@ -84,7 +84,7 @@ function getFreePort(): Promise<number> {
 }
 
 async function startServer(env: Record<string, string>) {
-  const bin = process.cwd() + "/target/release/viberouter"
+  const bin = process.env.VR_BIN ?? "target/release/viberouter"
   const child = Bun.spawn([bin], { env, stdout: "pipe", stderr: "inherit" })
   const { done } = await child.stdout.getReader().read()
   check(!done, "Server failed to start")

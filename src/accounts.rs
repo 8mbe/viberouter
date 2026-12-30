@@ -254,7 +254,8 @@ pub async fn record_claude(s: &App, id: &str, reading: Reading) -> Result<(), Fa
     Ok(())
 }
 
-pub const AGY_HISTORY_WINDOW_MS: u64 = 24 * 60 * 60 * 1000;
+pub const AGY_HISTORY_WINDOW_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+const AGY_HEARTBEAT_MS: u64 = 5 * 60 * 1000;
 
 #[derive(Deserialize, Serialize, Clone, PartialEq)]
 pub struct Group {
@@ -407,7 +408,14 @@ pub async fn antigravity(s: App) {
                             {
                                 bucket.history.clone_from(&prior.history);
                             }
-                            bucket.history.push_back((time, value));
+                            let should_append =
+                                bucket.history.back().is_none_or(|(last_t, last_v)| {
+                                    *last_v != value
+                                        || time.saturating_sub(*last_t) >= AGY_HEARTBEAT_MS
+                                });
+                            if should_append {
+                                bucket.history.push_back((time, value));
+                            }
                             while bucket
                                 .history
                                 .front()
@@ -480,29 +488,31 @@ fn owns_session(dir: &std::path::Path, suffix: &str, depth: usize) -> bool {
 }
 pub fn resume_profile(cfg: &Config, provider: &str, args: &[String]) -> Option<String> {
     let accounts = || cfg.connections.iter().filter(|c| c.provider == provider);
-    if let Some(session) = args
-        .iter()
-        .find(|arg| arg.len() == 36 && arg.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
-    {
-        let (var, default, subdir, depth) = if provider == "codex" {
-            ("CODEX_HOME", ".codex", "sessions", 3)
-        } else {
-            ("CLAUDE_CONFIG_DIR", ".claude", "projects", 1)
-        };
-        let suffix = format!("{session}.jsonl");
-        for account in accounts() {
-            let root = if account.id == provider {
-                env::var_os(var)
-                    .map(PathBuf::from)
-                    .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(default)))?
+    if provider != "agy" {
+        if let Some(session) = args
+            .iter()
+            .find(|arg| arg.len() == 36 && arg.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+        {
+            let (var, default, subdir, depth) = if provider == "codex" {
+                ("CODEX_HOME", ".codex", "sessions", 3)
             } else {
-                home().join("profiles").join(&account.id)
+                ("CLAUDE_CONFIG_DIR", ".claude", "projects", 1)
             };
-            if owns_session(&root.join(subdir), &suffix, depth) {
-                return Some(account.label.clone());
+            let suffix = format!("{session}.jsonl");
+            for account in accounts() {
+                let root = if account.id == provider {
+                    env::var_os(var)
+                        .map(PathBuf::from)
+                        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(default)))?
+                } else {
+                    home().join("profiles").join(&account.id)
+                };
+                if owns_session(&root.join(subdir), &suffix, depth) {
+                    return Some(account.label.clone());
+                }
             }
+            return None;
         }
-        return None;
     }
     let id = fs::read_to_string(last_launch(provider)?).ok()?;
     accounts().find(|c| c.id == id).map(|c| c.label.clone())

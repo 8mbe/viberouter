@@ -62,7 +62,7 @@ const headers = {
   "x-viberouter": "dashboard",
   "content-type": "application/json",
 }
-const bin = `${process.cwd()}/target/release/viberouter`
+const bin = process.env.VR_BIN ?? `${process.cwd()}/target/release/viberouter`
 const env: Record<string, string> = {
   HOME: root,
   VIBEROUTER_HOME: root,

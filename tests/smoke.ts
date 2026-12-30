@@ -58,7 +58,7 @@ const dir=await Bun.$`mktemp -d`.text()
 const env={...process.env,CODEX_HOME:dir.trim(),VIBEROUTER_HOME:dir.trim(),VIBEROUTER_TOKEN:"test-only",VIBEROUTER_PORT:"18731"}
 const host="http://127.0.0.1:18731"
 async function start(){
- const child=Bun.spawn(["target/release/viberouter"],{env,stdout:"pipe",stderr:"inherit"})
+ const child=Bun.spawn([process.env.VR_BIN ?? "target/release/viberouter"],{env,stdout:"pipe",stderr:"inherit"})
  const {done}=await child.stdout.getReader().read()
  check(!done,"Server startup")
  return child
