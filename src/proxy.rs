@@ -23,12 +23,12 @@ const SAMPLE_SESSION: &str = "viberouter-session-placeholder";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SavedProxy {
-    id: String,
-    label: String,
-    address: String,
+    pub id: String,
+    pub label: String,
+    pub address: String,
 }
 
-fn validate_url(raw: &str) -> Result<String, Failure> {
+pub fn validate_url(raw: &str) -> Result<String, Failure> {
     if raw.len() > 2048 {
         return Err(fail(
             Code::BAD_REQUEST,
@@ -190,7 +190,7 @@ fn resolve<'a>(cfg: &'a Config, id: &str) -> Result<Option<&'a str>, Failure> {
         })
 }
 
-fn new_session_id() -> String {
+pub fn new_session_id() -> String {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).expect("Random source unavailable");
     bytes.iter().map(|b| format!("{b:02x}")).collect()

@@ -10,6 +10,7 @@ mod client_setup;
 mod codex;
 mod credentials;
 mod history;
+mod import_9router;
 mod logs;
 mod model_test;
 mod models;
@@ -2593,6 +2594,7 @@ async fn serve() {
         )
         .route("/api/state", get(status))
         .route("/api/edit", post(edit))
+        .route("/api/import/9router", post(import_9router::import_9router))
         .route("/api/models/{id}", get(models::list))
         .route("/api/models/{id}/test", post(models::probe))
         .route("/api/prices/resolve", get(billing::resolve_handler))

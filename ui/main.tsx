@@ -48,6 +48,7 @@ import { ErrorBoundary, ProviderIcon } from "@/components/brand-icons"
 import { Login } from "@/components/auth/login"
 import { ClientSetup } from "@/components/client-setup"
 import { DialogModal } from "@/components/dialog-modal"
+import { ImportSettings } from "@/components/settings/import-settings"
 import { LimitsSettings } from "@/components/settings/limits-settings"
 import { LogSettingsPanel } from "@/components/settings/log-settings"
 import { ModelTestSettingsPanel } from "@/components/settings/model-test-settings"
@@ -1261,6 +1262,10 @@ function App() {
                       await refresh()
                     }}
                   />
+                </TabsContent>
+
+                <TabsContent value="Import">
+                  <ImportSettings onImported={() => refresh()} />
                 </TabsContent>
               </Tabs>
             ) : page === "Quotas" || detail ? (

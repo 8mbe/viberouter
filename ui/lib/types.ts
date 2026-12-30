@@ -239,7 +239,7 @@ export const mainPageKeys = ["Quotas", "Providers", "APIs", "Logs", "Settings"] 
 export type MainPage = (typeof mainPageKeys)[number]
 export type Page = MainPage | Provider
 
-export const categories = ["Routing", "Limits", "Logs", "Testing", "T3 Code", "Login", "Proxy"] as const
+export const categories = ["Routing", "Limits", "Logs", "Testing", "T3 Code", "Login", "Proxy", "Import"] as const
 export type Category = (typeof categories)[number]
 export type Route = { page: Page; category?: Category }
 
