@@ -431,6 +431,35 @@ export type ModelTestSettings = {
   concurrency: number
 }
 
+export type StreamFooterSettings = {
+  enabled: boolean
+  template: string
+}
+
+export const STREAM_FOOTER_MAX_LENGTH = 1000
+
+export const DEFAULT_STREAM_FOOTER: StreamFooterSettings = {
+  enabled: false,
+  template: "\n\n---\n*{provider} · {model} · TTFT {ttft} · {tps} · {quota}*",
+}
+
+export function mergeStreamFooter(raw?: Partial<StreamFooterSettings>): StreamFooterSettings {
+  return {
+    enabled: raw?.enabled === true,
+    template:
+      typeof raw?.template === "string"
+        ? raw.template.slice(0, STREAM_FOOTER_MAX_LENGTH)
+        : DEFAULT_STREAM_FOOTER.template,
+  }
+}
+
+export function isDefaultStreamFooter(s: StreamFooterSettings): boolean {
+  return (
+    s.enabled === DEFAULT_STREAM_FOOTER.enabled &&
+    s.template === DEFAULT_STREAM_FOOTER.template
+  )
+}
+
 export type ApiKeyEnforcement = "auto" | "required" | "optional"
 export type ApiKeySpendWindow = "total" | "daily" | "monthly"
 export type ApiKeyStatus = "active" | "disabled" | "expired" | "limit_reached"
@@ -572,6 +601,7 @@ export type Snapshot = {
   apiMetrics?: Record<string, ApiMetric>
   logSettings?: LogSettings
   modelTestSettings?: ModelTestSettings
+  streamFooter?: StreamFooterSettings
   apiKeys?: ApiKey[]
   apiKeySettings?: ApiKeySettings
   schedulerSettings?: SchedulerSettings

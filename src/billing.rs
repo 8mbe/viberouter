@@ -614,6 +614,13 @@ pub struct ObserveConfig {
     pub is_success: bool,
     pub is_count_tokens: bool,
     pub is_stream: bool,
+    pub footer_enabled: bool,
+    pub footer_template: Option<String>,
+    pub footer_provider: String,
+    pub footer_account: String,
+    pub footer_account_id: Option<String>,
+    pub footer_strategy: Option<String>,
+    pub ttfb_ms: Option<f64>,
 }
 
 struct Meter {
@@ -981,9 +988,60 @@ struct ObserverState {
     provider: String,
     record_billing: bool,
     log_id: Option<u64>,
+    footer: Option<stream_footer::SseFooterTransformer>,
+    footer_template: Option<String>,
+    footer_provider: String,
+    footer_account: String,
+    footer_account_id: Option<String>,
+    footer_strategy: Option<String>,
+    ttfb_ms: Option<f64>,
 }
 
 impl ObserverState {
+    fn build_footer_text(&self) -> String {
+        let Some(template) = self.footer_template.as_deref() else {
+            return String::new();
+        };
+        let elapsed_ms = self.meter.start.elapsed().as_micros() as f64 / 1000.0;
+        let ttft_ms = self.meter.first_token_ms;
+        let input_tokens = self.meter.found.then_some(self.meter.tokens.input);
+        let output_tokens = (self.meter.found && !self.meter.is_count_tokens)
+            .then_some(self.meter.tokens.output);
+        let cached_tokens = (self.meter.found && self.meter.tokens.cached > 0)
+            .then_some(self.meter.tokens.cached);
+        let tps = output_tokens.filter(|&o| o > 0).and_then(|out| {
+            let gen_ms = match ttft_ms {
+                Some(t) if elapsed_ms > t + 1.0 => elapsed_ms - t,
+                _ => elapsed_ms,
+            };
+            (gen_ms > 0.0).then_some(out as f64 / (gen_ms / 1000.0))
+        });
+        let cost_usd = self.resolve_cost_sync();
+        let (quota_5h, quota_week, quota_summary) = stream_footer::lookup_quota(
+            &self.s,
+            self.footer_account_id.as_deref(),
+            &self.provider,
+        );
+        let ctx = stream_footer::FooterContext {
+            provider: self.footer_provider.clone(),
+            account: self.footer_account.clone(),
+            model: self.meter.model.clone(),
+            strategy: self.footer_strategy.clone(),
+            ttfb_ms: self.ttfb_ms,
+            ttft_ms,
+            elapsed_ms,
+            tps,
+            input_tokens,
+            output_tokens,
+            cached_tokens,
+            cost_usd,
+            quota_5h,
+            quota_week,
+            quota_summary,
+        };
+        stream_footer::render(template, &ctx)
+    }
+
     fn resolve_cost_sync(&self) -> Option<f64> {
         if !self.meter.found || self.meter.is_count_tokens || self.meter.model.is_empty() {
             return None;
@@ -1044,9 +1102,22 @@ pub fn observe(cfg: ObserveConfig, response: reqwest::Response) -> reqwest::Resp
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
+    let is_identity_encoding = response
+        .headers()
+        .get(header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .is_none_or(|v| {
+            let trimmed = v.trim();
+            trimmed.is_empty() || trimmed.eq_ignore_ascii_case("identity")
+        });
+    let active_footer =
+        sse && cfg.is_success && cfg.footer_enabled && is_identity_encoding;
     let is_stream = cfg.is_stream || sse;
     let response: axum::http::Response<reqwest::Body> = response.into();
-    let (parts, body) = response.into_parts();
+    let (mut parts, body) = response.into_parts();
+    if active_footer {
+        parts.headers.remove(header::CONTENT_LENGTH);
+    }
     let stream = reqwest::Response::from(axum::http::Response::new(body)).bytes_stream();
     let meter = Meter {
         model: cfg.model,
@@ -1065,152 +1136,203 @@ pub fn observe(cfg: ObserveConfig, response: reqwest::Response) -> reqwest::Resp
         provider: cfg.provider,
         record_billing: cfg.record_billing,
         log_id: cfg.log_id,
+        footer: active_footer.then(stream_footer::SseFooterTransformer::new),
+        footer_template: active_footer.then_some(cfg.footer_template).flatten(),
+        footer_provider: cfg.footer_provider,
+        footer_account: cfg.footer_account,
+        footer_account_id: cfg.footer_account_id,
+        footer_strategy: cfg.footer_strategy,
+        ttfb_ms: cfg.ttfb_ms,
     };
-    let tracked =
-        futures_util::stream::unfold((stream, state), move |(mut stream, mut state)| async move {
-            let chunk = stream.next().await;
-            let mut stream_error = None;
-            match &chunk {
-                Some(Ok(bytes)) => state.meter.feed(bytes, sse),
-                Some(Err(err)) => {
-                    stream_error = Some(err.to_string());
-                    state.meter.finish_eof();
+    let tracked = futures_util::stream::unfold(
+        (stream, state, false),
+        move |(mut stream, mut state, mut finished)| async move {
+            loop {
+                if finished {
+                    return None;
                 }
-                None => state.meter.finish_eof(),
-            }
-            // Protocol adapters can stop reading at the final event before HTTP EOF.
-            let done = chunk.is_none() || state.meter.terminal || stream_error.is_some();
-            if done {
-                let should_bill = state.record_billing
-                    && !state.meter.billing_recorded
-                    && (state.client_key_id.is_some()
-                        || (state.meter.found && !state.meter.model.is_empty()));
-                let mut resolved_cost = None;
-                if should_bill {
-                    state.meter.billing_recorded = true;
-                    let (auto_price, cost) = {
-                        let _guard = state.s.edit.lock().await;
-                        let mut cfg = Config::clone(&state.s.config.lock().unwrap());
-                        let mut missing_model = None;
-                        let mut changed = false;
-                        let now_ms = now();
-                        let tokens = state.meter.tokens.clone();
-                        let mut resolved_price: Option<Price> = None;
-                        if let Some(ref id) = state.endpoint_id {
-                            if let Some(c) = cfg.connections.iter_mut().find(|c| c.id == *id) {
-                                if !state.meter.model.is_empty() {
-                                    if let Some(p) = c.billing.prices.get(&state.meter.model) {
-                                        resolved_price = Some(p.clone());
-                                    } else {
-                                        let target = norm_key(&state.meter.model);
-                                        if let Some((_, p)) = c
-                                            .billing
-                                            .prices
-                                            .iter()
-                                            .find(|(k, _)| norm_key(k) == target)
-                                        {
+                let chunk = stream.next().await;
+                let mut stream_error = None;
+                let out_item: Option<Result<axum::body::Bytes, reqwest::Error>> = match chunk {
+                    Some(Ok(bytes)) => {
+                        state.meter.feed(&bytes, sse);
+                        if let Some(mut tf) = state.footer.take() {
+                            let mut transformed = tf.push(&bytes, || state.build_footer_text());
+                            if state.meter.terminal {
+                                transformed.extend(tf.finish(|| state.build_footer_text()));
+                            }
+                            state.footer = Some(tf);
+                            if !transformed.is_empty() {
+                                Some(Ok(axum::body::Bytes::from(transformed)))
+                            } else {
+                                None
+                            }
+                        } else {
+                            Some(Ok(bytes))
+                        }
+                    }
+                    Some(Err(err)) => {
+                        stream_error = Some(err.to_string());
+                        state.meter.finish_eof();
+                        finished = true;
+                        Some(Err(err))
+                    }
+                    None => {
+                        state.meter.finish_eof();
+                        finished = true;
+                        if let Some(mut tf) = state.footer.take() {
+                            let tail = tf.finish(|| state.build_footer_text());
+                            if !tail.is_empty() {
+                                Some(Ok(axum::body::Bytes::from(tail)))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    }
+                };
+                // Protocol adapters can stop reading at the final event before HTTP EOF.
+                let done = finished || state.meter.terminal || stream_error.is_some();
+                if done {
+                    finished = true;
+                    let should_bill = state.record_billing
+                        && !state.meter.billing_recorded
+                        && (state.client_key_id.is_some()
+                            || (state.meter.found && !state.meter.model.is_empty()));
+                    let mut resolved_cost = None;
+                    if should_bill {
+                        state.meter.billing_recorded = true;
+                        let (auto_price, cost) = {
+                            let _guard = state.s.edit.lock().await;
+                            let mut cfg = Config::clone(&state.s.config.lock().unwrap());
+                            let mut missing_model = None;
+                            let mut changed = false;
+                            let now_ms = now();
+                            let tokens = state.meter.tokens.clone();
+                            let mut resolved_price: Option<Price> = None;
+                            if let Some(ref id) = state.endpoint_id {
+                                if let Some(c) = cfg.connections.iter_mut().find(|c| c.id == *id) {
+                                    if !state.meter.model.is_empty() {
+                                        if let Some(p) = c.billing.prices.get(&state.meter.model) {
                                             resolved_price = Some(p.clone());
-                                        } else if let Ok(cat) = catalog().try_read() {
-                                            if let Some(resolved) =
-                                                cat.resolve(&state.meter.model, &c.provider)
+                                        } else {
+                                            let target = norm_key(&state.meter.model);
+                                            if let Some((_, p)) = c
+                                                .billing
+                                                .prices
+                                                .iter()
+                                                .find(|(k, _)| norm_key(k) == target)
                                             {
-                                                resolved_price = Some(resolved.clone());
-                                                if state.meter.found {
-                                                    c.billing.prices.insert(
-                                                        state.meter.model.clone(),
-                                                        resolved,
-                                                    );
+                                                resolved_price = Some(p.clone());
+                                            } else if let Ok(cat) = catalog().try_read() {
+                                                if let Some(resolved) =
+                                                    cat.resolve(&state.meter.model, &c.provider)
+                                                {
+                                                    resolved_price = Some(resolved.clone());
+                                                    if state.meter.found {
+                                                        c.billing.prices.insert(
+                                                            state.meter.model.clone(),
+                                                            resolved,
+                                                        );
+                                                    }
+                                                } else if state.meter.found && cat.entries.is_empty() {
+                                                    missing_model = Some(state.meter.model.clone());
                                                 }
-                                            } else if state.meter.found && cat.entries.is_empty() {
-                                                missing_model = Some(state.meter.model.clone());
                                             }
                                         }
                                     }
-                                }
-                                if state.meter.found && !state.meter.model.is_empty() {
-                                    let day = now_ms / 86400000;
-                                    c.billing.record(
-                                        state.meter.model.clone(),
-                                        tokens.clone(),
-                                        day,
-                                    );
-                                    if let Some(ref akid) = state.api_key_id {
-                                        if let Some(entry) =
-                                            c.keys.iter_mut().find(|k| k.id == *akid)
-                                        {
-                                            record_into(
-                                                &mut entry.totals,
-                                                &mut entry.period,
-                                                &mut entry.days,
-                                                entry.balance.is_some(),
-                                                state.meter.model.clone(),
-                                                tokens.clone(),
-                                                day,
-                                            );
+                                    if state.meter.found && !state.meter.model.is_empty() {
+                                        let day = now_ms / 86400000;
+                                        c.billing.record(
+                                            state.meter.model.clone(),
+                                            tokens.clone(),
+                                            day,
+                                        );
+                                        if let Some(ref akid) = state.api_key_id {
+                                            if let Some(entry) =
+                                                c.keys.iter_mut().find(|k| k.id == *akid)
+                                            {
+                                                record_into(
+                                                    &mut entry.totals,
+                                                    &mut entry.period,
+                                                    &mut entry.days,
+                                                    entry.balance.is_some(),
+                                                    state.meter.model.clone(),
+                                                    tokens.clone(),
+                                                    day,
+                                                );
+                                            }
                                         }
+                                        changed = true;
                                     }
+                                }
+                            }
+                            if resolved_price.is_none() && !state.meter.model.is_empty() {
+                                if let Ok(cat) = catalog().try_read() {
+                                    resolved_price = cat.resolve(&state.meter.model, &state.provider);
+                                }
+                            }
+                            let computed_cost = if state.meter.found {
+                                resolved_price.as_ref().map(|p| {
+                                    p.cost(tokens.input, tokens.output, tokens.cached, tokens.write)
+                                })
+                            } else {
+                                None
+                            };
+                            if let Some(ref kid) = state.client_key_id {
+                                let cost_usd = computed_cost.unwrap_or(0.0);
+                                if let Some(has_tpm) = api_keys::apply_usage(
+                                    &mut cfg.client_keys,
+                                    kid,
+                                    tokens.input,
+                                    tokens.output,
+                                    tokens.cached,
+                                    tokens.write,
+                                    cost_usd,
+                                    now_ms,
+                                ) {
                                     changed = true;
+                                    if has_tpm {
+                                        let total_tokens = tokens
+                                            .input
+                                            .saturating_add(tokens.output)
+                                            .saturating_add(tokens.cached)
+                                            .saturating_add(tokens.write);
+                                        state.s.key_rate_limits.lock().unwrap().record_tokens(
+                                            kid,
+                                            total_tokens,
+                                            now_ms,
+                                        );
+                                    }
                                 }
                             }
-                        }
-                        if resolved_price.is_none() && !state.meter.model.is_empty() {
-                            if let Ok(cat) = catalog().try_read() {
-                                resolved_price = cat.resolve(&state.meter.model, &state.provider);
+                            if changed && save(&state.s, Arc::new(cfg)).await.is_err() {
+                                eprintln!("Could not save API usage");
                             }
-                        }
-                        let computed_cost = if state.meter.found {
-                            resolved_price.as_ref().map(|p| {
-                                p.cost(tokens.input, tokens.output, tokens.cached, tokens.write)
-                            })
-                        } else {
-                            None
+                            (missing_model, computed_cost)
                         };
-                        if let Some(ref kid) = state.client_key_id {
-                            let cost_usd = computed_cost.unwrap_or(0.0);
-                            if let Some(has_tpm) = api_keys::apply_usage(
-                                &mut cfg.client_keys,
-                                kid,
-                                tokens.input,
-                                tokens.output,
-                                tokens.cached,
-                                tokens.write,
-                                cost_usd,
-                                now_ms,
-                            ) {
-                                changed = true;
-                                if has_tpm {
-                                    let total_tokens = tokens
-                                        .input
-                                        .saturating_add(tokens.output)
-                                        .saturating_add(tokens.cached)
-                                        .saturating_add(tokens.write);
-                                    state.s.key_rate_limits.lock().unwrap().record_tokens(
-                                        kid,
-                                        total_tokens,
-                                        now_ms,
-                                    );
-                                }
-                            }
+                        resolved_cost = cost;
+                        if auto_price.is_some() {
+                            let app = state.s.clone();
+                            tokio::spawn(async move {
+                                let _ = fetch_and_apply(&app, false, None).await;
+                            });
                         }
-                        if changed && save(&state.s, Arc::new(cfg)).await.is_err() {
-                            eprintln!("Could not save API usage");
-                        }
-                        (missing_model, computed_cost)
-                    };
-                    resolved_cost = cost;
-                    if auto_price.is_some() {
-                        let app = state.s.clone();
-                        tokio::spawn(async move {
-                            let _ = fetch_and_apply(&app, false, None).await;
-                        });
+                    } else if !state.meter.log_finalized {
+                        resolved_cost = state.resolve_cost_sync();
                     }
-                } else if !state.meter.log_finalized {
-                    resolved_cost = state.resolve_cost_sync();
+                    state.finalize_log(resolved_cost, stream_error, false);
                 }
-                state.finalize_log(resolved_cost, stream_error, false);
+                if let Some(item) = out_item {
+                    return Some((item, (stream, state, finished)));
+                }
+                if finished {
+                    return None;
+                }
             }
-            chunk.map(|item| (item, (stream, state)))
-        });
+        },
+    );
     axum::http::Response::from_parts(parts, reqwest::Body::wrap_stream(tracked)).into()
 }
 

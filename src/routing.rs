@@ -612,6 +612,7 @@ mod tests {
             ],
             log_settings: Default::default(),
             model_test_settings: Default::default(),
+            stream_footer: Default::default(),
             connections: vec![mk_conn("ep-1", "First API"), mk_conn("ep-2", "Pirten")],
             disabled_models: Default::default(),
             encrypted_keys: String::new(),

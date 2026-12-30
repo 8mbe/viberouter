@@ -9,6 +9,7 @@ import type {
   Priorities,
   SchedulerSettings,
   Snapshot,
+  StreamFooterSettings,
 } from "@/lib/types"
 import { Login } from "@/components/auth/login"
 import { ImportSettings } from "@/components/settings/import-settings"
@@ -17,6 +18,7 @@ import { LogSettingsPanel } from "@/components/settings/log-settings"
 import { ModelTestSettingsPanel } from "@/components/settings/model-test-settings"
 import { ProxySettings } from "@/components/settings/proxy-settings"
 import { RoutingSettings } from "@/components/settings/routing-settings"
+import { StreamFooterSettingsPanel } from "@/components/settings/stream-footer-settings"
 import { T3UsageSettings } from "@/components/settings/t3-usage-settings"
 import { Card, CardContent } from "@/components/ui/card"
 import { Separator } from "@/components/ui/separator"
@@ -42,6 +44,7 @@ export interface SettingsViewProps {
   autoRankEnabled: boolean
   logSettings: LogSettings
   modelTestSettings: ModelTestSettings
+  streamFooter: StreamFooterSettings
   emailDisplay: EmailDisplay
   updated: number
   onSelectCategory: (tab: Category) => void
@@ -54,6 +57,7 @@ export interface SettingsViewProps {
   onSaveLogSettings: (next: LogSettings) => Promise<void>
   onClearLogs: () => Promise<void>
   onSaveModelTestSettings: (next: ModelTestSettings) => Promise<void>
+  onSaveStreamFooter: (next: StreamFooterSettings) => Promise<void>
   onSaveSchedulerSettings?: (next: SchedulerSettings) => Promise<void>
   onSaveProxy: (body: object) => Promise<void>
   onRefresh: () => Promise<void>
@@ -68,6 +72,7 @@ export function SettingsView({
   autoRankEnabled,
   logSettings,
   modelTestSettings,
+  streamFooter,
   emailDisplay,
   updated,
   onSelectCategory,
@@ -80,6 +85,7 @@ export function SettingsView({
   onSaveLogSettings,
   onClearLogs,
   onSaveModelTestSettings,
+  onSaveStreamFooter,
   onSaveSchedulerSettings,
   onSaveProxy,
   onRefresh,
@@ -131,6 +137,11 @@ export function SettingsView({
           <ModelTestSettingsPanel
             settings={modelTestSettings}
             save={onSaveModelTestSettings}
+          />
+          <Separator />
+          <StreamFooterSettingsPanel
+            settings={streamFooter}
+            save={onSaveStreamFooter}
           />
           <Separator />
           <section className="flex flex-col gap-4">

@@ -633,6 +633,7 @@ mod tests {
             rules: vec![],
             log_settings: Default::default(),
             model_test_settings: Default::default(),
+            stream_footer: Default::default(),
             connections: vec![],
             disabled_models: Default::default(),
             encrypted_keys: String::new(),

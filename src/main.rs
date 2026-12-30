@@ -22,6 +22,7 @@ mod proxy;
 mod ranking;
 mod routing;
 mod scheduler;
+mod stream_footer;
 mod usage_hub;
 mod websocket;
 use axum::{
@@ -329,6 +330,8 @@ struct Config {
     log_settings: logs::Settings,
     #[serde(default)]
     model_test_settings: model_test::Settings,
+    #[serde(default)]
+    pub stream_footer: stream_footer::Settings,
     connections: Vec<Connection>,
     #[serde(default)]
     disabled_models: HashMap<String, std::collections::BTreeSet<String>>,
@@ -361,6 +364,7 @@ fn load() -> Config {
         rules: vec![],
         log_settings: Default::default(),
         model_test_settings: Default::default(),
+        stream_footer: Default::default(),
         disabled_models: Default::default(),
         encrypted_keys: Default::default(),
         api_keys: Default::default(),
@@ -730,6 +734,7 @@ struct Snapshot<'a> {
     rules: &'a [routing::Rule],
     log_settings: &'a logs::Settings,
     model_test_settings: &'a model_test::Settings,
+    stream_footer: &'a stream_footer::Settings,
     disabled_models: &'a HashMap<String, std::collections::BTreeSet<String>>,
     groups: Vec<accounts::Group>,
     account_groups: HashMap<String, Vec<accounts::Group>>,
@@ -877,6 +882,7 @@ async fn status(State(s): State<App>, h: HeaderMap) -> Result<Response, Failure>
         rules: &config.rules,
         log_settings: &config.log_settings,
         model_test_settings: &config.model_test_settings,
+        stream_footer: &config.stream_footer,
         disabled_models: &config.disabled_models,
         groups: account_groups.get("agy").cloned().unwrap_or_default(),
         account_groups,
@@ -964,6 +970,8 @@ struct Edit {
     rules: Option<Vec<routing::Rule>>,
     log_settings: Option<logs::Settings>,
     model_test_settings: Option<model_test::Settings>,
+    #[serde(alias = "streamFooter")]
+    stream_footer: Option<stream_footer::Settings>,
     #[serde(alias = "settings", alias = "schedulerSettings")]
     scheduler_settings: Option<scheduler::strategy::SchedulerSettings>,
     action: String,
@@ -1348,6 +1356,18 @@ async fn edit(
         })?;
         model_test::validate(&mut settings)?;
         cfg.model_test_settings = settings;
+    } else if e.action == "stream-footer" {
+        let mut settings = e.stream_footer.ok_or_else(|| {
+            fail(
+                Code::BAD_REQUEST,
+                "Missing stream footer settings. Refresh the page and try again.",
+            )
+        })?;
+        stream_footer::validate(&mut settings)?;
+        cfg.stream_footer = settings;
+        save(&s, Arc::new(cfg)).await?;
+        s.touch();
+        return Ok(Code::NO_CONTENT);
     } else if e.action == "scheduler-settings" {
         let mut settings = e.scheduler_settings.ok_or_else(|| {
             fail(
@@ -3621,16 +3641,17 @@ async fn forward(
             out = out.header("x-session-id", sig.key.as_str());
         }
     }
+    if !upgrade {
+        // reqwest is built without gzip/br/zstd decompression; request identity
+        // so SSE telemetry, billing, and stream footer injection always see plain text.
+        out = out.header(header::ACCEPT_ENCODING, "identity");
+    }
     if native_codex || native_claude {
         for (name, value) in req.headers() {
             let field = name.as_str();
             let shared = matches!(
                 field,
-                "user-agent"
-                    | "accept-encoding"
-                    | "x-client-request-id"
-                    | "traceparent"
-                    | "tracestate"
+                "user-agent" | "x-client-request-id" | "traceparent" | "tracestate"
             );
             let client_header = if native_codex {
                 field.starts_with("x-codex-")
@@ -3764,14 +3785,14 @@ async fn forward(
                 let mut alternate = client
                     .post(format!("{base}{suffix}"))
                     .bearer_auth(key)
-                    .header(header::CONTENT_TYPE, "application/json");
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::ACCEPT_ENCODING, "identity");
                 for (name, value) in &req_headers_snapshot {
                     let field = name.as_str();
                     if field.starts_with("x-codex-")
                         || matches!(
                             field,
                             "user-agent"
-                                | "accept-encoding"
                                 | "x-client-request-id"
                                 | "traceparent"
                                 | "tracestate"
@@ -3931,31 +3952,65 @@ async fn forward(
             api_keys::record_usage(s, kid, endpoint_id, "", provider, 0, 0, 0, 0).await;
         }
     }
+    let footer_enabled = code.is_success()
+        && is_sse_resp
+        && !upgrade
+        && !count_tokens
+        && cfg.stream_footer.enabled
+        && !stream_footer::is_structured_json_output(
+            routed.map(|(v, _, _)| v).or(payload.as_ref()),
+        );
+    let footer_account_id = route_meta
+        .and_then(|r| r.account_id.clone())
+        .or_else(|| claude_profile_id.map(str::to_owned))
+        .or_else(|| endpoint_id.map(str::to_owned))
+        .or_else(|| {
+            subscription.then(|| {
+                cfg.connections
+                    .iter()
+                    .find(|c| c.active && c.provider == source_provider)
+                    .or_else(|| cfg.connections.iter().find(|c| c.provider == source_provider))
+                    .map(|c| c.id.clone())
+            }).flatten()
+        });
     let upstream = match response {
-        Ok(resp) if !upgrade && (record_billing || log_id.is_some()) => billing::observe(
-            billing::ObserveConfig {
-                s: s.clone(),
-                endpoint_id: (!subscription).then(|| proxy.to_owned()),
-                api_key_id: (!subscription)
-                    .then_some(key_id)
-                    .flatten()
-                    .map(str::to_owned),
-                client_key_id: client_key_id.map(str::to_owned),
-                provider: provider.to_owned(),
-                model: payload
-                    .as_ref()
-                    .and_then(|v| v["model"].as_str())
-                    .unwrap_or_default()
-                    .into(),
-                record_billing,
-                log_id,
-                start,
-                is_success: code.is_success(),
-                is_count_tokens: count_tokens,
-                is_stream: is_sse_resp,
-            },
-            resp,
-        ),
+        Ok(resp) if !upgrade && (record_billing || log_id.is_some() || footer_enabled) => {
+            billing::observe(
+                billing::ObserveConfig {
+                    s: s.clone(),
+                    endpoint_id: (!subscription).then(|| proxy.to_owned()),
+                    api_key_id: (!subscription)
+                        .then_some(key_id)
+                        .flatten()
+                        .map(str::to_owned),
+                    client_key_id: client_key_id.map(str::to_owned),
+                    provider: provider.to_owned(),
+                    model: payload
+                        .as_ref()
+                        .and_then(|v| v["model"].as_str())
+                        .unwrap_or_default()
+                        .into(),
+                    record_billing,
+                    log_id,
+                    start,
+                    is_success: code.is_success(),
+                    is_count_tokens: count_tokens,
+                    is_stream: is_sse_resp,
+                    footer_enabled,
+                    footer_template: footer_enabled.then(|| cfg.stream_footer.template.clone()),
+                    footer_provider: if !subscription && !label.trim().is_empty() {
+                        label.to_owned()
+                    } else {
+                        stream_footer::provider_display_name(source_provider).to_owned()
+                    },
+                    footer_account: label.to_owned(),
+                    footer_account_id,
+                    footer_strategy: route_meta.and_then(|r| r.strategy.clone()),
+                    ttfb_ms,
+                },
+                resp,
+            )
+        }
         Ok(resp) => resp,
         Err(err) => return Err(err),
     };
@@ -4154,7 +4209,7 @@ fn record_log(
         });
     }
     s.touch();
-    (detailed || meta.status >= 400).then_some(id)
+    Some(id)
 }
 
 pub(crate) fn update_log(s: &App, id: u64, update: logs::LogFinalize) {

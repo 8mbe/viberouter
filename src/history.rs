@@ -129,6 +129,7 @@ mod tests {
             rules: vec![],
             log_settings: Default::default(),
             model_test_settings: Default::default(),
+            stream_footer: Default::default(),
             connections: vec![Connection {
                 id: "codex".into(),
                 provider: "codex".into(),

@@ -24,6 +24,7 @@ import {
   hasAnyMetrics,
   mergeLogSettings,
   mergeModelTestSettings,
+  mergeStreamFooter,
   modelCache,
   names,
   official,
@@ -50,6 +51,7 @@ import {
   type Provider,
   type SchedulerSettings,
   type Snapshot,
+  type StreamFooterSettings,
 } from "@/lib/types"
 import { ErrorBoundary, ProviderIcon } from "@/components/brand-icons"
 import {
@@ -524,6 +526,24 @@ function App() {
     }
   }
 
+  async function saveStreamFooter(next: StreamFooterSettings) {
+    if (!data) return
+    const prev = data.streamFooter
+    setData(cur => cur && { ...cur, streamFooter: next })
+    try {
+      await request(
+        "/api/edit",
+        { action: "stream-footer", stream_footer: next },
+        undefined,
+        "save stream footer settings",
+      )
+      await refresh()
+    } catch (e) {
+      setData(cur => cur && { ...cur, streamFooter: prev })
+      throw e
+    }
+  }
+
   async function clearLogs(rethrow = false) {
     if (!data) return
     const key = "clear-logs"
@@ -913,6 +933,7 @@ function App() {
   const autoRankEnabled = data?.autoRank !== false
   const logSettings = mergeLogSettings(data?.logSettings)
   const modelTestSettings = mergeModelTestSettings(data?.modelTestSettings)
+  const streamFooter = mergeStreamFooter(data?.streamFooter)
   const metricsRecorded = hasAnyMetrics(endpoints, data?.apiMetrics)
   const cliConnections = list.filter(c => official(c.provider))
   const detail = cliProviders.find(p => p === page)
@@ -1429,6 +1450,7 @@ function App() {
                 autoRankEnabled={autoRankEnabled}
                 logSettings={logSettings}
                 modelTestSettings={modelTestSettings}
+                streamFooter={streamFooter}
                 emailDisplay={emailDisplay}
                 updated={updated}
                 onSelectCategory={selectCategory}
@@ -1459,6 +1481,7 @@ function App() {
                 onSaveLogSettings={saveLogSettings}
                 onClearLogs={() => clearLogs(true)}
                 onSaveModelTestSettings={saveModelTestSettings}
+                onSaveStreamFooter={saveStreamFooter}
                 onSaveSchedulerSettings={saveSchedulerSettings}
                 onSaveProxy={async body => {
                   await request("/api/edit", body, undefined, "save proxy settings")
