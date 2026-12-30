@@ -24,7 +24,7 @@ import {
 } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { ProviderIcon } from "@/components/brand-icons"
-import { BucketGraph, QuotaChart, QuotaMeter } from "@/components/quota-charts"
+import { BucketGraph, pickLimitingBucket, QuotaChart, QuotaMeter } from "@/components/quota-charts"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -507,31 +507,38 @@ export function QuotasView({
                   <div className="flex flex-col gap-5">
                     {quotaGroups.map(g => {
                       const models = agyModels(g.description)
+                      const limitingBucket = pickLimitingBucket(g.buckets)
                       return (
-                        <section key={g.name} className="flex flex-col gap-3">
+                        <section key={g.name} className="flex flex-col gap-4">
                           <div className="flex flex-col gap-0.5">
                             <h3 className="text-sm font-medium text-foreground">{g.name}</h3>
                             {models.length > 0 && (
                               <p className="text-xs text-muted-foreground">{models.join(" · ")}</p>
                             )}
                           </div>
-                          <div className="flex flex-col gap-3">
+                          <div
+                            className={cn(
+                              "grid grid-cols-1 gap-3",
+                              g.buckets.length > 1 && "sm:grid-cols-2",
+                            )}
+                          >
                             {g.buckets.map(bucket => (
-                              <div key={bucket.window} className="flex flex-col gap-2">
-                                <QuotaMeter
-                                  period={bucket.window}
-                                  provider={p}
-                                  left={
-                                    bucket.disabled || bucket.remaining_fraction == null
-                                      ? undefined
-                                      : Math.round(bucket.remaining_fraction * 100)
-                                  }
-                                  reset={bucket.reset_time ? Date.parse(bucket.reset_time) : undefined}
-                                />
-                                <BucketGraph bucket={bucket} provider={p} />
-                              </div>
+                              <QuotaMeter
+                                key={bucket.window}
+                                period={bucket.window}
+                                provider={p}
+                                left={
+                                  bucket.disabled || bucket.remaining_fraction == null
+                                    ? undefined
+                                    : Math.round(bucket.remaining_fraction * 100)
+                                }
+                                reset={bucket.reset_time ? Date.parse(bucket.reset_time) : undefined}
+                              />
                             ))}
                           </div>
+                          {limitingBucket && (
+                            <BucketGraph key={limitingBucket.window} bucket={limitingBucket} provider={p} />
+                          )}
                         </section>
                       )
                     })}

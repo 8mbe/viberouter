@@ -76,6 +76,33 @@ export function QuotaMeter({
   )
 }
 
+export function pickLimitingBucket(buckets: Bucket[]): Bucket | undefined {
+  const candidates = buckets.filter(b => b.history && b.history.length > 0)
+  if (!candidates.length) return undefined
+  if (candidates.length === 1) return candidates[0]
+
+  const rank = (b: Bucket) => {
+    const left = b.remaining_fraction ?? b.history.at(-1)?.[1] ?? 1
+    if (left <= 0) return { tier: 0, time: 0, left: 0, windowOrder: b.window === "5h" ? 0 : 1 }
+    const reset = Date.parse(b.reset_time ?? "")
+    const forecast = bucketForecast(b.history, b.window, reset)
+    const empty = forecast.find(point => point.left === 0)
+    if (empty) {
+      return { tier: 1, time: empty.time, left, windowOrder: b.window === "5h" ? 0 : 1 }
+    }
+    return { tier: 2, time: Infinity, left, windowOrder: b.window === "5h" ? 0 : 1 }
+  }
+
+  return [...candidates].sort((a, b) => {
+    const ra = rank(a)
+    const rb = rank(b)
+    if (ra.tier !== rb.tier) return ra.tier - rb.tier
+    if (ra.time !== rb.time) return ra.time - rb.time
+    if (ra.left !== rb.left) return ra.left - rb.left
+    return ra.windowOrder - rb.windowOrder
+  })[0]
+}
+
 export function QuotaChart({ account }: { account: Connection }) {
   const [zoom, setZoom] = useState(6)
   const [hover, setHover] = useState<{ x: number; y: number; width: number; height: number }>()
@@ -152,7 +179,7 @@ export function QuotaChart({ account }: { account: Connection }) {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-col gap-0.5">
             <h3 className="text-xs font-medium uppercase tracking-wide text-foreground/75">
-              Available five-hour quota
+              {firstLimitKind === "weekly" ? "Available weekly quota" : "Available five-hour quota"}
             </h3>
             <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
               <span className="text-2xl font-semibold tracking-tight tabular-nums text-foreground">
@@ -387,6 +414,7 @@ export function QuotaChart({ account }: { account: Connection }) {
 }
 
 export function BucketGraph({ bucket, provider }: { bucket: Bucket; provider?: Provider }) {
+  const [zoom, setZoom] = useState(6)
   const [hover, setHover] = useState<{ x: number; y: number; width: number; height: number }>()
   const samples = bucket.history
   const last = samples.at(-1)
@@ -394,18 +422,14 @@ export function BucketGraph({ bucket, provider }: { bucket: Bucket; provider?: P
 
   const now = Date.now()
   const reset = Date.parse(bucket.reset_time ?? "")
-  const start = Math.min(samples[0][0], last[0] - hour)
-  const target = evenPaceLeft(bucket.window, reset, last[0])
-  const end = target == null ? last[0] : reset
-  const span = Math.max(1, end - start)
-  const x = (t: number) => (100 * (t - start)) / span
-
   const observed = samples.map(([t, value]) => ({
     time: t,
     left: Math.min(100, Math.max(0, value * 100)),
   }))
+  const latest = observed.at(-1)!
   const forecast = bucketForecast(samples, bucket.window, reset)
   const duration = bucket.window === "5h" ? 5 * hour : 168 * hour
+  const target = evenPaceLeft(bucket.window, reset, last[0])
   const pace =
     target != null && Number.isFinite(reset)
       ? [
@@ -414,13 +438,38 @@ export function BucketGraph({ bucket, provider }: { bucket: Bucket; provider?: P
         ]
       : []
 
-  const line = observed.map(({ time: t, left }, i) => (i ? "L" : "M") + x(t) + " " + (100 - left)).join(" ")
-  const forecastLine = forecast.map(({ time: t, left }, i) => (i ? "L" : "M") + x(t) + " " + (100 - left)).join(" ")
+  const fullStart = Math.min(observed[0].time, last[0] - 60000)
+  const fullEnd = forecast.at(-1)?.time ?? (Number.isFinite(reset) && reset > last[0] ? reset : last[0])
+  const start = zoom === 0 ? fullStart : Math.max(fullStart, last[0] - (zoom * hour) / 4)
+  const end = zoom === 0 ? fullEnd : Math.min(fullEnd, start + zoom * hour)
+  const span = Math.max(1, end - start)
+  const x = (t: number) => (100 * (t - start)) / span
+  const path = (points: typeof observed) =>
+    points.map(({ time: t, left }, i) => (i ? "L" : "M") + x(t) + " " + (100 - left)).join(" ")
+
   const seriesColor = providerColorVar(provider)
+  const stale = Number.isFinite(reset) && now >= reset
   const empty = forecast.find(point => point.left === 0)
   const emptyMs = empty ? empty.time - now : undefined
   const limitSoon = emptyMs !== undefined && emptyMs <= SOON_LIMIT_MS
-  const windowLabel = bucket.window === "5h" ? "5-hour limit" : bucket.window === "weekly" ? "weekly limit" : `${bucket.window} limit`
+  const windowHeading =
+    bucket.window === "5h"
+      ? "Available five-hour quota"
+      : bucket.window === "weekly"
+        ? "Available weekly quota"
+        : `Available ${bucket.window} quota`
+  const windowLabel =
+    bucket.window === "5h"
+      ? "5-hour limit"
+      : bucket.window === "weekly"
+        ? "weekly limit"
+        : `${bucket.window} limit`
+  const resetLabel =
+    bucket.window === "5h"
+      ? "5-hour reset"
+      : bucket.window === "weekly"
+        ? "weekly reset"
+        : "reset"
 
   function updateHover(e: React.PointerEvent<HTMLDivElement>) {
     const r = e.currentTarget.getBoundingClientRect()
@@ -458,31 +507,79 @@ export function BucketGraph({ bucket, provider }: { bucket: Bucket; provider?: P
   const activeLeft = hit ? hit.left : balance
 
   return (
-    <div className="flex flex-col gap-2">
-      {last[1] <= 0 ? (
-        <div
-          role="status"
-          className="flex items-center gap-2 rounded-xl border border-destructive/35 bg-destructive/12 px-3 py-2 text-xs font-medium text-destructive"
-        >
-          <AlertTriangle className="size-3.5 shrink-0" />
-          <span>Limit reached — waiting for reset.</span>
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-col gap-0.5">
+          <h3 className="text-xs font-medium uppercase tracking-wide text-foreground/75">
+            {windowHeading}
+          </h3>
+          <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+            <span className="text-2xl font-semibold tracking-tight tabular-nums text-foreground">
+              {Math.floor(latest.left)}%
+              <span className="ml-1 text-sm font-normal text-foreground/75">left</span>
+            </span>
+            {stale ? (
+              <span className="text-xs text-foreground/80">Awaiting new reading</span>
+            ) : !forecast.length && latest.left > 0 ? (
+              <span className="text-xs text-foreground/80">Waiting for a change in quota</span>
+            ) : empty && !limitSoon && latest.left > 0 ? (
+              <span className="text-xs text-foreground/85 tabular-nums">
+                At current pace, {windowLabel} around {when(empty.time)} ({formatUntil(emptyMs!)})
+              </span>
+            ) : !empty && latest.left > 0 ? (
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-success-foreground">
+                <CheckCircle2 className="size-3.5 shrink-0" />
+                At current pace, quota lasts until {resetLabel}
+              </span>
+            ) : null}
+          </div>
         </div>
-      ) : empty && limitSoon ? (
+
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          size="sm"
+          spacing={0}
+          aria-label="Quota chart zoom"
+          value={String(zoom)}
+          onValueChange={val => {
+            if (val) {
+              setZoom(Number(val))
+              setHover(undefined)
+            }
+          }}
+        >
+          {[1, 6, 24, 0].map(hours => (
+            <ToggleGroupItem key={hours} value={String(hours)} className="h-7 px-2.5 text-xs tabular-nums">
+              {hours ? `${hours}h` : "Full"}
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
+      </div>
+
+      {!stale && latest.left === 0 ? (
         <div
           role="status"
-          className="flex items-center gap-2 rounded-xl border border-warning/50 bg-warning/15 px-3 py-2 text-xs font-medium text-warning-foreground dark:bg-warning/20"
+          className="flex items-center gap-2.5 rounded-xl border border-destructive/35 bg-destructive/12 px-3.5 py-2.5 text-sm font-medium text-destructive"
         >
-          <AlertTriangle className="size-3.5 shrink-0" />
+          <AlertTriangle className="size-4 shrink-0" />
+          <span>
+            {bucket.window === "weekly" ? "Weekly limit reached" : `${windowLabel} reached`} — waiting for the next
+            reset.
+          </span>
+        </div>
+      ) : !stale && empty && limitSoon ? (
+        <div
+          role="status"
+          className="flex items-center gap-2.5 rounded-xl border border-warning/50 bg-warning/15 px-3.5 py-2.5 text-sm font-medium text-warning-foreground dark:bg-warning/20"
+        >
+          <AlertTriangle className="size-4 shrink-0" />
           <span>
             At current pace, you&apos;ll hit the {windowLabel} in{" "}
             <strong className="font-semibold tabular-nums">{formatUntil(emptyMs!)}</strong>{" "}
             <span className="font-normal opacity-90">({when(empty.time)})</span>.
           </span>
         </div>
-      ) : empty ? (
-        <p className="text-xs text-foreground/85 tabular-nums">
-          At current pace, {windowLabel} around {when(empty.time)} ({formatUntil(emptyMs!)})
-        </p>
       ) : null}
 
       <div className="flex flex-col gap-1.5">
@@ -502,7 +599,7 @@ export function BucketGraph({ bucket, provider }: { bucket: Bucket; provider?: P
           </div>
 
           <div
-            className="relative h-28 min-w-0 flex-1 cursor-crosshair overflow-hidden rounded-2xl border bg-muted/25 py-3 touch-none select-none"
+            className="relative h-40 min-w-0 flex-1 cursor-crosshair overflow-hidden rounded-2xl border bg-muted/25 py-3 touch-none select-none"
             role="img"
             aria-label={`${bucket.window} quota history, ${Math.round(last[1] * 100)}% left`}
             onPointerDown={updateHover}
@@ -518,10 +615,11 @@ export function BucketGraph({ bucket, provider }: { bucket: Bucket; provider?: P
                   style={{ top: `${100 - v}%` }}
                 />
               ))}
+
               <svg className="absolute inset-0 size-full overflow-visible" viewBox="0 0 100 100" preserveAspectRatio="none">
-                {target != null && (
+                {pace.length > 0 && (
                   <path
-                    d={`M${x(reset - duration)} 0 L100 100`}
+                    d={path(pace)}
                     fill="none"
                     stroke="var(--pace-line)"
                     strokeOpacity={0.9}
@@ -533,7 +631,7 @@ export function BucketGraph({ bucket, provider }: { bucket: Bucket; provider?: P
                   </path>
                 )}
                 <path
-                  d={line}
+                  d={path(observed)}
                   fill="none"
                   stroke={seriesColor}
                   strokeWidth={2.25}
@@ -541,9 +639,9 @@ export function BucketGraph({ bucket, provider }: { bucket: Bucket; provider?: P
                 >
                   <title>Used</title>
                 </path>
-                {forecastLine && (
+                {forecast.length > 0 && (
                   <path
-                    d={forecastLine}
+                    d={path(forecast)}
                     fill="none"
                     stroke={seriesColor}
                     strokeOpacity={0.82}
@@ -555,12 +653,24 @@ export function BucketGraph({ bucket, provider }: { bucket: Bucket; provider?: P
                   </path>
                 )}
               </svg>
+
+              <div
+                className="pointer-events-none absolute inset-y-0 border-l border-dashed border-foreground/45"
+                style={{ left: `${x(last[0])}%` }}
+              >
+                {forecast.length > 0 && (
+                  <span className="absolute top-1 left-1.5 rounded bg-background/90 px-1 text-[10px] font-medium text-foreground/80">
+                    Latest
+                  </span>
+                )}
+              </div>
+
               <div
                 className="pointer-events-none absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-background shadow-xs"
                 title={when(last[0])}
                 style={{
                   left: `${x(last[0])}%`,
-                  top: `${100 - last[1] * 100}%`,
+                  top: `${100 - latest.left}%`,
                   backgroundColor: seriesColor,
                 }}
               />
@@ -589,8 +699,8 @@ export function BucketGraph({ bucket, provider }: { bucket: Bucket; provider?: P
                   style={{
                     left: `${Math.min(96, Math.max(4, x(hit.time)))}%`,
                     transform: x(hit.time) > 55 ? "translateX(-100%)" : undefined,
-                    top: hit.left > 50 ? "auto" : 4,
-                    bottom: hit.left > 50 ? 4 : "auto",
+                    top: hit.left > 50 ? "auto" : 6,
+                    bottom: hit.left > 50 ? 6 : "auto",
                   }}
                 >
                   <div className="font-medium tabular-nums">
@@ -602,7 +712,7 @@ export function BucketGraph({ bucket, provider }: { bucket: Bucket; provider?: P
                 hoverTime !== undefined &&
                 (balance !== undefined || paceVal !== undefined) && (
                   <div
-                    className="pointer-events-none absolute top-1 rounded-xl border bg-popover/95 px-2.5 py-1.5 text-xs text-popover-foreground shadow-md backdrop-blur-sm"
+                    className="pointer-events-none absolute top-1.5 rounded-xl border bg-popover/95 px-2.5 py-1.5 text-xs text-popover-foreground shadow-md backdrop-blur-sm"
                     style={{
                       left: `${Math.min(96, Math.max(4, x(hoverTime)))}%`,
                       transform: x(hoverTime) > 55 ? "translateX(-100%)" : undefined,
@@ -623,9 +733,11 @@ export function BucketGraph({ bucket, provider }: { bucket: Bucket; provider?: P
             </div>
           </div>
         </div>
+
         <div className="flex items-center justify-between pl-11 pr-0.5 text-xs tabular-nums text-foreground/75">
-          <span>{when(start)}</span>
-          <span>{when(start + span)}</span>
+          {[0, 1, 2, 3].map(step => (
+            <span key={step}>{(span >= 24 * hour ? when : time)(start + (span * step) / 3)}</span>
+          ))}
         </div>
       </div>
     </div>
