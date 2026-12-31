@@ -1065,7 +1065,31 @@ impl TokenUsage {
                     .and_then(Value::as_u64)
             })
             .unwrap_or(0);
-        let cache_write = value["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+        let cache_write = value["cache_creation_input_tokens"]
+            .as_u64()
+            .filter(|&w| w > 0)
+            .or_else(|| {
+                value
+                    .pointer("/prompt_tokens_details/cache_write_tokens")
+                    .and_then(Value::as_u64)
+            })
+            .or_else(|| {
+                value
+                    .pointer("/input_tokens_details/cache_write_tokens")
+                    .and_then(Value::as_u64)
+            })
+            .or_else(|| {
+                value
+                    .pointer("/prompt_tokens_details/cache_creation_input_tokens")
+                    .and_then(Value::as_u64)
+            })
+            .or_else(|| {
+                value
+                    .pointer("/input_tokens_details/cache_creation_input_tokens")
+                    .and_then(Value::as_u64)
+            })
+            .or_else(|| value["cache_write_tokens"].as_u64())
+            .unwrap_or(0);
         let reasoning = value
             .pointer("/output_tokens_details/reasoning_tokens")
             .or_else(|| value.pointer("/completion_tokens_details/reasoning_tokens"))

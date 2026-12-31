@@ -876,9 +876,26 @@ impl Meter {
                 .or_else(|| u["prompt_tokens_details"]["cached_tokens"].as_u64())
                 .unwrap_or(0)
                 .min(n);
-            t.input = n - cached;
             t.cached = u["cache_read_input_tokens"].as_u64().unwrap_or(cached);
-            t.write = u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+            let detail_write = u["input_tokens_details"]["cache_write_tokens"]
+                .as_u64()
+                .or_else(|| u["prompt_tokens_details"]["cache_write_tokens"].as_u64())
+                .or_else(|| u["input_tokens_details"]["cache_creation_input_tokens"].as_u64())
+                .or_else(|| u["prompt_tokens_details"]["cache_creation_input_tokens"].as_u64());
+            let top_write = u["cache_creation_input_tokens"].as_u64();
+            if let Some(w) = top_write.filter(|&w| w > 0) {
+                t.input = n - cached;
+                t.write = w;
+            } else if let Some(w) = detail_write {
+                let write_in_total = w.min(n - cached);
+                t.input = n - cached - write_in_total;
+                t.write = w;
+            } else {
+                t.input = n - cached;
+                t.write = top_write
+                    .or_else(|| u["cache_write_tokens"].as_u64())
+                    .unwrap_or(0);
+            }
         }
         if let Some(n) = u["output_tokens"]
             .as_u64()
@@ -1531,14 +1548,15 @@ mod tests {
         );
         assert_eq!(m.chunks, 2);
         m.feed(
-            b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":30,\"prompt_tokens_details\":{\"cached_tokens\":20},\"completion_tokens_details\":{\"reasoning_tokens\":12}}}\n\n",
+            b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":30,\"prompt_tokens_details\":{\"cached_tokens\":20,\"cache_write_tokens\":15},\"completion_tokens_details\":{\"reasoning_tokens\":12}}}\n\n",
             true,
         );
         m.feed(b"data: [DONE]\n\n", true);
         assert!(m.terminal);
         assert_eq!(m.model, "gpt-4o");
-        assert_eq!(m.tokens.input, 80);
+        assert_eq!(m.tokens.input, 65);
         assert_eq!(m.tokens.cached, 20);
+        assert_eq!(m.tokens.write, 15);
         assert_eq!(m.tokens.output, 30);
         assert_eq!(m.reasoning_tokens, 12);
         assert_eq!(m.finish_reason.as_deref(), Some("tool_calls"));
@@ -1557,13 +1575,14 @@ mod tests {
         assert!(m.first_token_ms.is_some());
         assert_eq!(m.chunks, 1);
         m.feed(
-            b"data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-5\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\"}],\"usage\":{\"input_tokens\":50,\"output_tokens\":25,\"input_tokens_details\":{\"cached_tokens\":10},\"output_tokens_details\":{\"reasoning_tokens\":5}}}}\n\n",
+            b"data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-5\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\"}],\"usage\":{\"input_tokens\":50,\"output_tokens\":25,\"input_tokens_details\":{\"cached_tokens\":10,\"cache_write_tokens\":8},\"output_tokens_details\":{\"reasoning_tokens\":5}}}}\n\n",
             true,
         );
         assert!(m.terminal);
         assert_eq!(m.model, "gpt-5");
-        assert_eq!(m.tokens.input, 40);
+        assert_eq!(m.tokens.input, 32);
         assert_eq!(m.tokens.cached, 10);
+        assert_eq!(m.tokens.write, 8);
         assert_eq!(m.tokens.output, 25);
         assert_eq!(m.reasoning_tokens, 5);
         assert_eq!(m.finish_reason.as_deref(), Some("tool_calls"));
