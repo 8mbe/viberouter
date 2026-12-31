@@ -39,6 +39,13 @@ export type ApiKeyEntryView = {
   spent: number
   missingPrices: boolean
   requests: number
+  status?: "ok" | "idle" | "cooldown" | "degraded" | "exhausted" | "missing"
+  cooldownUntil?: number | null
+  lastError?: string | null
+  ewmaMs?: number | null
+  successes?: number
+  failures?: number
+  consecutiveFailures?: number
 }
 
 export type EditKeyPayload = {

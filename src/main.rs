@@ -692,16 +692,25 @@ struct Log {
     session_key: Option<String>,
 }
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ApiKeyEntryView<'a> {
     id: &'a str,
     label: &'a str,
-    #[serde(rename = "hasKey")]
     has_key: bool,
     balance: Option<f64>,
     spent: f64,
-    #[serde(rename = "missingPrices")]
     missing_prices: bool,
     requests: u64,
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cooldown_until: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ewma_ms: Option<f64>,
+    successes: u64,
+    failures: u64,
+    consecutive_failures: u32,
 }
 #[derive(Serialize)]
 struct ConnectionView<'a> {
@@ -891,22 +900,53 @@ async fn status(State(s): State<App>, h: HeaderMap) -> Result<Response, Failure>
             .connections
             .iter()
             .map(|connection| {
+                let snap_now = now();
                 let api_key_entries: Vec<ApiKeyEntryView<'_>> = connection
                     .keys
                     .iter()
-                    .map(|k| ApiKeyEntryView {
-                        id: &k.id,
-                        label: &k.label,
-                        has_key: config
-                            .api_keys
-                            .contains_key(&api_key_secret_name(&connection.id, &k.id)),
-                        balance: k.balance,
-                        spent: billing::spend_of(&k.period, &connection.billing.prices),
-                        missing_prices: billing::missing_prices_of(
-                            &k.period,
-                            &connection.billing.prices,
-                        ),
-                        requests: billing::total_requests(&k.totals),
+                    .map(|k| {
+                        let secret_name = api_key_secret_name(&connection.id, &k.id);
+                        let has_key = config.api_keys.contains_key(&secret_name);
+                        let spent = billing::spend_of(&k.period, &connection.billing.prices);
+                        let exhausted = k.balance.is_some_and(|start| start - spent <= 0.0);
+                        let health = s.scheduler.get_health(&secret_name);
+                        let cooling_until = health
+                            .as_ref()
+                            .and_then(|h| h.cooldown_until.filter(|&u| u > snap_now));
+                        let status = if !has_key {
+                            "missing"
+                        } else if exhausted {
+                            "exhausted"
+                        } else if cooling_until.is_some() {
+                            "cooldown"
+                        } else if health.as_ref().is_some_and(|h| h.is_degraded(snap_now)) {
+                            "degraded"
+                        } else if health.as_ref().is_some_and(|h| h.successes > 0) {
+                            "ok"
+                        } else {
+                            "idle"
+                        };
+                        ApiKeyEntryView {
+                            id: &k.id,
+                            label: &k.label,
+                            has_key,
+                            balance: k.balance,
+                            spent,
+                            missing_prices: billing::missing_prices_of(
+                                &k.period,
+                                &connection.billing.prices,
+                            ),
+                            requests: billing::total_requests(&k.totals),
+                            status,
+                            cooldown_until: cooling_until,
+                            last_error: health.as_ref().and_then(|h| h.last_failure_reason.clone()),
+                            ewma_ms: health.as_ref().and_then(|h| h.ewma_ms),
+                            successes: health.as_ref().map_or(0, |h| h.successes),
+                            failures: health.as_ref().map_or(0, |h| h.failures),
+                            consecutive_failures: health
+                                .as_ref()
+                                .map_or(0, |h| h.consecutive_failures),
+                        }
                     })
                     .collect();
                 let api_key_count = if !connection.keys.is_empty() {
@@ -3263,7 +3303,7 @@ async fn relay_for_model(
                 .await
                 .map(Attempt::Direct)
             } else {
-                let keys = endpoint_api_keys(&cfg, endpoint);
+                let mut keys = endpoint_api_keys(&cfg, endpoint);
                 if keys.is_empty() {
                     attempt_num += 1;
                     route_ctx.attempt = Some(attempt_num);
@@ -3283,8 +3323,35 @@ async fn relay_for_model(
                 } else {
                     let mut result = None;
                     let is_key_pool = keys.len() > 1;
+                    if is_key_pool {
+                        let order_now = now();
+                        let exhausted_ids: std::collections::HashSet<&str> = endpoint
+                            .keys
+                            .iter()
+                            .filter(|entry| {
+                                entry.balance.is_some_and(|start| {
+                                    let spent =
+                                        billing::spend_of(&entry.period, &endpoint.billing.prices);
+                                    start - spent <= 0.0
+                                })
+                            })
+                            .map(|entry| entry.id.as_str())
+                            .collect();
+                        keys.sort_by_key(|(key_id, _)| {
+                            let exhausted = key_id.is_some_and(|kid| exhausted_ids.contains(kid));
+                            let health = key_id.and_then(|kid| {
+                                s.scheduler
+                                    .get_health(&api_key_secret_name(&endpoint.id, kid))
+                            });
+                            let cooling = health.as_ref().is_some_and(|h| h.is_cooling(order_now));
+                            let degraded =
+                                health.as_ref().is_some_and(|h| h.is_degraded(order_now));
+                            (exhausted, cooling, degraded)
+                        });
+                    }
                     for (key_idx, (key_id, secret)) in keys.iter().enumerate() {
                         attempt_num += 1;
+                        let key_start = Instant::now();
                         let req = Request::from_parts(parts.clone(), Body::empty());
                         let mut target = RelayTarget::api_with_key(endpoint, *key_id, Some(*secret));
                         let mut key_route_ctx = RouteLogContext::from_decision(&sel.decision, &chosen.id);
@@ -3301,6 +3368,69 @@ async fn relay_for_model(
                         )
                         .await
                         .map(Attempt::Forwarded);
+                        let key_ms = key_start.elapsed().as_secs_f64() * 1000.0;
+                        if let (true, Some(kid)) = (is_key_pool, *key_id) {
+                            let key_target_id = api_key_secret_name(&endpoint.id, kid);
+                            match &key_attempt {
+                                Ok(Attempt::Forwarded(f)) if f.upstream.status().is_success() => {
+                                    s.scheduler.record_outcome(
+                                        &key_target_id,
+                                        true,
+                                        Some(key_ms),
+                                        Some(f.upstream.status().as_u16()),
+                                        None,
+                                        None,
+                                        None,
+                                        true,
+                                        &cfg.scheduler.cooldown,
+                                        now(),
+                                    );
+                                }
+                                Ok(Attempt::Forwarded(f)) => {
+                                    let status = f.upstream.status().as_u16();
+                                    let ra = scheduler::health::parse_retry_after(
+                                        f.upstream.headers(),
+                                        now(),
+                                    );
+                                    s.scheduler.record_outcome(
+                                        &key_target_id,
+                                        false,
+                                        Some(key_ms),
+                                        Some(status),
+                                        None,
+                                        None,
+                                        ra,
+                                        true,
+                                        &cfg.scheduler.cooldown,
+                                        now(),
+                                    );
+                                }
+                                Err((code, msg)) => {
+                                    let class = if msg.starts_with("SSE:") {
+                                        Some(scheduler::health::ErrorClass::PreFirstByteStream)
+                                    } else if *code == Code::GATEWAY_TIMEOUT
+                                        || code.is_server_error()
+                                    {
+                                        Some(scheduler::health::ErrorClass::Network)
+                                    } else {
+                                        None
+                                    };
+                                    s.scheduler.record_outcome(
+                                        &key_target_id,
+                                        false,
+                                        Some(key_ms),
+                                        Some(code.as_u16()),
+                                        class,
+                                        Some(msg.strip_prefix("SSE:").unwrap_or(msg.as_ref())),
+                                        None,
+                                        true,
+                                        &cfg.scheduler.cooldown,
+                                        now(),
+                                    );
+                                }
+                                _ => {}
+                            }
+                        }
                         if key_attempt.as_ref().is_ok_and(Attempt::is_success) {
                             result = Some(key_attempt);
                             break;
@@ -4664,6 +4794,15 @@ async fn serve() {
     let access = app.clone();
     let router = Router::new()
         .route("/", get(|| async { Html(include_str!("../index.html")) }))
+        .route(
+            "/favicon.svg",
+            get(|| async {
+                (
+                    [("content-type", "image/svg+xml")],
+                    include_str!("../assets/favicon.svg"),
+                )
+            }),
+        )
         .route(
             "/main.js",
             get(|| async {

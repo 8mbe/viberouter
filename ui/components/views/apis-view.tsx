@@ -437,24 +437,74 @@ export function ApisView({
                           {keyEntries.map((k, kIdx) => {
                             const keyLabel = k.label.trim() || `Key ${kIdx + 1}`
                             const rem = k.balance != null ? k.balance - k.spent : null
-                            const exhausted = rem != null && rem <= 0
+                            const exhausted = k.status === "exhausted" || (rem != null && rem <= 0)
+                            const status =
+                              k.status ??
+                              (!k.hasKey ? "missing" : exhausted ? "exhausted" : "idle")
+                            const variant =
+                              status === "cooldown"
+                                ? "destructive"
+                                : status === "degraded" || status === "exhausted"
+                                  ? "warning"
+                                  : status === "ok"
+                                    ? "success"
+                                    : status === "missing"
+                                      ? "outline"
+                                      : "secondary"
+                            const statusText =
+                              status === "cooldown"
+                                ? "Cooldown"
+                                : status === "degraded"
+                                  ? "Degraded"
+                                  : status === "exhausted"
+                                    ? "Exhausted"
+                                    : status === "missing"
+                                      ? "No key"
+                                      : status === "ok"
+                                        ? "OK"
+                                        : null
+                            const parts: string[] = [keyLabel]
+                            if (statusText) parts.push(statusText)
+                            if (rem != null) {
+                              parts.push(
+                                `${formatUsd(Math.max(0, rem))} left${k.missingPrices ? " *" : ""}`,
+                              )
+                            }
+                            if (k.ewmaMs != null) {
+                              parts.push(formatLatency(k.ewmaMs))
+                            }
+                            if ((k.failures ?? 0) > 0) {
+                              parts.push(`${k.successes ?? 0} ok / ${k.failures} fail`)
+                            } else if ((k.successes ?? 0) > 0) {
+                              parts.push(`${k.successes} ok`)
+                            }
+                            const tooltipParts: string[] = [
+                              `${keyLabel}${statusText ? ` · ${statusText}` : ""}`,
+                            ]
+                            if (rem != null) {
+                              tooltipParts.push(
+                                `${formatUsd(k.spent)} spent of ${formatUsd(k.balance!)}`,
+                              )
+                            }
+                            if (k.ewmaMs != null) {
+                              tooltipParts.push(`Latency: ${formatLatency(k.ewmaMs)}`)
+                            }
+                            if ((k.successes ?? 0) > 0 || (k.failures ?? 0) > 0) {
+                              tooltipParts.push(
+                                `${k.successes ?? 0} succeeded, ${k.failures ?? 0} failed`,
+                              )
+                            }
+                            if (k.lastError) {
+                              tooltipParts.push(`Last error: ${k.lastError}`)
+                            }
                             return (
                               <Badge
                                 key={k.id}
-                                variant={exhausted ? "warning" : "secondary"}
+                                variant={variant}
                                 className="tabular-nums"
-                                title={
-                                  rem != null
-                                    ? `${keyLabel}: ${formatUsd(k.spent)} spent of ${formatUsd(k.balance!)}`
-                                    : `${keyLabel}: ${k.hasKey ? "Key saved" : "No key"}`
-                                }
+                                title={tooltipParts.join("\n")}
                               >
-                                {keyLabel}
-                                {rem != null
-                                  ? ` · ${formatUsd(Math.max(0, rem))} left${k.missingPrices ? " *" : ""}`
-                                  : k.hasKey
-                                    ? ""
-                                    : " · No key"}
+                                {parts.join(" · ")}
                               </Badge>
                             )
                           })}

@@ -271,6 +271,7 @@ impl Scheduler {
             .map(|idx| filtered.eligible[idx].clone())
             .collect();
 
+        let affinity_pinned_id = affinity_match.as_ref().map(|(a, _)| a.account_id.clone());
         let mut affinity_hit = false;
         let mut strict_blocked = false;
         if let Some((assignment, signal_strict)) = affinity_match {
@@ -308,8 +309,18 @@ impl Scheduler {
             ordered.first().cloned()
         };
 
+        let preserve_existing_affinity = affinity_pinned_id.as_deref().is_some_and(|pinned_id| {
+            filtered
+                .skipped
+                .iter()
+                .any(|s| s.id == pinned_id && s.reason == "already_tried")
+                && cooldown_snapshot
+                    .get(pinned_id)
+                    .is_none_or(|(until, _, _)| until.is_none_or(|u| u <= ctx.now_ms))
+        });
+
         if let (Some(sel), Some(signal)) = (&selected, ctx.session) {
-            if settings.affinity.enabled {
+            if settings.affinity.enabled && !preserve_existing_affinity {
                 self.affinity.lock().unwrap().bind(
                     signal,
                     ctx.provider,
@@ -712,6 +723,133 @@ mod tests {
             .candidates
             .iter()
             .any(|t| t.id == "c" && t.reason.as_deref() == Some("already_tried")));
+    }
+
+    #[test]
+    fn transient_5xx_failover_preserves_pin_until_cooldown() {
+        let sched = Scheduler::new();
+        let mut settings = SchedulerSettings::default();
+        settings.strategy = Strategy::Fastest;
+        settings.cooldown.transient_secs = 30;
+
+        let signal = SessionSignal {
+            key: "sess-pin".into(),
+            parent_key: None,
+            strict_continuation: false,
+            source: "session-id",
+        };
+        let ctx = SelectContext {
+            provider: "openai",
+            model: "gpt-6.3-astra",
+            session: Some(&signal),
+            allowed_endpoints: None,
+            allowed_models: None,
+            excluded_ids: &[],
+            now_ms: 1_000,
+        };
+
+        // Initial request pins session to "a" and records a healthy success.
+        let first = sched.select(
+            vec![make_candidate("a", 0), make_candidate("b", 1)],
+            &ctx,
+            &settings,
+        );
+        assert_eq!(first.selected.as_ref().unwrap().id, "a");
+        sched.record_outcome(
+            "a",
+            true,
+            Some(120.0),
+            Some(200),
+            None,
+            None,
+            None,
+            false,
+            &settings.cooldown,
+            1_100,
+        );
+
+        // Single 502 on "a" does not cool it down.
+        sched.record_outcome(
+            "a",
+            false,
+            Some(250.0),
+            Some(502),
+            None,
+            Some("Incomplete upstream response"),
+            None,
+            false,
+            &settings.cooldown,
+            2_000,
+        );
+        assert!(sched.cooldown_views(2_000).is_empty());
+
+        // Same-request retry excludes "a", fails over to "b", but preserves pin on "a".
+        let excluded_a = vec!["a".to_string()];
+        let retry_ctx = SelectContext {
+            excluded_ids: &excluded_a,
+            now_ms: 2_050,
+            ..ctx
+        };
+        let retry = sched.select(
+            vec![make_candidate("a", 0), make_candidate("b", 1)],
+            &retry_ctx,
+            &settings,
+        );
+        assert_eq!(retry.selected.as_ref().unwrap().id, "b");
+
+        // Next request still prefers pinned "a".
+        let next_ctx = SelectContext {
+            now_ms: 3_000,
+            ..ctx
+        };
+        let next = sched.select(
+            vec![make_candidate("a", 0), make_candidate("b", 1)],
+            &next_ctx,
+            &settings,
+        );
+        assert_eq!(next.selected.as_ref().unwrap().id, "a");
+        assert!(next.decision.affinity_hit);
+
+        // Two more consecutive 502s (total 3) cool "a" down and allow re-pinning to "b".
+        for t in [3_100, 3_200] {
+            sched.record_outcome(
+                "a",
+                false,
+                Some(250.0),
+                Some(502),
+                None,
+                Some("HTTP 502"),
+                None,
+                false,
+                &settings.cooldown,
+                t,
+            );
+        }
+        assert_eq!(sched.cooldown_views(3_200).len(), 1);
+
+        let failover_ctx = SelectContext {
+            excluded_ids: &excluded_a,
+            now_ms: 3_250,
+            ..ctx
+        };
+        let failover = sched.select(
+            vec![make_candidate("a", 0), make_candidate("b", 1)],
+            &failover_ctx,
+            &settings,
+        );
+        assert_eq!(failover.selected.as_ref().unwrap().id, "b");
+
+        let after_ctx = SelectContext {
+            now_ms: 4_000,
+            ..ctx
+        };
+        let after = sched.select(
+            vec![make_candidate("a", 0), make_candidate("b", 1)],
+            &after_ctx,
+            &settings,
+        );
+        assert_eq!(after.selected.as_ref().unwrap().id, "b");
+        assert!(after.decision.affinity_hit);
     }
 
     #[test]

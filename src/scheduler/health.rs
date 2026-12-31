@@ -11,6 +11,7 @@ const STALE_ALPHA_MS: f64 = 0.60;
 const STALE_AFTER_MS: u64 = 10 * 60 * 1000;
 const MAX_RETRY_AFTER_MS: u64 = 24 * 60 * 60 * 1000;
 const MAX_BACKOFF_EXP: u32 = 4;
+const TRANSIENT_COOLDOWN_THRESHOLD: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -255,6 +256,19 @@ impl TargetHealth {
         self.last_failure_at = Some(now_ms);
         self.updated_at = now_ms;
 
+        let is_transient = matches!(
+            class,
+            ErrorClass::Transient5xx | ErrorClass::Network | ErrorClass::PreFirstByteStream
+        );
+        let explicit_retry_after = retry_after_ms.filter(|&ra| ra > now_ms);
+        if is_transient
+            && explicit_retry_after.is_none()
+            && self.successes > 0
+            && self.consecutive_failures < TRANSIENT_COOLDOWN_THRESHOLD
+        {
+            return true;
+        }
+
         let base_ms = match class {
             ErrorClass::RateLimited429 => cooldown_cfg.rate_limit_secs.saturating_mul(1000),
             ErrorClass::AuthFailure => cooldown_cfg.auth_secs.saturating_mul(1000),
@@ -263,18 +277,23 @@ impl TargetHealth {
             }
             ErrorClass::NonRetryable4xx => return false,
         };
+        let threshold = if is_transient && self.successes > 0 {
+            TRANSIENT_COOLDOWN_THRESHOLD
+        } else {
+            1
+        };
         let exp = self
             .consecutive_failures
-            .saturating_sub(1)
+            .saturating_sub(threshold)
             .min(MAX_BACKOFF_EXP);
         let computed_until = now_ms.saturating_add(
             base_ms
                 .saturating_mul(1u64 << exp)
                 .min(MAX_RETRY_AFTER_MS),
         );
-        let until = match retry_after_ms {
-            Some(ra) if ra > now_ms => ra.min(now_ms.saturating_add(MAX_RETRY_AFTER_MS)),
-            _ => computed_until,
+        let until = match explicit_retry_after {
+            Some(ra) => ra.min(now_ms.saturating_add(MAX_RETRY_AFTER_MS)),
+            None => computed_until,
         };
         self.cooldown_until = Some(self.cooldown_until.map_or(until, |prev| prev.max(until)));
         true
@@ -491,6 +510,55 @@ mod tests {
         assert_eq!(health.consecutive_failures, 0);
         assert_eq!(health.successes, 1);
         assert_eq!(health.ewma_ms, Some(150.0));
+    }
+
+    #[test]
+    fn healthy_target_requires_consecutive_transient_failures_for_cooldown() {
+        let mut health = TargetHealth::default();
+        let cfg = CooldownSettings {
+            rate_limit_secs: 60,
+            auth_secs: 300,
+            transient_secs: 30,
+        };
+
+        health.record_success(Some(120.0), 1_000);
+
+        // First two transient 5xx/network/stream failures should not cool down a healthy target.
+        assert!(health.record_failure(ErrorClass::Transient5xx, "502", None, &cfg, 2_000));
+        assert!(!health.is_cooling(2_000));
+        assert_eq!(health.cooldown_until, None);
+        assert_eq!(health.consecutive_failures, 1);
+
+        assert!(health.record_failure(ErrorClass::Network, "incomplete", None, &cfg, 3_000));
+        assert!(!health.is_cooling(3_000));
+        assert_eq!(health.cooldown_until, None);
+        assert_eq!(health.consecutive_failures, 2);
+
+        // Third consecutive failure enters cooldown at 1x transient_secs.
+        assert!(health.record_failure(ErrorClass::PreFirstByteStream, "eof", None, &cfg, 4_000));
+        assert!(health.is_cooling(4_000));
+        assert_eq!(health.cooldown_until, Some(34_000));
+        assert_eq!(health.consecutive_failures, 3);
+
+        // Fourth consecutive failure doubles backoff (2x transient_secs).
+        assert!(health.record_failure(ErrorClass::Transient5xx, "502", None, &cfg, 5_000));
+        assert_eq!(health.cooldown_until, Some(65_000));
+        assert_eq!(health.consecutive_failures, 4);
+
+        // Success resets streak; explicit Retry-After and 429 still cool down immediately.
+        health.record_success(Some(100.0), 70_000);
+        assert!(health.record_failure(
+            ErrorClass::Transient5xx,
+            "503",
+            Some(90_000),
+            &cfg,
+            71_000
+        ));
+        assert_eq!(health.cooldown_until, Some(90_000));
+
+        health.record_success(Some(100.0), 91_000);
+        assert!(health.record_failure(ErrorClass::RateLimited429, "429", None, &cfg, 92_000));
+        assert_eq!(health.cooldown_until, Some(152_000));
     }
 
     #[test]
